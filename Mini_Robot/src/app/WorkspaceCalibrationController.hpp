@@ -47,6 +47,7 @@ public:
     void editReference(std::size_t index, WorkspaceCorrespondence point, bool check);
     void appendReference(std::optional<ImageCorner> point = {});
     void removeReference(std::size_t index);
+    void removeReferences(const std::vector<std::uint64_t>& ids);
     [[nodiscard]] const auto& references() const { return references_; }
     [[nodiscard]] const auto& placements() const { return placements_; }
     [[nodiscard]] const auto& boardReview() const { return boardReview_; }
@@ -144,6 +145,7 @@ private:
     void freezeFrame(bool preserveReferences, bool resetGeometry = false);
     void synchronizeReferences();
     void referencesEdited();
+    void renewDraftAcquisition();
     void clearBoardReview();
     [[nodiscard]] std::shared_ptr<WorkspaceAcquisitionRecord> acquisitionSnapshot(const WorkspaceCalibrationProfile& profile) const;
     void publish(QString message);

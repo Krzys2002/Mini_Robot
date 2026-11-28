@@ -1,13 +1,13 @@
 #include "calibration/WorkspaceProfile.hpp"
 #include <QCryptographicHash>
 #include "ui/WorkspaceDistanceDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/WorkspaceMapPainting.hpp"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QFileDialog>
-#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -23,103 +23,78 @@
 
 namespace micro_robot
 {
-class WorkspaceDistanceView final : public QWidget
+class WorkspaceDistanceView final : public CameraImageView
 {
 public:
-    explicit WorkspaceDistanceView(QWidget* parent) : QWidget(parent) { setMinimumSize(360, 260); }
-    FramePtr frame;
+    explicit WorkspaceDistanceView(QWidget* parent) : CameraImageView(parent)
+    {
+        setMinimumSize(360, 260);
+        setImageAppearance(WorkspaceMapBackground);
+        setPointPickingEnabled(true);
+    }
+
     std::shared_ptr<const WorkspaceDiagnostics> geometry;
     std::array<std::optional<WorkspaceDistanceEndpoint>, WorkspaceDistanceEndpointCount> endpoints;
     bool worldView{};
-    std::function<void(ImageCorner)> imagePicked;
     std::function<void(WorldPoint2D)> worldPicked;
-    QRectF worldRect() const
-    {
-        return geometry ? workspaceMapRect(size(), geometry->profile.bounds) : QRectF{};
-    }
-    std::optional<QPointF> display(WorldPoint2D q) const
-    {
-        if (!geometry)
-            return {};
-        if (worldView)
-            return workspaceMapPoint(worldRect(), geometry->profile.bounds, q);
-        if (!frame)
-            return {};
-        const auto pixel = unprojectWorkspacePoint(*geometry->profile.homography, q);
-        const auto viewport = workspaceCameraViewport(frame->width, frame->height, width(), height());
-        if (!pixel || !viewport)
-            return {};
-        const auto p = workspaceCameraDisplay(*viewport, *pixel);
-        if (!p)
-            return {};
-        return QPointF{p->u, p->v};
-    }
 
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
-        if (event->button() != Qt::LeftButton || !geometry)
+        if (!worldView) {
+            CameraImageView::mousePressEvent(event);
             return;
-        if (worldView) {
-            const auto r = worldRect();
-            if (!r.contains(event->position()))
-                return;
-            auto p =
-                viewToWorkspace(geometry->profile.bounds, {(event->position().x() - r.left()) / r.width(),
-                                                           (event->position().y() - r.top()) / r.height()});
-            if (p && worldPicked)
-                worldPicked(*p);
-        } else if (frame) {
-            const auto viewport = workspaceCameraViewport(frame->width, frame->height, width(), height());
-            if (!viewport)
-                return;
-            const auto pixel = workspaceCameraPick(*viewport, event->position().x(), event->position().y());
-            if (pixel && imagePicked)
-                imagePicked(*pixel);
         }
+        if (event->button() != Qt::LeftButton || !geometry) return;
+        const auto bounds = worldRect();
+        if (!bounds.contains(event->position())) return;
+        const auto p = viewToWorkspace(geometry->profile.bounds,
+            {(event->position().x() - bounds.left()) / bounds.width(),
+             (event->position().y() - bounds.top()) / bounds.height()});
+        if (p && worldPicked) worldPicked(*p);
     }
-    void paintEvent(QPaintEvent*) override
+
+    void paintEvent(QPaintEvent* event) override
     {
+        if (!worldView || !geometry) {
+            CameraImageView::paintEvent(event);
+            return;
+        }
         QPainter painter(this);
         painter.fillRect(rect(), WorkspaceMapBackground);
-        painter.setPen(Qt::white);
-        if (!geometry) {
-            painter.drawText(rect(), Qt::AlignCenter,
-                             "Activate calibration and wait for supported geometry.");
-            return;
+        paintWorkspaceMap(painter, worldRect(), geometry->profile.bounds);
+        paintImageOverlay(painter);
+    }
+
+    void paintImageOverlay(QPainter& painter) override
+    {
+        if (!geometry) return;
+        std::array<std::optional<QPointF>, WorkspaceDistanceEndpointCount> points;
+        for (std::size_t i = 0; i < endpoints.size(); ++i) {
+            if (endpoints[i]) points[i] = display(endpoints[i]->world);
         }
-        if (worldView) {
-            paintWorkspaceMap(painter, worldRect(), geometry->profile.bounds);
-        } else {
-            if (!frame) {
-                painter.drawText(rect(), Qt::AlignCenter,
-                                 "Freeze a measurement frame to pick native-K undistorted pixels.");
-                return;
-            }
-            const auto viewport = workspaceCameraViewport(frame->width, frame->height, width(), height());
-            if (!viewport)
-                return;
-            const auto format = frame->pixelFormat == PixelFormat::Rgb8    ? QImage::Format_RGB888
-                                : frame->pixelFormat == PixelFormat::Rgba8 ? QImage::Format_RGBA8888
-                                                                           : QImage::Format_Grayscale8;
-            QImage image(reinterpret_cast<const uchar*>(frame->pixels->data()),
-                         static_cast<int>(frame->width), static_cast<int>(frame->height),
-                         static_cast<qsizetype>(frame->strideBytes), format);
-            painter.drawImage(QRectF{viewport->left, viewport->top, viewport->width, viewport->height},
-                              image);
+        if (points[0] && points[1]) {
+            painter.setPen(QPen(Qt::white, 2));
+            painter.drawLine(*points[0], *points[1]);
         }
-        const auto a = endpoints[0] ? display(endpoints[0]->world) : std::nullopt,
-                   b = endpoints[1] ? display(endpoints[1]->world) : std::nullopt;
-        painter.setPen(QPen(Qt::white, 2));
-        if (a && b)
-            painter.drawLine(*a, *b);
-        for (std::size_t i = 0; i < endpoints.size(); ++i)
-            if (endpoints[i])
-                if (auto at = display(endpoints[i]->world)) {
-                    painter.setPen(QPen(i == 0 ? Qt::cyan : Qt::magenta, 2));
-                    painter.drawEllipse(*at, 6, 6);
-                    painter.drawText(*at + QPointF{8, -8}, i == 0 ? "A" : "B");
-                }
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            if (!points[i]) continue;
+            painter.setPen(QPen(i == 0 ? Qt::cyan : Qt::magenta, 2));
+            paintCameraPoint(painter, *points[i], 6, i == 0 ? QStringLiteral("A") : QStringLiteral("B"), {8, -8});
+        }
+    }
+
+private:
+    QRectF worldRect() const { return workspaceMapRect(size(), geometry->profile.bounds); }
+
+    std::optional<QPointF> display(WorldPoint2D q) const
+    {
+        if (worldView) return workspaceMapPoint(worldRect(), geometry->profile.bounds, q);
+        const auto pixel = unprojectWorkspacePoint(*geometry->profile.homography, q);
+        const auto& intrinsics = geometry->profile.intrinsics;
+        if (!pixel || pixel->u < 0 || pixel->v < 0
+            || pixel->u > intrinsics.width - 1 || pixel->v > intrinsics.height - 1) return {};
+        return imageToView(*pixel);
     }
 };
 WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController& source, QWidget* parent)
@@ -153,6 +128,8 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     layout->addLayout(viewRow);
     view_ = new WorkspaceDistanceView(body);
     view_->setObjectName("distanceView");
+    auto* imageTools = view_->createControls(body);
+    layout->addWidget(imageTools);
     layout->addWidget(view_, 1);
     auto* instructions =
         new QLabel("Click to set the selected endpoint. World coordinates persist when switching views. "
@@ -260,15 +237,16 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     connect(freeze_, &QPushButton::clicked, &controller_, &WorkspaceDistanceController::freeze);
     connect(clearAll, &QPushButton::clicked, this, [this] { controller_.clear(); });
     connect(close, &QPushButton::clicked, this, &QDialog::close);
-    connect(viewMode_, &QComboBox::currentIndexChanged, this, [this](int mode) {
+    connect(viewMode_, &QComboBox::currentIndexChanged, this, [this, imageTools](int mode) {
         view_->worldView = mode == 1;
+        imageTools->setVisible(!view_->worldView);
         view_->update();
     });
-    view_->imagePicked = [this](ImageCorner p) {
-        if (controller_.pickImage(static_cast<std::size_t>(target_->currentIndex()), p) &&
+    connect(view_, &CameraImageView::imagePicked, this, [this](double u, double v) {
+        if (controller_.pickImage(static_cast<std::size_t>(target_->currentIndex()), {u, v}) &&
             target_->currentIndex() == 0)
             target_->setCurrentIndex(1);
-    };
+    });
     view_->worldPicked = [this](WorldPoint2D p) {
         if (controller_.setWorld(static_cast<std::size_t>(target_->currentIndex()), p) &&
             target_->currentIndex() == 0)
@@ -290,9 +268,13 @@ void WorkspaceDistanceDialog::selectionEdited(std::size_t i, bool spaceChanged)
 }
 void WorkspaceDistanceDialog::refresh()
 {
-    view_->frame = controller_.frame();
+    const auto frame = controller_.frame();
     view_->geometry = controller_.geometry();
     view_->endpoints = controller_.endpoints();
+    view_->setFrame(view_->geometry ? frame : FramePtr{});
+    view_->setEmptyMessage(view_->geometry
+        ? QStringLiteral("Freeze a measurement frame to pick native-K undistorted pixels.")
+        : QStringLiteral("Activate calibration and wait for supported geometry."));
     view_->update();
     freeze_->setEnabled(controller_.canFreeze());
     const auto& geometry = controller_.geometry();
@@ -305,8 +287,8 @@ void WorkspaceDistanceDialog::refresh()
                                .arg(QString::fromStdString(p.intrinsics.sourceId))
                                .arg(p.intrinsics.width)
                                .arg(p.intrinsics.height)
-                               .arg(view_->frame
-                                        ? QStringLiteral("Frozen frame %1").arg(view_->frame->sequence)
+                               .arg(frame
+                                        ? QStringLiteral("Frozen frame %1").arg(frame->sequence)
                                         : QStringLiteral("No camera frame frozen"))
                                .arg(geometry->acquisition ? "known" : "unavailable; declared geometry only"));
     } else

@@ -8,6 +8,8 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPolygonF>
+#include <QSignalBlocker>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QWheelEvent>
@@ -18,15 +20,14 @@
 
 namespace micro_robot {
 
-WorkspaceImageView::WorkspaceImageView(QWidget* parent) : QWidget(parent)
+CameraImageView::CameraImageView(QWidget* parent) : QWidget(parent)
 {
-    setObjectName("workspaceImage");
     setMinimumSize(320, 180);
-    setAccessibleName("Calibration image");
-    updateCursor();
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setAccessibleName(QStringLiteral("Camera image"));
 }
 
-QWidget* WorkspaceImageView::createControls(QWidget* parent)
+QWidget* CameraImageView::createControls(QWidget* parent, bool includeFlip)
 {
     auto* controls = new QWidget(parent);
     auto* layout = new QGridLayout(controls);
@@ -43,69 +44,163 @@ QWidget* WorkspaceImageView::createControls(QWidget* parent)
     };
     auto* zoomIn = button(0, 0, "workspaceImageZoomIn", "Zoom in", "Zoom about the centre. Use the wheel to zoom about the cursor.");
     auto* zoomOut = button(0, 1, "workspaceImageZoomOut", "Zoom out", "Zoom about the centre. Use the wheel to zoom about the cursor.");
-    auto* fit = button(0, 2, "workspaceImageFit", "Fit image", "Fit the full image and centre it.");
-    auto* pan = button(1, 0, "workspaceImagePan", "Pan image", "Drag to move the image. Turn off to select points. Middle drag always pans.", true);
-    auto* horizontal = button(1, 1, "workspaceImageFlipHorizontal", "Flip horizontal", "Mirror the displayed image left to right.", true);
-    auto* vertical = button(1, 2, "workspaceImageFlipVertical", "Flip vertical", "Mirror the displayed image top to bottom.", true);
+    auto* fit = button(0, 2, "workspaceImageFit", "Fit image", "Fit the image and centre it.");
+    auto* pan = button(includeFlip ? 1 : 0, includeFlip ? 0 : 3, "workspaceImagePan", "Pan image",
+                       "Drag to move the image. Middle drag always pans.", true);
     connect(zoomIn, &QPushButton::clicked, this, [this] { setZoom(zoom_ * ZoomStep, QRectF(rect()).center()); });
     connect(zoomOut, &QPushButton::clicked, this, [this] { setZoom(zoom_ / ZoomStep, QRectF(rect()).center()); });
-    connect(fit, &QPushButton::clicked, this, &WorkspaceImageView::fitImage);
+    connect(fit, &QPushButton::clicked, this, &CameraImageView::fitImage);
+    pan->setChecked(panMode_);
     connect(pan, &QPushButton::toggled, this, [this](bool active) {
         panMode_ = active;
         updateCursor();
     });
-    connect(horizontal, &QPushButton::toggled, this, [this](bool active) {
-        horizontalFlip_ = active;
-        pan_.setX(-pan_.x());
-        update();
-    });
-    connect(vertical, &QPushButton::toggled, this, [this](bool active) {
-        verticalFlip_ = active;
-        pan_.setY(-pan_.y());
-        update();
-    });
-    controls->setEnabled(bool(frame_));
-    connect(this, &WorkspaceImageView::frameAvailabilityChanged, controls, &QWidget::setEnabled);
+    if (includeFlip) {
+        auto* horizontal = button(1, 1, "workspaceImageFlipHorizontal", "Flip horizontal", "Mirror the displayed image left to right.", true);
+        auto* vertical = button(1, 2, "workspaceImageFlipVertical", "Flip vertical", "Mirror the displayed image top to bottom.", true);
+        horizontal->setChecked(horizontalFlip_);
+        vertical->setChecked(verticalFlip_);
+        connect(horizontal, &QPushButton::toggled, this, [this](bool active) {
+            horizontalFlip_ = active;
+            pan_.setX(-pan_.x());
+            update();
+        });
+        connect(vertical, &QPushButton::toggled, this, [this](bool active) {
+            verticalFlip_ = active;
+            pan_.setY(-pan_.y());
+            update();
+        });
+    }
+    controls->setEnabled(hasImage());
+    connect(this, &CameraImageView::frameAvailabilityChanged, controls, &QWidget::setEnabled);
     return controls;
 }
 
-void WorkspaceImageView::setFrame(FramePtr frame)
+void CameraImageView::setFrame(FramePtr frame)
 {
     if (frame && (!isValidFrame(*frame)
         || frame->width > static_cast<unsigned>(std::numeric_limits<int>::max())
         || frame->height > static_cast<unsigned>(std::numeric_limits<int>::max())
         || frame->strideBytes > static_cast<std::size_t>(std::numeric_limits<qsizetype>::max())))
         frame.reset();
-    if (frame == frame_) return;
-    const bool wasAvailable = bool(frame_);
-    const bool sameSize = frame && frame_ && frame->width == frame_->width && frame->height == frame_->height;
+    if (frame == frame_ && image_.isNull()) return;
+    const auto oldSize = imageSize();
     frame_ = std::move(frame);
-    dragButton_ = Qt::NoButton;
-    if (!sameSize) fitImage();
+    image_ = {};
+    imageChanged(oldSize);
+}
+
+void CameraImageView::setImage(QImage image)
+{
+    const auto oldSize = imageSize();
+    frame_.reset();
+    image_ = std::move(image);
+    imageChanged(oldSize);
+}
+
+void CameraImageView::imageChanged(QSize oldSize)
+{
+    const auto newSize = imageSize();
+    if (newSize != oldSize) {
+        region_ = {};
+        dragButton_ = Qt::NoButton;
+        fitImage();
+    }
     updateCursor();
-    if (wasAvailable != bool(frame_)) emit frameAvailabilityChanged(bool(frame_));
+    if (oldSize.isEmpty() != newSize.isEmpty()) emit frameAvailabilityChanged(hasImage());
     update();
 }
 
-QSizeF WorkspaceImageView::scaledImageSize() const
+void CameraImageView::setImageRegion(QRectF nativeEdges)
 {
-    if (!frame_) return {0, 0};
-    return QSizeF(frame_->width, frame_->height).scaled(size(), Qt::KeepAspectRatio) * zoom_;
+    const auto region = nativeEdges.intersected(QRectF(QPointF{}, imageSize()));
+    if (region_ == region) return;
+    region_ = region;
+    fitImage();
 }
 
-QTransform WorkspaceImageView::imageToView() const
+void CameraImageView::setEmptyMessage(QString message)
 {
+    if (emptyMessage_ == message) return;
+    emptyMessage_ = std::move(message);
+    update();
+}
+
+void CameraImageView::setImageAppearance(QColor background, bool smooth)
+{
+    background_ = std::move(background);
+    smooth_ = smooth;
+    update();
+}
+
+void CameraImageView::setPointPickingEnabled(bool enabled)
+{
+    pointPickingEnabled_ = enabled;
+    updateCursor();
+}
+
+QSize CameraImageView::imageSize() const
+{
+    return frame_ ? QSize{static_cast<int>(frame_->width), static_cast<int>(frame_->height)} : image_.size();
+}
+
+bool CameraImageView::hasImage() const
+{
+    return !imageSize().isEmpty();
+}
+
+QRectF CameraImageView::imageRegion() const
+{
+    return region_.isEmpty() ? QRectF{QPointF{}, imageSize()} : region_;
+}
+
+QSizeF CameraImageView::scaledImageSize() const
+{
+    return hasImage() ? imageRegion().size().scaled(size(), Qt::KeepAspectRatio) * zoom_ : QSizeF{};
+}
+
+QTransform CameraImageView::imageTransform() const
+{
+    const auto region = imageRegion();
+    if (region.isEmpty()) return {};
     const QSizeF scaled = scaledImageSize();
-    const QPointF offset = QRectF(rect()).center() + pan_;
-    return QTransform((horizontalFlip_ ? -1 : 1) * scaled.width() / frame_->width, 0,
-                      0, (verticalFlip_ ? -1 : 1) * scaled.height() / frame_->height,
-                      offset.x() + (horizontalFlip_ ? 1 : -1) * scaled.width() / 2,
-                      offset.y() + (verticalFlip_ ? 1 : -1) * scaled.height() / 2);
+    const QPointF centre = QRectF(rect()).center() + pan_;
+    const auto scaleX = (horizontalFlip_ ? -1 : 1) * scaled.width() / region.width();
+    const auto scaleY = (verticalFlip_ ? -1 : 1) * scaled.height() / region.height();
+    return QTransform{scaleX, 0, 0, scaleY,
+                      centre.x() - scaleX * region.center().x(), centre.y() - scaleY * region.center().y()};
 }
 
-void WorkspaceImageView::setZoom(double zoom, QPointF anchor)
+QRectF CameraImageView::imageRect() const
 {
-    if (!frame_) return;
+    return hasImage() ? imageTransform().mapRect(imageRegion()) : QRectF{};
+}
+
+QPointF CameraImageView::imageToView(ImageCorner point) const
+{
+    return hasImage() ? imageTransform().map(QPointF{point.u + 0.5, point.v + 0.5}) : QPointF{};
+}
+
+std::optional<ImageCorner> CameraImageView::imagePointAt(QPointF position) const
+{
+    if (!hasImage() || !QRectF(rect()).contains(position)) return {};
+    bool invertible = false;
+    const QPointF edges = imageTransform().inverted(&invertible).map(position);
+    if (!invertible || !imageRegion().contains(edges)) return {};
+    const QPointF native = edges - QPointF{0.5, 0.5};
+    const QSize dimensions = imageSize();
+    const double tolerance = PixelPickRoundoffUlps * std::numeric_limits<double>::epsilon()
+        * std::max(dimensions.width(), dimensions.height());
+    const double lastU = dimensions.width() - 1;
+    const double lastV = dimensions.height() - 1;
+    if (!std::isfinite(native.x()) || !std::isfinite(native.y()) || native.x() < -tolerance
+        || native.x() > lastU + tolerance || native.y() < -tolerance || native.y() > lastV + tolerance) return {};
+    return ImageCorner{std::clamp(native.x(), 0.0, lastU), std::clamp(native.y(), 0.0, lastV)};
+}
+
+void CameraImageView::setZoom(double zoom, QPointF anchor)
+{
+    if (!hasImage()) return;
     const double next = std::clamp(zoom, MinimumZoom, MaximumZoom);
     if (next == zoom_) return;
     const QPointF centre = QRectF(rect()).center();
@@ -115,14 +210,14 @@ void WorkspaceImageView::setZoom(double zoom, QPointF anchor)
     update();
 }
 
-void WorkspaceImageView::fitImage()
+void CameraImageView::fitImage()
 {
     zoom_ = MinimumZoom;
     pan_ = {};
     update();
 }
 
-void WorkspaceImageView::constrainPan()
+void CameraImageView::constrainPan()
 {
     const QSizeF scaled = scaledImageSize();
     const double horizontal = std::max(0.0, (scaled.width() - width()) / 2);
@@ -131,31 +226,29 @@ void WorkspaceImageView::constrainPan()
     pan_.setY(std::clamp(pan_.y(), -vertical, vertical));
 }
 
-void WorkspaceImageView::updateCursor()
+void CameraImageView::updateCursor()
 {
-    if (!frame_) unsetCursor();
+    if (!hasImage()) unsetCursor();
     else if (dragButton_ != Qt::NoButton) setCursor(Qt::ClosedHandCursor);
-    else setCursor(panMode_ ? Qt::OpenHandCursor : Qt::CrossCursor);
+    else if (panMode_) setCursor(Qt::OpenHandCursor);
+    else if (pointPickingEnabled_) setCursor(Qt::CrossCursor);
+    else unsetCursor();
 }
 
-void WorkspaceImageView::mousePressEvent(QMouseEvent* event)
+void CameraImageView::mousePressEvent(QMouseEvent* event)
 {
-    if (!frame_ || dragButton_ != Qt::NoButton) return;
+    if (!isEnabled() || !hasImage() || dragButton_ != Qt::NoButton) return;
     if (event->button() == Qt::MiddleButton || (panMode_ && event->button() == Qt::LeftButton)) {
         dragButton_ = event->button();
         lastDragPosition_ = event->position();
         updateCursor();
         return;
     }
-    if (event->button() != Qt::LeftButton || !clicked) return;
-    bool invertible = false;
-    const QPointF native = imageToView().inverted(&invertible).map(event->position()) - QPointF{0.5, 0.5};
-    if (invertible && native.x() >= 0 && native.y() >= 0
-        && native.x() <= frame_->width - 1 && native.y() <= frame_->height - 1)
-        clicked({native.x(), native.y()});
+    if (event->button() != Qt::LeftButton || !pointPickingEnabled_) return;
+    if (const auto point = imagePointAt(event->position())) emit imagePicked(point->u, point->v);
 }
 
-void WorkspaceImageView::mouseMoveEvent(QMouseEvent* event)
+void CameraImageView::mouseMoveEvent(QMouseEvent* event)
 {
     if (dragButton_ == Qt::NoButton) return;
     if (!event->buttons().testFlag(dragButton_)) {
@@ -169,19 +262,19 @@ void WorkspaceImageView::mouseMoveEvent(QMouseEvent* event)
     update();
 }
 
-void WorkspaceImageView::mouseReleaseEvent(QMouseEvent* event)
+void CameraImageView::mouseReleaseEvent(QMouseEvent* event)
 {
     if (dragButton_ == Qt::NoButton || event->button() != dragButton_) return;
     dragButton_ = Qt::NoButton;
     updateCursor();
 }
 
-void WorkspaceImageView::wheelEvent(QWheelEvent* event)
+void CameraImageView::wheelEvent(QWheelEvent* event)
 {
     const double steps = event->pixelDelta().isNull()
         ? event->angleDelta().y() / WheelUnitsPerStep
         : event->pixelDelta().y() / TrackpadPixelsPerStep;
-    if (!frame_ || steps == 0) {
+    if (!hasImage() || steps == 0) {
         event->ignore();
         return;
     }
@@ -189,10 +282,10 @@ void WorkspaceImageView::wheelEvent(QWheelEvent* event)
     event->accept();
 }
 
-void WorkspaceImageView::resizeEvent(QResizeEvent* event)
+void CameraImageView::resizeEvent(QResizeEvent* event)
 {
-    if (frame_ && event->oldSize().width() > 0 && event->oldSize().height() > 0) {
-        const QSizeF native(frame_->width, frame_->height);
+    if (hasImage() && !event->oldSize().isEmpty() && !event->size().isEmpty()) {
+        const auto native = imageRegion().size();
         const double previousWidth = native.scaled(event->oldSize(), Qt::KeepAspectRatio).width();
         pan_ *= native.scaled(event->size(), Qt::KeepAspectRatio).width() / previousWidth;
     }
@@ -200,30 +293,79 @@ void WorkspaceImageView::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
 }
 
-void WorkspaceImageView::paintEvent(QPaintEvent*)
+void CameraImageView::paintEvent(QPaintEvent*)
 {
+    const auto paintStart = MonotonicClock::now();
     QPainter painter(this);
-    painter.fillRect(rect(), Qt::black);
-    if (!frame_) {
+    painter.fillRect(rect(), background_);
+    if (!hasImage()) {
         painter.setPen(Qt::white);
-        painter.drawText(rect(), Qt::AlignCenter, "Freeze a compatible undistorted frame to select points");
+        painter.drawText(rect(), Qt::AlignCenter, emptyMessage_);
         return;
     }
-    const auto format = frame_->pixelFormat == PixelFormat::Rgb8 ? QImage::Format_RGB888
-        : frame_->pixelFormat == PixelFormat::Rgba8 ? QImage::Format_RGBA8888 : QImage::Format_Grayscale8;
-    const QImage image(reinterpret_cast<const uchar*>(frame_->pixels->data()),
-        static_cast<int>(frame_->width), static_cast<int>(frame_->height),
-        static_cast<qsizetype>(frame_->strideBytes), format);
-    const auto transform = imageToView();
+    QImage image = image_;
+    if (frame_) {
+        const auto format = frame_->pixelFormat == PixelFormat::Rgb8 ? QImage::Format_RGB888
+            : frame_->pixelFormat == PixelFormat::Rgba8 ? QImage::Format_RGBA8888 : QImage::Format_Grayscale8;
+        image = QImage(reinterpret_cast<const uchar*>(frame_->pixels->data()),
+            static_cast<int>(frame_->width), static_cast<int>(frame_->height),
+            static_cast<qsizetype>(frame_->strideBytes), format);
+    }
+    const auto region = imageRegion();
     painter.save();
-    painter.setWorldTransform(transform);
-    painter.drawImage(QRectF(0, 0, frame_->width, frame_->height), image);
+    painter.setWorldTransform(imageTransform());
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth_);
+    painter.drawImage(region, image, region);
     painter.restore();
-    const auto at = [&transform](ImageCorner p) { return transform.map(QPointF{p.u + 0.5, p.v + 0.5}); };
+    paintImageOverlay(painter);
+    painter.end();
+    emit paintCompleted(MonotonicClock::now() - paintStart);
+}
+
+void paintCameraPoint(QPainter& painter, QPointF position, double radius, const QString& label, QPointF labelOffset)
+{
+    if (!std::isfinite(position.x()) || !std::isfinite(position.y())) return;
+    painter.drawEllipse(position, radius, radius);
+    if (!label.isEmpty()) painter.drawText(position + labelOffset, label);
+}
+
+void paintCameraPolyline(QPainter& painter, const QPolygonF& path, double pointRadius)
+{
+    if (path.size() > 1) painter.drawPolyline(path);
+    if (pointRadius > 0)
+        for (const auto& point : path) paintCameraPoint(painter, point, pointRadius);
+}
+
+CameraFrameModeControl::CameraFrameModeControl(QWidget* parent)
+    : QCheckBox(QStringLiteral("Undistorted preview"), parent)
+{
+    setEnabled(false);
+}
+
+void CameraFrameModeControl::setModeState(bool available, bool undistorted)
+{
+    const QSignalBlocker blocker(this);
+    setEnabled(available);
+    setChecked(available && undistorted);
+}
+
+WorkspaceImageView::WorkspaceImageView(QWidget* parent) : CameraImageView(parent)
+{
+    setObjectName(QStringLiteral("workspaceImage"));
+    setAccessibleName(QStringLiteral("Calibration image"));
+    setEmptyMessage(QStringLiteral("Freeze a compatible undistorted frame to select points"));
+    setPointPickingEnabled(true);
+    connect(this, &CameraImageView::imagePicked, this, [this](double u, double v) {
+        if (clicked) clicked({u, v});
+    });
+}
+
+void WorkspaceImageView::paintImageOverlay(QPainter& painter)
+{
+    const auto at = [this](ImageCorner point) { return imageToView(point); };
     painter.setPen(QPen(Qt::cyan, 2));
     for (std::size_t i = 0; i < corners.size(); ++i) {
-        painter.drawEllipse(at(corners[i]), 4, 4);
-        painter.drawText(at(corners[i]) + QPointF(6,-6), QStringLiteral("C%1").arg(i+1));
+        paintCameraPoint(painter, at(corners[i]), 4, QStringLiteral("C%1").arg(i + 1));
         if (i) painter.drawLine(at(corners[i-1]), at(corners[i]));
     }
     if (corners.size() == WorkspaceCornerCount) {
@@ -249,8 +391,8 @@ void WorkspaceImageView::paintEvent(QPaintEvent*)
         ++index;
         if (!std::isfinite(p.u) || !std::isfinite(p.v)) continue;
         painter.setPen(QPen(check ? Qt::yellow : Qt::green, 2));
-        painter.drawEllipse(at(p), 4, 4);
-        if (index<=MaximumWorkspaceOverlayReferenceLabels) painter.drawText(at(p)+QPointF(6,12), QString::number(index));
+        const auto label = index <= MaximumWorkspaceOverlayReferenceLabels ? QString::number(index) : QString{};
+        paintCameraPoint(painter, at(p), 4, label, {6, 12});
     }
     if (board.size() == BoardColumns * BoardRows) {
         painter.setPen(QPen(Qt::cyan, 2));

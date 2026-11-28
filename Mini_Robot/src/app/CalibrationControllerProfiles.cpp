@@ -24,12 +24,6 @@ void CalibrationController::reloadProfile(const QString& file)
     profileLookupRequested_ = true;
     profileIoBusy_ = true;
     reloadPending_ = false;
-    if (file.isEmpty()) {
-        profile_.reset();
-        undistortedPreview_ = false;
-        ++previewEpoch_;
-        presentPreview(previewFrame_, previewCorners_, previewAccepted_);
-    }
     profileMessage_ = QStringLiteral("Loading the profile for this camera and delivered resolution…");
     emit changed();
     const auto store = profileStore_;
@@ -57,22 +51,25 @@ void CalibrationController::reloadProfile(const QString& file)
             if (generation == profileGeneration_) {
                 if (outcome.state == ProfileLoadState::Loaded && outcome.calibration && outcome.error.empty()) {
                     profile_ = std::move(outcome.calibration);
+                    ++previewEpoch_;
                     if (!file.isEmpty()) {
                         resetCapture();
                         undistortedPreview_ = false;
                         presentPreview(latest_, {}, false);
+                    } else if (undistortedPreview_) {
+                        processPreview();
                     }
                     profileMessage_ = file.isEmpty() ? QStringLiteral("Saved profile loaded for this camera and resolution.")
                         : QStringLiteral("Camera profile loaded from %1").arg(file);
                     if (hasReprojectionWarning(*profile_, intrinsicConfig_))
                         profileMessage_ += QStringLiteral(" Warning: reprojection error exceeds threshold.");
                 } else {
-                    if (file.isEmpty()) profile_.reset();
                     if (outcome.state == ProfileLoadState::Missing && outcome.error.empty()) {
                         profileMessage_ = file.isEmpty()
                             ? QStringLiteral("No saved profile for this camera/resolution. Capture and save a calibration.")
                             : QStringLiteral("No profile file found at %1").arg(file);
                     } else {
+                        if (outcome.error.empty()) outcome.error = "Profile store did not return a valid model.";
                         profileMessage_ = QStringLiteral("Profile rejected: %1").arg(QString::fromStdString(outcome.error));
                     }
                 }

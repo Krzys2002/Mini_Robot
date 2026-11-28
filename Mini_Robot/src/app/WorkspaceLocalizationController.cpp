@@ -26,7 +26,7 @@ void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput i
     const auto sameMountGeometry=[](const RobotMount& a,const RobotMount& b) {
         return a.tagHeightMeters==b.tagHeightMeters && a.bodyForwardMeters==b.bodyForwardMeters
             && a.bodyLeftMeters==b.bodyLeftMeters && a.bodyHeadingOffsetRadians==b.bodyHeadingOffsetRadians
-            && a.measurementMethod==b.measurementMethod;
+            && a.measurementMethod==b.measurementMethod && a.cornerGeometry==b.cornerGeometry;
     };
     for (const auto* old:{lastLocalizationDraft_ ? &*lastLocalizationDraft_ : nullptr,
                          profile_ && profile_->localization ? &*profile_->localization : nullptr,

@@ -13,7 +13,7 @@
 #include <QMessageBox>
 #include <QFormLayout>
 #include <QKeyEvent>
-#include <QTableView>
+#include <QTreeView>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QLabel>
@@ -120,13 +120,22 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     reselect_ = button(cornerActions,"workspaceReselectCorner","Reselect selected corner");
     confirm_ = button(cornerActions,"workspaceConfirmBoundary","Confirm boundary / axes");
     layout->addWidget(cornerTools_);
-    points_ = new QTableView(this); points_->setObjectName("workspacePoints");
+    points_ = new QTreeView(this); points_->setObjectName("workspacePoints");
     referenceModel_ = new WorkspaceReferenceModel(controller_,points_); points_->setModel(referenceModel_);
     points_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    board_ = new WorkspaceBoardPanel(controller_,[this]() -> std::optional<std::uint64_t> {
-        const int row=points_->currentIndex().row();
-        if (row<0 || static_cast<std::size_t>(row)>=controller_.references().size()) return {};
-        return controller_.references()[static_cast<std::size_t>(row)].id;
+    points_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    points_->setUniformRowHeights(true);
+    points_->setToolTip("Expand a board detection to inspect its points. Select a detection to remove all of its points.");
+    const auto spanGroupLabels = [this] {
+        for (int row = 0; row < referenceModel_->rowCount(); ++row) {
+            if (referenceModel_->hasChildren(referenceModel_->index(row, 0)))
+                points_->setFirstColumnSpanned(row, {}, true);
+        }
+    };
+    connect(referenceModel_, &QAbstractItemModel::modelReset, this, spanGroupLabels);
+    spanGroupLabels();
+    board_ = new WorkspaceBoardPanel(controller_,[this] {
+        return referenceModel_->referenceId(points_->currentIndex());
     },this);
     localization_ = new QPushButton("Elevated tag / axle-body geometry…", this);
     localization_->setObjectName("elevatedLocalization");
@@ -138,13 +147,15 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
         ElevatedLocalizationDialog dialog{controller_, this}; dialog.exec();
     });
     layout->addWidget(board_); connect(board_,&QGroupBox::toggled,this,[this]{refresh();});
-    points_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    points_->header()->setSectionResizeMode(QHeaderView::Stretch);
     points_->setMaximumHeight(160); layout->addWidget(points_);
     referenceTools_ = new QWidget(this);
     auto* rows = new QHBoxLayout(referenceTools_);
     rows->setContentsMargins(0,0,0,0);
     add_ = button(rows,"workspaceAddPoint","Add reference");
-    remove_ = button(rows,"workspaceRemovePoint","Remove selected reference");
+    remove_ = button(rows,"workspaceRemovePoint","Remove selected points");
+    connect(points_->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, &WorkspaceCalibrationDialog::refreshReferenceRemoval);
     layout->addWidget(referenceTools_);
     message_ = new QLabel(this); message_->setObjectName("workspaceMessage");
     message_->setTextFormat(Qt::PlainText); message_->setWordWrap(true);
@@ -257,8 +268,17 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
             if (inputError_.isEmpty() &&
                 (controller_.boundaryConfirmed() || (!controller_.frozenFrame() && controller_.draftProfile()))) accept();
         } else if (stage_ == Stage::Tabletop && controller_.canActivate()) {
-            if (controller_.profile() &&
-                !confirmCalibrationLoss(this, "Replace tabletop calibration", "This replaces the active tabletop transform and its attached calibration.")) return;
+            const auto& draft = *controller_.draftProfile();
+            QString warning;
+            if (controller_.profile())
+                warning = QStringLiteral("This replaces the active tabletop transform and its attached calibration.");
+            if (draft.localization) {
+                if (!warning.isEmpty()) warning += QStringLiteral("\n\n");
+                warning += draft.references
+                    ? QStringLiteral("Accepting this profile also activates its Robot and surveyed reference calibrations.")
+                    : QStringLiteral("Accepting this profile also activates its Robot calibration.");
+            }
+            if (!warning.isEmpty() && !confirmCalibrationLoss(this, "Accept tabletop calibration", warning)) return;
             if (controller_.canActivate()) {
                 controller_.activate();
                 accept();
@@ -266,15 +286,7 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
         }
     });
     connect(add_,&QPushButton::clicked,this,[this]{ addPoint({}); });
-    connect(remove_,&QPushButton::clicked,this,[this]{
-        const int row = points_->currentIndex().row();
-        const auto revision = controller_.referencesRevision();
-        if (row >= 0 && static_cast<std::size_t>(row) < controller_.references().size() &&
-            !controller_.references()[static_cast<std::size_t>(row)].boundary &&
-            confirmCalibrationLoss(this, "Remove reference", "This removes the selected calibration reference.") &&
-            revision == controller_.referencesRevision())
-            controller_.removeReference(static_cast<std::size_t>(row));
-    });
+    connect(remove_, &QPushButton::clicked, this, &WorkspaceCalibrationDialog::removeSelectedReferences);
     connect(freeze_,&QPushButton::clicked,this,[this] {
         if (stage_ == Stage::Tabletop && controller_.boundaryConfirmed()) {
             if ((controller_.boardReview() || controller_.detectedBoard()) &&
@@ -472,11 +484,34 @@ void WorkspaceCalibrationDialog::changeUnit(int index)
 }
 void WorkspaceCalibrationDialog::addPoint(std::optional<ImageCorner> point)
 {
-    if (controller_.boardReview() &&
-        !confirmCalibrationLoss(image_->window(), "Add reference", "Adding a reference clears the pending chessboard review.")) return;
+    const auto frame = controller_.frozenFrame();
+    const auto revision = controller_.referencesRevision();
+    const auto warning = referenceModel_->referenceChangeWarning(false);
+    if (!warning.isEmpty() && !confirmCalibrationLoss(image_->window(), tr("Add reference"), warning)) return;
+    if (frame != controller_.frozenFrame() || revision != controller_.referencesRevision()) return;
     const auto before=controller_.references().size(); controller_.appendReference(point);
     if (controller_.references().size()>before)
-        points_->setCurrentIndex(referenceModel_->index(static_cast<int>(before),2));
+        points_->setCurrentIndex(referenceModel_->index(referenceModel_->rowCount() - 1, 2));
+}
+void WorkspaceCalibrationDialog::refreshReferenceRemoval()
+{
+    const auto selection = points_->selectionModel()->selectedRows();
+    remove_->setEnabled(!controller_.busy() && !referenceModel_->referencesToRemove(selection).ids.empty());
+}
+void WorkspaceCalibrationDialog::removeSelectedReferences()
+{
+    const auto selection = referenceModel_->referencesToRemove(points_->selectionModel()->selectedRows());
+    if (selection.ids.empty() || controller_.busy()) return;
+    const auto revision = controller_.referencesRevision();
+    auto description = selection.ids.size() == 1
+        ? tr("This removes 1 calibration point.")
+        : tr("This removes %1 calibration points.").arg(selection.ids.size());
+    const auto warning = referenceModel_->referenceChangeWarning(selection.includesFit);
+    if (!warning.isEmpty()) description += QLatin1Char(' ') + warning;
+    if (confirmCalibrationLoss(this, tr("Remove selected points"), description)
+        && revision == controller_.referencesRevision()) {
+        controller_.removeReferences(selection.ids);
+    }
 }
 void WorkspaceCalibrationDialog::restoreReferences()
 {
@@ -590,6 +625,7 @@ void WorkspaceCalibrationDialog::refresh()
     undo_->setEnabled(idle && !controller_.corners().empty()); reset_->setEnabled(idle && frame && !controller_.corners().empty());
     reselect_->setEnabled(idle && !controller_.corners().empty());
     originPick_->setEnabled(idle && frame && controller_.draftProfile().has_value());
-    add_->setEnabled(idle && frame && controller_.canAddReferences()); remove_->setEnabled(idle);
+    add_->setEnabled(idle && frame && controller_.canAddReferences());
+    refreshReferenceRemoval();
 }
 } // namespace micro_robot

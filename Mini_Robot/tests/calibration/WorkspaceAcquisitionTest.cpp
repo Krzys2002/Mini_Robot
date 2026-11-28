@@ -40,6 +40,55 @@ TEST(WorkspaceAcquisitionTest, ExplicitAnchorOrientationAndReversalsDetermineEve
     p=board(); p.columnAngle=Radians{std::numeric_limits<double>::quiet_NaN()};
     EXPECT_FALSE(generateWorkspaceBoard(p).error.empty());
 }
+TEST(WorkspaceAcquisitionTest, SurveyReuseChoosesOneRetainedPointAndRequiresAnIndependentCheckAnchor)
+{
+    auto input = homographyInput();
+    WorkspaceAcquisitionRecord record{"survey", input.profile, {}, {}};
+    std::uint64_t nextId = 1;
+    auto addPlacement = [&](bool check, bool measured) {
+        auto placement = board();
+        placement.id = record.placements.size() + 1;
+        placement.frameSequence = placement.id;
+        placement.anchorIndex = 3;
+        placement.included.assign(placement.detected.size(), false);
+        if (measured) {
+            placement.surfaceElevationMeters = .005;
+            placement.elevationMethod = "Measured with height gauge";
+        }
+        for (const auto index : {6U, 3U, 2U}) {
+            placement.included[index] = true;
+            record.references.push_back({nextId++, generateWorkspaceBoard(placement).points[index], check, false,
+                WorkspaceBoardSource{placement.id, index}});
+        }
+        record.placements.push_back(std::move(placement));
+    };
+    addPlacement(false, true);
+    addPlacement(true, true);
+    addPlacement(false, false);
+    addPlacement(true, true);
+    record.placements.back().relativeReferenceId = 1;
+    auto points = tabletopSurveyCandidates(record);
+    ASSERT_EQ(points.size(), 2U);
+    EXPECT_FALSE(points[0].check);
+    EXPECT_EQ(points[0].image.u, record.references[2].point.image.u);
+    EXPECT_TRUE(points[1].check);
+    EXPECT_EQ(points[1].image.u, record.references[4].point.image.u);
+    EXPECT_EQ(points[1].heightMeters, .005);
+
+    // A Check candidate from a mixed role placement is held back even if its own corner is labelled Check.
+    record.references[3].check = false;
+    points = tabletopSurveyCandidates(record);
+    ASSERT_EQ(points.size(), 2U);
+    EXPECT_FALSE(points[1].check);
+    EXPECT_EQ(points[1].image.u, record.references[3].point.image.u);
+
+    record.references[3].check = true;
+    record.references[4].point.world.x.value += .001;
+    EXPECT_EQ(tabletopSurveyCandidates(record).size(), 1U);
+    // Two groups recorded from the exact same frame cannot independently provide Fit and Check.
+    record.placements[1].frameSequence = record.placements[0].frameSequence;
+    EXPECT_TRUE(tabletopSurveyCandidates(record).empty());
+}
 TEST(WorkspaceAcquisitionTest, Inclusive1525LocationLatticeUsesReviewedOverlappingPlacements)
 {
     auto profile=homographyInput().profile;

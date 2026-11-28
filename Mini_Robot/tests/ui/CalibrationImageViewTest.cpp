@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTest>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -142,6 +143,82 @@ TEST_F(CalibrationImageViewTest, LetterboxAndMissingFrameCannotAddPoints)
     click({200, 100});
     EXPECT_EQ(clicks_.size(), 1U);
     EXPECT_FALSE(controls_->isEnabled());
+}
+
+TEST_F(CalibrationImageViewTest, LiveReplacementKeepsAContinuousDragAndRejectsInvalidPixels)
+{
+    view_.setFrame(imageFrame());
+    pressButton("workspaceImageZoomIn");
+    const QPointF anchor{124.5, 72.5};
+    const auto original = view_.imagePointAt(anchor);
+    ASSERT_TRUE(original);
+    pointer(QEvent::MouseButtonPress, anchor, Qt::MiddleButton, Qt::MiddleButton);
+
+    auto next = std::make_shared<Frame>(*imageFrame());
+    next->sequence = 2;
+    view_.setFrame(next);
+    const QPointF delta{20, 10};
+    pointer(QEvent::MouseMove, anchor + delta, Qt::NoButton, Qt::MiddleButton);
+    pointer(QEvent::MouseButtonRelease, anchor + delta, Qt::MiddleButton, Qt::NoButton);
+    click(anchor + delta);
+    expectPixel(original->u, original->v);
+
+    auto malformed = std::make_shared<Frame>(*next);
+    malformed->strideBytes = 1;
+    view_.setFrame(malformed);
+    EXPECT_FALSE(view_.hasImage());
+    EXPECT_FALSE(view_.imagePointAt(anchor));
+    EXPECT_FALSE(controls_->isEnabled());
+    view_.setFrame(next);
+    click(anchor);
+    expectPixel(124, 72);
+}
+
+TEST(CameraImageViewTest, CroppedRasterUsesTheFullImageCoordinateSpace)
+{
+    CameraImageView view;
+    view.resize(ImageWidth, ImageHeight);
+    QImage raster(ImageWidth, ImageHeight, QImage::Format_RGB32);
+    raster.fill(Qt::blue);
+    view.setImage(std::move(raster));
+    view.setImageRegion(QRectF(64, 40, 192, 100));
+    ASSERT_TRUE(view.hasImage());
+    const auto middle = view.imageToView({159.5, 89.5});
+    EXPECT_EQ(middle, QPointF(160, 90));
+    const auto pixel = view.imagePointAt(middle);
+    ASSERT_TRUE(pixel);
+    EXPECT_NEAR(pixel->u, 159.5, 1e-9);
+    EXPECT_NEAR(pixel->v, 89.5, 1e-9);
+    EXPECT_FALSE(view.imagePointAt({160, 2}));
+    const QImage rendered = view.grab().toImage();
+    EXPECT_EQ(rendered.pixelColor((middle * rendered.devicePixelRatio()).toPoint()), QColor(Qt::blue));
+    EXPECT_EQ(rendered.pixelColor((QPointF{160, 2} * rendered.devicePixelRatio()).toPoint()), QColor(Qt::black));
+
+    QSignalSpy picks(&view, &CameraImageView::imagePicked);
+    QTest::mouseClick(&view, Qt::LeftButton, {}, middle.toPoint());
+    EXPECT_EQ(picks.count(), 0);
+    view.setPointPickingEnabled(true);
+    QTest::mouseClick(&view, Qt::LeftButton, {}, middle.toPoint());
+    EXPECT_EQ(picks.count(), 1);
+}
+
+TEST(CameraFrameModeControlTest, StateChangesDoNotRequestAnotherModeSwitch)
+{
+    CameraFrameModeControl toggle;
+    QSignalSpy requests(&toggle, &QCheckBox::toggled);
+    EXPECT_FALSE(toggle.isEnabled());
+    toggle.setModeState(true, true);
+    EXPECT_TRUE(toggle.isEnabled());
+    EXPECT_TRUE(toggle.isChecked());
+    EXPECT_EQ(requests.count(), 0);
+    toggle.click();
+    EXPECT_FALSE(toggle.isChecked());
+    ASSERT_EQ(requests.count(), 1);
+    EXPECT_FALSE(requests.takeFirst().at(0).toBool());
+    toggle.setModeState(false, true);
+    EXPECT_FALSE(toggle.isEnabled());
+    EXPECT_FALSE(toggle.isChecked());
+    EXPECT_EQ(requests.count(), 0);
 }
 
 TEST(WorkspaceImageEditorTest, FullScreenKeepsViewportAndPointsAndReturnsWithEscape)

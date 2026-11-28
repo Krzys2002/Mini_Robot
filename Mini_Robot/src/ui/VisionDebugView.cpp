@@ -1,6 +1,5 @@
 #include "ui/VisionDebugView.hpp"
 #include "app/VisionController.hpp"
-#include "calibration/WorkspaceDistance.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -11,12 +10,11 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QFontMetricsF>
-#include <QImage>
 #include <QHideEvent>
+#include <QHBoxLayout>
 #include <QShowEvent>
 #include <QLabel>
 #include <QPainter>
-#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QVBoxLayout>
@@ -55,108 +53,35 @@ bool drawableFrame(const VisionDebugFramePtr& preview)
         && preview->frame->height <= static_cast<std::uint32_t>(std::numeric_limits<int>::max())
         && preview->frame->strideBytes <= static_cast<std::size_t>(std::numeric_limits<qsizetype>::max());
 }
-}
-VisionOverlay::VisionOverlay(QWidget* parent) : QWidget(parent)
+void paintVisionMarkers(QPainter& painter, const VisionOverlay& view, const VisionDebugFrame& preview)
 {
-    setObjectName(QStringLiteral("visionOverlay"));
-    setMinimumSize(320, 200);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-}
-void VisionOverlay::present(VisionDebugFramePtr preview)
-{
-    preview_ = drawableFrame(preview) ? std::move(preview) : VisionDebugFramePtr{};
-    update();
-}
-void VisionOverlay::setPathOverlay(std::vector<ImagePoint> rawImagePoints)
-{
-    pathOverlay_ = std::move(rawImagePoints);
-    update();
-}
-void VisionOverlay::setPathOverlayVisible(bool visible)
-{
-    if (pathOverlayVisible_ == visible) return;
-    pathOverlayVisible_ = visible;
-    update();
-}
-QRectF VisionOverlay::imageRect() const
-{
-    if (!preview_) return {};
-    const double scale = std::min(static_cast<double>(width()) / preview_->frame->width,
-                                  static_cast<double>(height()) / preview_->frame->height);
-    const double w = preview_->frame->width * scale, h = preview_->frame->height * scale;
-    return {(width() - w) / 2, (height() - h) / 2, w, h};
-}
-QPointF VisionOverlay::imageToView(ImagePoint point) const
-{
-    if (!preview_) return {};
-    const auto bounds = imageRect();
-    const double scale = bounds.width() / preview_->frame->width;
-    return {bounds.x() + (point.u + 0.5) * scale, bounds.y() + (point.v + 0.5) * scale};
-}
-void VisionOverlay::paintEvent(QPaintEvent*)
-{
-    const auto paintStart=MonotonicClock::now();
-    QPainter painter(this);
-    painter.fillRect(rect(), Qt::black);
-    if (!preview_) {
-        painter.setPen(Qt::white);
-        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("No current processed frame"));
-        return;
-    }
-    const auto& frame = *preview_->frame;
-    QImage::Format format = QImage::Format_Invalid;
-    switch (frame.pixelFormat) {
-    case PixelFormat::Gray8: format = QImage::Format_Grayscale8; break;
-    case PixelFormat::Rgb8: format = QImage::Format_RGB888; break;
-    case PixelFormat::Rgba8: format = QImage::Format_RGBA8888; break;
-    }
-    if (format == QImage::Format_Invalid) return;
-    const QImage image(reinterpret_cast<const uchar*>(frame.pixels->data()), static_cast<int>(frame.width),
-        static_cast<int>(frame.height), static_cast<qsizetype>(frame.strideBytes), format);
-    painter.drawImage(imageRect(), image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    if (pathOverlayVisible_ && !pathOverlay_.empty()) {
-        painter.save();
-        painter.setClipRect(imageRect());
-        painter.setPen(QPen(QColor{255, 40, 220}, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.setBrush(QColor{255, 40, 220});
-        QPolygonF path;
-        for (const auto& point : pathOverlay_) {
-            if (!std::isfinite(point.u) || !std::isfinite(point.v)) continue;
-            const auto mapped = imageToView(point);
-            if (std::isfinite(mapped.x()) && std::isfinite(mapped.y())) path << mapped;
-        }
-        if (path.size() > 1) painter.drawPolyline(path);
-        for (const auto& point : path) painter.drawEllipse(point, 4, 4);
-        painter.restore();
-    }
     const QFontMetricsF metrics(painter.font());
     std::vector<QRectF> labels;
-    for (const auto& marker : preview_->markers) {
+    for (const auto& marker : preview.markers) {
         QPolygonF polygon;
         bool finite = true;
         for (const auto& corner : marker.marker.corners) {
             if (!std::isfinite(corner.u) || !std::isfinite(corner.v)) { finite = false; break; }
-            const auto mapped = imageToView({corner.u, corner.v});
+            const auto mapped = view.imageToView({corner.u, corner.v});
             if (!std::isfinite(mapped.x()) || !std::isfinite(mapped.y())) { finite = false; break; }
             polygon << mapped;
         }
         if (!finite) continue; // Never pass malformed coordinates to QPainter.
         QRectF visualBounds = polygon.boundingRect();
         painter.save();
-        painter.setClipRect(imageRect());
+        painter.setClipRect(view.imageRect());
         painter.setPen(QPen(marker.robotId ? QColor{0, 255, 100} : QColor{255, 170, 0}, 2,
                             marker.robotId ? Qt::SolidLine : Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawPolygon(polygon);
         if (marker.geometry) {
             const auto& geometry = *marker.geometry;
-            const auto center = imageToView(geometry.center);
+            const auto center = view.imageToView(geometry.center);
             painter.setPen(QPen(Qt::cyan, 2));
             painter.drawEllipse(center, 4, 4);
             const double length = geometry.minimumEdgePixels * 0.7;
             const double du = std::cos(geometry.imageHeading.value), dv = -std::sin(geometry.imageHeading.value);
-            const auto tip = imageToView({geometry.center.u + du * length, geometry.center.v + dv * length});
+            const auto tip = view.imageToView({geometry.center.u + du * length, geometry.center.v + dv * length});
             visualBounds = visualBounds.united(QRectF(center, tip).normalized().adjusted(-10, -10, 10, 10));
             const QPointF direction = tip - center;
             const double size = std::hypot(direction.x(), direction.y());
@@ -169,17 +94,18 @@ void VisionOverlay::paintEvent(QPaintEvent*)
             }
         }
         painter.restore();
+        if (!visualBounds.intersects(QRectF(view.rect()))) continue;
         const QString text = markerLabel(marker);
-        const double w = std::min(metrics.horizontalAdvance(text) + 10, static_cast<double>(width()));
+        const double w = std::min(metrics.horizontalAdvance(text) + 10, static_cast<double>(view.width()));
         const double h = metrics.height() + 6;
         auto anchor = visualBounds.topLeft();
-        QRectF label{std::clamp(anchor.x(), 0.0, std::max(0.0, width() - w)),
-                     std::clamp(anchor.y() - h - 3, 0.0, std::max(0.0, height() - h)), w, h};
+        QRectF label{std::clamp(anchor.x(), 0.0, std::max(0.0, view.width() - w)),
+                     std::clamp(anchor.y() - h - 3, 0.0, std::max(0.0, view.height() - h)), w, h};
         // Presentation placement only: avoid covering a preceding ID when tags
         // share a row. The full identity/quality list is separately scrollable.
         for (std::size_t attempt = 0; attempt < labels.size() + 1; ++attempt) {
             if (std::none_of(labels.begin(), labels.end(), [&](const auto& other) { return other.intersects(label); })) break;
-            label.moveTop(label.bottom() + 2 + h <= height() ? label.bottom() + 2 : 0);
+            label.moveTop(label.bottom() + 2 + h <= view.height() ? label.bottom() + 2 : 0);
         }
         labels.push_back(label);
         painter.fillRect(label, QColor{0, 0, 0, 220});
@@ -187,17 +113,75 @@ void VisionOverlay::paintEvent(QPaintEvent*)
         painter.drawText(label.adjusted(5, 0, -5, 0), Qt::AlignVCenter,
                          metrics.elidedText(text, Qt::ElideRight, label.width() - 10));
     }
-    emit paintCompleted(MonotonicClock::now()-paintStart);
 }
-void VisionOverlay::mousePressEvent(QMouseEvent* event)
+}
+
+VisionOverlay::VisionOverlay(QWidget* parent) : CameraImageView(parent)
 {
-    if (event->button() != Qt::LeftButton || !drawableFrame(preview_)) return;
-    const auto viewport = workspaceCameraViewport(preview_->frame->width, preview_->frame->height, width(), height());
-    if (!viewport) return;
-    const auto point = workspaceCameraPick(*viewport, event->position().x(), event->position().y());
-    if (!point) return;
-    emit imagePicked(point->u, point->v);
+    setObjectName(QStringLiteral("visionOverlay"));
+    setMinimumSize(320, 200);
+    setEmptyMessage(QStringLiteral("No current processed frame"));
+    setPointPickingEnabled(true);
 }
+
+void VisionOverlay::present(VisionDebugFramePtr preview)
+{
+    preview_ = drawableFrame(preview) ? std::move(preview) : VisionDebugFramePtr{};
+    setFrame(preview_ ? preview_->frame : FramePtr{});
+    update();
+}
+
+void VisionOverlay::setPathOverlay(std::vector<ImagePoint> rawImagePoints)
+{
+    pathOverlay_ = std::move(rawImagePoints);
+    update();
+}
+
+void VisionOverlay::setPathOverlayVisible(bool visible)
+{
+    if (pathOverlayVisible_ == visible) return;
+    pathOverlayVisible_ = visible;
+    update();
+}
+
+QCheckBox* VisionOverlay::createMarkerToggle(QWidget* parent)
+{
+    auto* toggle = new QCheckBox(QStringLiteral("Show marker overlay"), parent);
+    toggle->setObjectName(QStringLiteral("cameraMarkerOverlay"));
+    toggle->setChecked(markersVisible_);
+    connect(toggle, &QCheckBox::toggled, this, [this](bool visible) {
+        markersVisible_ = visible;
+        update();
+    });
+    return toggle;
+}
+
+QPointF VisionOverlay::imageToView(ImagePoint point) const
+{
+    return CameraImageView::imageToView({point.u, point.v});
+}
+
+void VisionOverlay::paintImageOverlay(QPainter& painter)
+{
+    if (!preview_) return;
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (pathOverlayVisible_ && !pathOverlay_.empty()) {
+        painter.save();
+        painter.setClipRect(imageRect());
+        painter.setPen(QPen(QColor{255, 40, 220}, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(QColor{255, 40, 220});
+        QPolygonF path;
+        for (const auto& point : pathOverlay_) {
+            if (!std::isfinite(point.u) || !std::isfinite(point.v)) continue;
+            const auto mapped = imageToView(point);
+            if (std::isfinite(mapped.x()) && std::isfinite(mapped.y())) path << mapped;
+        }
+        paintCameraPolyline(painter, path, 4);
+        painter.restore();
+    }
+    if (markersVisible_) paintVisionMarkers(painter, *this, *preview_);
+}
+
 VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     : QDialog(parent), vision_(vision)
 {
@@ -232,6 +216,11 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     connect(age, &QDoubleSpinBox::editingFinished, this, gates);
     layout->addLayout(controls);
     overlay_ = new VisionOverlay(this);
+    overlay_->setPointPickingEnabled(false);
+    auto* imageTools = new QHBoxLayout;
+    imageTools->addWidget(overlay_->createControls(this), 1);
+    imageTools->addWidget(overlay_->createMarkerToggle(this));
+    layout->addLayout(imageTools);
     layout->addWidget(overlay_, 1);
     connect(overlay_,&VisionOverlay::paintCompleted,&vision,&VisionController::recordOverlayPaint);
     diagnostics_ = new QPlainTextEdit(this);

@@ -1,34 +1,116 @@
 #include "../calibration/ElevatedFixtures.hpp"
+#include "../calibration/ReferenceFixtures.hpp"
+#include "../calibration/CaptureFixtures.hpp"
+#include "app/CalibrationController.hpp"
 #include "app/WorkspaceCalibrationController.hpp"
 #include "app/VisionController.hpp"
 #include "app/VisionTracking.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
+#include "calibration/QtCalibrationProfileStore.hpp"
 #include "ui/ElevatedLocalizationDialog.hpp"
+#include "ui/CalibrationFlow.hpp"
+#include "ui/WorkspaceCalibrationDialog.hpp"
+#include "ui/WorkspaceReferenceModel.hpp"
+#include "ui/RobotMountEditor.hpp"
+#include "ui/SurveyPointEditor.hpp"
+#include "ui/CalibrationForm.hpp"
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
 #include <QFile>
 #include <QDir>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QPlainTextEdit>
+#include <QTableWidget>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTabWidget>
 #include <QTest>
 #include <QTimer>
+#include <QTreeView>
 #include <atomic>
 #include <future>
-#include <iomanip>
-#include <sstream>
+#include <numbers>
 #include <gtest/gtest.h>
 using namespace micro_robot;
 using namespace micro_robot::test;
 namespace {
+void fillRobotGeometry(ElevatedLocalizationDialog& dialog)
+{
+    const std::pair<const char*, const char*> fields[]{
+        {"robotMountId", "0"}, {"robotMountLength", "120"}, {"robotMountWidth", "80"},
+        {"robotMountTagHeight", "50"}, {"robotMountTagX", "55"}, {"robotMountTagY", "30"},
+        {"robotMountTagAngle", "90"}, {"robotMountRevision", "corner-measurement"},
+        {"robotMountMethod", "Callipers and square"}
+    };
+    for (const auto& [name, value] : fields) {
+        auto* field = dialog.findChild<QLineEdit*>(name);
+        ASSERT_NE(field, nullptr);
+        field->setText(QString::fromLatin1(value));
+        QMetaObject::invokeMethod(field, "editingFinished");
+    }
+}
+void enterSurveyPoint(QWidget& editor, const ExtrinsicReference& point)
+{
+    editor.findChild<QComboBox*>("surveyPointRole")->setCurrentIndex(point.check ? 1 : 0);
+    CalibrationForm::setValue(editor.findChild<QLineEdit*>("surveyPointU"), point.image.u);
+    CalibrationForm::setValue(editor.findChild<QLineEdit*>("surveyPointV"), point.image.v);
+    CalibrationForm::setValue(editor.findChild<QLineEdit*>("surveyPointX"), point.world.x.value);
+    CalibrationForm::setValue(editor.findChild<QLineEdit*>("surveyPointY"), point.world.y.value);
+    auto* z = editor.findChild<QLineEdit*>("surveyPointZ");
+    if (point.heightMeters) CalibrationForm::setValue(z, *point.heightMeters);
+    else z->clear();
+}
 class NoopHomography final:public IWorkspaceHomographySolver {
     WorkspaceHomographyOutcome solve(const WorkspaceHomographyInput&) override { return {{},"unused"}; }
 };
 class NoopUndistorter final:public ICalibrationUndistorter {
     UndistortedPreviewOutcome undistort(const Frame& frame,const IntrinsicCalibration&) override { return {std::make_shared<Frame>(frame),{}}; }
 };
+class NoopDetector final : public ICalibrationDetector {
+    CalibrationDetection detect(const Frame&, const CalibrationTarget&) override { return {}; }
+};
+class NoopIntrinsicSolver final : public IIntrinsicCalibrationSolver {
+    IntrinsicCalibrationOutcome solve(const IntrinsicCalibrationInput&, const IntrinsicCalibrationConfig&) override { return {}; }
+};
+
+WorkspaceAcquisitionRecord measuredBoardRecord(WorkspaceCalibrationProfile profile)
+{
+    profile.localization.reset();
+    profile.references.reset();
+    profile.acquisitionId = "measured-board-record";
+    WorkspaceAcquisitionRecord record{profile.acquisitionId, profile, {}, {}};
+    std::uint64_t nextId = 1;
+    const auto corners = workspaceCorners(profile.bounds);
+    for (const auto world : corners)
+        record.references.push_back({nextId++, {*unprojectWorkspacePoint(*profile.homography, world), world}, false, true, {}});
+    WorkspaceBoundary boundary;
+    for (std::size_t index = 0; index < boundary.size(); ++index) boundary[index] = record.references[index].point.image;
+    record.profile.boundary = boundary;
+
+    for (bool check : {false, true}) {
+        WorkspaceBoardPlacement placement;
+        placement.id = record.placements.size() + 1;
+        placement.frameSequence = placement.id;
+        placement.anchor = {Meters{check ? .05 : -.4}, Meters{check ? .06 : -.15}};
+        placement.columnAngle = Radians{0};
+        placement.rowDirection = 1;
+        placement.surfaceElevationMeters = .005;
+        placement.elevationMethod = "Height gauge";
+        for (const auto corner : calibrationObjectPoints(placement.target)) {
+            const WorldPoint2D world{Meters{placement.anchor.x.value + corner.x}, Meters{placement.anchor.y.value + corner.y}};
+            placement.detected.push_back(*unprojectWorkspacePoint(*profile.homography, world));
+            placement.included.push_back(true);
+            placement.reviewRejections.push_back(WorkspaceReferenceRejection::None);
+        }
+        const auto generated = generateWorkspaceBoard(placement, profile.bounds);
+        for (std::size_t index = 0; index < generated.points.size(); ++index)
+            record.references.push_back({nextId++, generated.points[index], check, false, WorkspaceBoardSource{placement.id, index}});
+        record.placements.push_back(std::move(placement));
+    }
+    return record;
+}
 class MemoryWorkspace final:public IWorkspaceProfileStore {
 public:
     WorkspaceCalibrationProfile stored=elevatedProfile();
@@ -79,6 +161,239 @@ TEST(ElevatedLocalizationUiTest, WorkerCreatesDraftThenExplicitActivationAndSave
     const auto loaded=parseWorkspaceProfile(serializeWorkspaceProfile(f.store->stored)); ASSERT_TRUE(loaded.profile)<<loaded.error;
     EXPECT_EQ(loaded.profile->localization->mounts[0].revision,"mount-r1");
 }
+
+TEST(CalibrationProfileChainTest, LoadsAllStagesAsOneBoundDraftAndPreservesActiveOnFailedReload)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const auto cameraPath = directory.filePath("camera");
+    const auto workspacePath = directory.filePath("workspace");
+    const auto named = directory.filePath("measured table.workspace");
+    QtCalibrationProfileStore cameraStore(cameraPath);
+    QtWorkspaceProfileStore workspaceStore(workspacePath);
+
+    auto full = commissionedReferenceProfile();
+    const auto record = measuredBoardRecord(full);
+    full.acquisitionId = record.id;
+    full.boundary = record.profile.boundary;
+    full.localization->tabletopBinding = tabletopProfileBinding(record.profile);
+    full.references->tabletopBinding = full.localization->tabletopBinding;
+    ASSERT_EQ(validateWorkspaceAcquisition(record), "");
+    ASSERT_EQ(cameraStore.save(full.intrinsics), "");
+    ASSERT_EQ(workspaceStore.saveFile(named.toStdString(), full, &record), "");
+
+    Logger log;
+    CalibrationController camera{std::make_unique<NoopDetector>(), std::make_unique<NoopIntrinsicSolver>(), log.channel("camera")};
+    camera.setProfileServices(std::make_unique<QtCalibrationProfileStore>(cameraPath), std::make_unique<NoopUndistorter>());
+    WorkspaceCalibrationController workspace{std::make_unique<NoopHomography>(), std::make_unique<NoopUndistorter>(),
+        std::make_unique<QtWorkspaceProfileStore>(workspacePath), log.channel("workspace")};
+    QObject::connect(&camera, &CalibrationController::changed, &workspace, [&] {
+        workspace.setInput(camera.profile(), camera.persistentIdentity());
+    });
+    const auto& k = full.intrinsics;
+    EXPECT_FALSE(workspace.canLoadFile());
+    camera.setInput(QString::fromStdString(k.sourceId), true, true);
+    camera.receiveFrame(captureFrame(1, k.width, k.height));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !camera.profileBusy(); }));
+    ASSERT_TRUE(workspace.canLoadFile());
+    workspace.load(named);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.draftProfile()) << workspace.message().toStdString();
+    EXPECT_FALSE(workspace.profile());
+    ASSERT_TRUE(workspace.draftAcquisition());
+    EXPECT_EQ(serializeWorkspaceProfile(*workspace.draftProfile()), serializeWorkspaceProfile(full));
+    EXPECT_EQ(serializeWorkspaceAcquisition(*workspace.draftAcquisition()), serializeWorkspaceAcquisition(record));
+    EXPECT_FALSE(workspace.frozenFrame());
+    ASSERT_TRUE(workspace.canActivate());
+    WorkspaceCalibrationDialog tabletop(workspace);
+    tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* next = tabletop.findChild<QPushButton*>("workspaceCalibrationNext");
+    ASSERT_TRUE(next && next->isEnabled());
+    auto acceptLinked = [next](QMessageBox::StandardButton button) {
+        QTimer::singleShot(0, [button] {
+            auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(warning, nullptr);
+            EXPECT_TRUE(warning->text().contains("Robot and surveyed reference calibrations"));
+            warning->button(button)->click();
+        });
+        next->click();
+    };
+    acceptLinked(QMessageBox::Cancel);
+    EXPECT_FALSE(workspace.profile());
+    acceptLinked(QMessageBox::Ok);
+    ASSERT_TRUE(workspace.profile());
+    const auto accepted = workspace.activeAcquisition();
+    ASSERT_TRUE(accepted);
+
+    camera.reloadProfile();
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !camera.profileBusy(); }));
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+    ASSERT_TRUE(camera.profile());
+
+    const auto cameraFiles = QDir(cameraPath).entryList({"*.intrinsics"}, QDir::Files);
+    ASSERT_EQ(cameraFiles.size(), 1);
+    const auto savedCamera = QDir(cameraPath).filePath(cameraFiles.front());
+    QFile damagedCamera(savedCamera);
+    ASSERT_TRUE(damagedCamera.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_GT(damagedCamera.write("invalid profile"), 0);
+    damagedCamera.close();
+    camera.reloadProfile();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !camera.profileBusy(); }));
+    EXPECT_TRUE(camera.profileMessage().contains("rejected"));
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+
+    const auto sidecars = QDir(directory.path()).entryList({"*.acquisition"}, QDir::Files);
+    ASSERT_EQ(sidecars.size(), 1);
+    ASSERT_TRUE(QFile::remove(directory.filePath(sidecars.front())));
+    workspace.load(named);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    EXPECT_TRUE(workspace.message().contains("rejected"));
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+    ASSERT_TRUE(workspace.draftProfile());
+    EXPECT_EQ(serializeWorkspaceProfile(*workspace.draftProfile()), serializeWorkspaceProfile(full));
+
+    QWidget window;
+    CalibrationFlow flow(camera, &window);
+    flow.bindWorkspace(workspace);
+    flow.open();
+    auto* robot = window.findChild<QPushButton*>("chooseRobotCalibration");
+    auto* references = window.findChild<QPushButton*>("chooseOtherCalibration");
+    ASSERT_TRUE(robot && references);
+    EXPECT_TRUE(robot->isEnabled());
+    EXPECT_TRUE(references->isEnabled());
+
+    auto revised = full;
+    revised.references.reset();
+    revised.localization->revision = "different-robot-revision";
+    const auto alternate = directory.filePath("different robot.workspace");
+    ASSERT_EQ(workspaceStore.saveFile(alternate.toStdString(), revised, &record), "");
+    workspace.load(alternate);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.draftProfile() && workspace.draftProfile()->localization);
+    EXPECT_EQ(workspace.draftProfile()->localization->revision, "different-robot-revision");
+    EXPECT_TRUE(robot->isEnabled());
+    EXPECT_FALSE(references->isEnabled());
+
+    ASSERT_EQ(workspaceStore.saveFile(named.toStdString(), full, &record), "");
+    workspace.load(named);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.draftProfile() && workspace.draftProfile()->references);
+    auto* points = tabletop.findChild<QTreeView*>("workspacePoints");
+    auto* remove = tabletop.findChild<QPushButton*>("workspaceRemovePoint");
+    ASSERT_TRUE(points && remove);
+    auto* model = qobject_cast<WorkspaceReferenceModel*>(points->model());
+    ASSERT_NE(model, nullptr);
+    const auto lastDetection = model->index(model->rowCount() - 1, 0);
+    const auto checkPoint = model->index(0, 0, lastDetection);
+    ASSERT_TRUE(checkPoint.isValid());
+    points->selectionModel()->select(checkPoint, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    ASSERT_TRUE(remove->isEnabled());
+    QTimer::singleShot(0, [] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(warning, nullptr);
+        EXPECT_TRUE(warning->text().contains("1 calibration point"));
+        EXPECT_TRUE(warning->text().contains("Robot and surveyed reference"));
+        warning->button(QMessageBox::Ok)->click();
+    });
+    remove->click();
+    ASSERT_TRUE(workspace.draftProfile() && workspace.draftProfile()->homography);
+    EXPECT_FALSE(workspace.draftProfile()->localization);
+    EXPECT_FALSE(workspace.draftProfile()->references);
+    EXPECT_NE(workspace.draftProfile()->acquisitionId, record.id);
+    EXPECT_FALSE(workspace.canActivate());
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+    EXPECT_TRUE(workspace.profile()->localization && workspace.profile()->references);
+    auto fresh = std::make_shared<Frame>(*captureFrame(2, k.width, k.height));
+    fresh->capturedAt = MonotonicClock::now();
+    workspace.receiveFrame(fresh);
+    workspace.freezeBoard();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.canVerify());
+    workspace.verify();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.canActivate()) << workspace.message().toStdString();
+    ASSERT_TRUE(workspace.draftAcquisition());
+    EXPECT_EQ(workspace.draftAcquisition()->references.size(), record.references.size() - 1);
+    EXPECT_EQ(workspace.activeAcquisition(), accepted);
+
+    auto different = full.intrinsics;
+    different.distortion.front() = .02;
+    ASSERT_EQ(cameraStore.save(different), "");
+    camera.reloadProfile();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !camera.profileBusy(); }));
+    ASSERT_TRUE(camera.profile());
+    EXPECT_EQ(camera.profile()->distortion, different.distortion);
+    EXPECT_FALSE(workspace.profile());
+    EXPECT_FALSE(workspace.draftProfile());
+    EXPECT_FALSE(workspace.activeAcquisition());
+    workspace.load(named);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !workspace.busy(); }));
+    EXPECT_TRUE(workspace.message().contains("optical model"));
+    EXPECT_FALSE(workspace.draftProfile());
+    camera.shutdown();
+    workspace.shutdown();
+    EXPECT_TRUE(QTest::qWaitFor([&] { return camera.isStopped() && workspace.isStopped(); }));
+}
+
+TEST(ElevatedLocalizationUiTest, ImportsMeasuredTabletopPointsOnlyAfterConfirmationAndAvoidsDuplicates)
+{
+    LocalFixture f;
+    const auto record = measuredBoardRecord(f.store->stored);
+    ASSERT_EQ(validateWorkspaceAcquisition(record), "");
+    f.store->stored = record.profile;
+    f.store->acquisition = std::make_shared<WorkspaceAcquisitionRecord>(record);
+    f.controller.load();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.controller.draftAcquisition()) << f.controller.message().toStdString();
+
+    ElevatedLocalizationDialog dialog{f.controller};
+    auto* import = dialog.findChild<QPushButton*>("importTabletopSurveyPoints");
+    auto* editor = dialog.findChild<SurveyPointEditor*>();
+    ASSERT_TRUE(import && editor && import->isEnabled());
+    auto confirm = [&](QMessageBox::StandardButton response) {
+        QTimer::singleShot(0, [response] {
+            auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(dialog, nullptr);
+            EXPECT_TRUE(dialog->text().contains("1 Fit and 1 Check"));
+            EXPECT_TRUE(dialog->text().contains("independently"));
+            dialog->button(response)->click();
+        });
+        import->click();
+    };
+    confirm(QMessageBox::Cancel);
+    EXPECT_TRUE(editor->points().empty());
+    confirm(QMessageBox::Yes);
+    ASSERT_EQ(editor->points().size(), 2U);
+    EXPECT_FALSE(editor->points()[0].check);
+    EXPECT_TRUE(editor->points()[1].check);
+    EXPECT_EQ(editor->points()[1].heightMeters, .005);
+    confirm(QMessageBox::Yes);
+    EXPECT_EQ(editor->points().size(), 2U);
+    auto* status = dialog.findChild<QLabel*>("tabletopSurveyImportStatus");
+    ASSERT_NE(status, nullptr);
+    EXPECT_TRUE(status->text().contains("No points added"));
+    editor->findChild<QComboBox*>("surveyPointRole")->setCurrentIndex(0);
+    import->click();
+    EXPECT_TRUE(status->text().contains("current point entry"));
+}
+
+TEST(ElevatedLocalizationUiTest, SurveyImportPreservesExistingPointsAndRejectsAnOversizeBatchAtomically)
+{
+    std::vector<ExtrinsicReference> points(MaximumExtrinsicReferences - 1,
+        {{20, 30}, {Meters{.1}, Meters{.1}}, false});
+    SurveyPointEditor editor(std::move(points));
+    const ExtrinsicReference samePixel{{20, 30}, {Meters{.2}, Meters{.2}}, true, .02};
+    const ExtrinsicReference sameWorld{{100, 110}, {Meters{.1}, Meters{.1}}, true, .02};
+    const ExtrinsicReference first{{40, 50}, {Meters{.2}, Meters{.2}}, true, .02};
+    const ExtrinsicReference second{{60, 70}, {Meters{.3}, Meters{.3}}, false, .02};
+    EXPECT_EQ(editor.appendPoints({samePixel, sameWorld}, .02), 0U);
+    EXPECT_EQ(editor.appendPoints({first, second}, .02), 0U);
+    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences - 1);
+    EXPECT_EQ(editor.appendPoints({first, first, samePixel, sameWorld}, .02), 1U);
+    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences);
+    EXPECT_TRUE(editor.points().back().check);
+}
 TEST(ElevatedLocalizationUiTest, DraftEditAndCameraChangeFenceLateExtrinsicsWithoutRelabellingActiveSnapshot) {
     LocalFixture f;
     f.controller.calculateLocalization(f.input()); ASSERT_TRUE(QTest::qWaitFor([&]{return !f.controller.busy();})); f.controller.activate();
@@ -90,23 +405,85 @@ TEST(ElevatedLocalizationUiTest, DraftEditAndCameraChangeFenceLateExtrinsicsWith
     auto k=f.store->stored.intrinsics; k.cameraMatrix[0]+=1; f.controller.setInput(k,true);
     EXPECT_FALSE(f.controller.profile()); EXPECT_FALSE(f.controller.draftProfile());
 }
-TEST(ElevatedLocalizationUiTest, SurveyImportRejectsUnconfirmedMalformedAndOverCapacityRowsAtomically) {
-    LocalFixture f; ElevatedLocalizationDialog dialog{f.controller}; dialog.show(); QApplication::processEvents();
-    auto* calculate=dialog.findChild<QPushButton*>("estimateExtrinsics"); ASSERT_TRUE(calculate);
-    calculate->click(); EXPECT_EQ(f.solver->calls,0);
-    auto* points=dialog.findChild<QPlainTextEdit*>("extrinsicReferences");
-    auto* mounts=dialog.findChild<QPlainTextEdit*>("robotMounts");
-    auto* confirm=dialog.findChild<QCheckBox*>("surveyMeasurementsConfirmed");
-    ASSERT_TRUE(points && mounts && confirm);
-    points->setPlainText("Fit wrong row"); confirm->setChecked(true); calculate->click(); EXPECT_EQ(f.solver->calls,0);
-    QString tooMany;
-    for(std::size_t i=0;i<MaximumExtrinsicReferences+1;++i) tooMany+="Fit 1 2 3 4\n";
-    points->setPlainText(tooMany); EXPECT_EQ(points->toPlainText(),tooMany); // Never silently discard pasted rows.
-    confirm->setChecked(true); calculate->click(); EXPECT_EQ(f.solver->calls,0);
+TEST(ElevatedLocalizationUiTest, SurveyPointListValidatesAndKeepsPendingEntriesOutOfEstimation)
+{
+    LocalFixture f;
+    ElevatedLocalizationDialog dialog{f.controller};
+    dialog.show();
+    QApplication::processEvents();
+    auto* calculate = dialog.findChild<QPushButton*>("estimateExtrinsics");
+    ASSERT_NE(calculate, nullptr);
+    calculate->click();
+    EXPECT_EQ(f.solver->calls, 0);
+
+    fillRobotGeometry(dialog);
+    auto* role = dialog.findChild<QComboBox*>("surveyPointRole");
+    auto* u = dialog.findChild<QLineEdit*>("surveyPointU");
+    auto* add = dialog.findChild<QPushButton*>("surveyPointAdd");
+    auto* list = dialog.findChild<QTableWidget*>("surveyPointList");
+    ASSERT_TRUE(role && u && add && list);
+    EXPECT_FALSE(u->isEnabled());
+    role->setCurrentIndex(0);
+    EXPECT_TRUE(u->isEnabled());
+    u->setText("invalid");
+    add->click();
+    EXPECT_EQ(list->rowCount(), 0);
+    EXPECT_TRUE(dialog.findChild<QLabel*>("surveyPointError")->text().contains("U (px)"));
+
+    enterSurveyPoint(dialog, {{135.5, 221}, {Meters{-0.2}, Meters{0.1}}, false});
+    calculate->click();
+    EXPECT_EQ(f.solver->calls, 0);
+    EXPECT_TRUE(dialog.findChild<QLabel*>("robotCalibrationInputError")->text().contains("current survey point"));
+    add->click();
+    enterSurveyPoint(dialog, {{520, 415}, {Meters{0.17}, Meters{-0.1}}, true, 0.012});
+    add->click();
+
+    ASSERT_EQ(list->rowCount(), 2);
+    EXPECT_EQ(list->item(0, 0)->text(), "Fit");
+    EXPECT_EQ(list->item(1, 0)->text(), "Check");
+    EXPECT_EQ(list->item(0, 3)->text(), "-0.2");
+    EXPECT_TRUE(list->item(0, 5)->text().isEmpty());
+    EXPECT_EQ(list->item(1, 5)->text(), "0.012");
     EXPECT_FALSE(f.controller.busy());
-    dialog.resize(640,480); QApplication::processEvents();
-    const auto screenshot=qEnvironmentVariable("MICRO_ROBOT_ELEVATED_SCREENSHOT");
-    if(!screenshot.isEmpty()) EXPECT_TRUE(dialog.grab().save(screenshot));
+    dialog.resize(640,480);
+    QApplication::processEvents();
+    const auto screenshot = qEnvironmentVariable("MICRO_ROBOT_ELEVATED_SCREENSHOT");
+    if (!screenshot.isEmpty()) EXPECT_TRUE(dialog.grab().save(screenshot));
+}
+
+TEST(ElevatedLocalizationUiTest, SurveyPointListLoadsEditsAndRemovesRowsAtCapacity)
+{
+    std::vector<ExtrinsicReference> points(MaximumExtrinsicReferences);
+    points.front() = {{123, 456}, {Meters{-0.25}, Meters{0.1}}, false};
+    SurveyPointEditor editor(std::move(points));
+    auto* list = editor.findChild<QTableWidget*>("surveyPointList");
+    auto* role = editor.findChild<QComboBox*>("surveyPointRole");
+    auto* add = editor.findChild<QPushButton*>("surveyPointAdd");
+    ASSERT_TRUE(list && role && add);
+    EXPECT_FALSE(role->isEnabled());
+    EXPECT_FALSE(add->isEnabled());
+
+    list->selectRow(0);
+    editor.findChild<QPushButton*>("surveyPointEdit")->click();
+    EXPECT_FALSE(editor.hasPendingEdit());
+    EXPECT_EQ(editor.findChild<QLineEdit*>("surveyPointU")->text(), "123");
+    enterSurveyPoint(editor, {{130, 456}, {Meters{-0.25}, Meters{0.1}}, true, 0.016});
+    EXPECT_TRUE(editor.hasPendingEdit());
+    add->click();
+    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences);
+    EXPECT_TRUE(editor.points().front().check);
+    EXPECT_EQ(editor.points().front().heightMeters, 0.016);
+    EXPECT_FALSE(editor.hasPendingEdit());
+
+    list->selectRow(0);
+    QTimer::singleShot(0, [] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(warning, nullptr);
+        warning->button(QMessageBox::Ok)->click();
+    });
+    editor.findChild<QPushButton*>("surveyPointRemove")->click();
+    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences - 1);
+    EXPECT_TRUE(role->isEnabled());
 }
 TEST(ElevatedLocalizationUiTest, GuidedFieldsValidateOnExitAndClosingConfirmsDiscard)
 {
@@ -114,6 +491,7 @@ TEST(ElevatedLocalizationUiTest, GuidedFieldsValidateOnExitAndClosingConfirmsDis
     ElevatedLocalizationDialog dialog{f.controller, nullptr, true};
     dialog.show();
     QApplication::processEvents();
+    dialog.findChild<QTabWidget*>("robotCalibrationTabs")->setCurrentIndex(1);
     auto* surface = dialog.findChild<QLineEdit*>("referenceSurfaceHeight");
     auto* method = dialog.findChild<QLineEdit*>("extrinsicSurveyMethod");
     ASSERT_TRUE(surface && method);
@@ -157,23 +535,32 @@ TEST(ElevatedLocalizationUiTest, GuidedNextAcceptsReviewedGeometryAndBlocksUnsub
     dialog.findChild<QLineEdit*>("referenceBoardThickness")->setText(QString::number(survey.boardThicknessMeters));
     dialog.findChild<QLineEdit*>("referenceBackingThickness")->setText(QString::number(survey.backingThicknessMeters));
     method->setText(QString::fromStdString(survey.measurementMethod));
-    std::ostringstream surveyRows, mountRows;
-    surveyRows << std::setprecision(std::numeric_limits<double>::max_digits10);
+    fillRobotGeometry(dialog);
+    EXPECT_TRUE(dialog.findChild<QLineEdit*>("robotMountCenterX")->text().isEmpty());
+    EXPECT_TRUE(dialog.findChild<QLineEdit*>("robotMountCenterY")->text().isEmpty());
+    auto* add = dialog.findChild<QPushButton*>("surveyPointAdd");
+    ASSERT_NE(add, nullptr);
     for (const auto& point : survey.references) {
-        surveyRows << (point.check ? "Check" : "Fit") << ' ' << point.image.u << ' ' << point.image.v << ' '
-                   << point.world.x.value << ' ' << point.world.y.value << '\n';
+        enterSurveyPoint(dialog, point);
+        add->click();
     }
-    for (const auto& mount : input.mounts) {
-        mountRows << mount.robotId.value() << ' ' << mount.tagHeightMeters << ' ' << mount.bodyForwardMeters << ' '
-                  << mount.bodyLeftMeters << ' ' << mount.bodyHeadingOffsetRadians << ' '
-                  << std::quoted(mount.revision) << ' ' << std::quoted(mount.measurementMethod) << '\n';
-    }
-    dialog.findChild<QPlainTextEdit*>("extrinsicReferences")->setPlainText(QString::fromStdString(surveyRows.str()));
-    dialog.findChild<QPlainTextEdit*>("robotMounts")->setPlainText(QString::fromStdString(mountRows.str()));
+    EXPECT_EQ(dialog.findChild<QTableWidget*>("surveyPointList")->rowCount(), static_cast<int>(survey.references.size()));
     dialog.findChild<QCheckBox*>("surveyMeasurementsConfirmed")->setChecked(true);
     dialog.findChild<QPushButton*>("estimateExtrinsics")->click();
     ASSERT_TRUE(QTest::qWaitFor([&]{ return next->isEnabled(); })) << f.controller.message().toStdString();
     ASSERT_TRUE(f.controller.draftProfile()->localization);
+    const auto& mount = f.controller.draftProfile()->localization->mounts.front();
+    ASSERT_TRUE(mount.cornerGeometry);
+    EXPECT_DOUBLE_EQ(mount.cornerGeometry->lengthMeters, 0.12);
+    EXPECT_DOUBLE_EQ(mount.cornerGeometry->widthMeters, 0.08);
+    EXPECT_FALSE(mount.cornerGeometry->centerXMeters);
+    EXPECT_FALSE(mount.cornerGeometry->centerYMeters);
+    EXPECT_DOUBLE_EQ(mount.tagHeightMeters, 0.05);
+    EXPECT_NEAR(mount.bodyForwardMeters, -0.01, 1e-12);
+    EXPECT_NEAR(mount.bodyLeftMeters, -0.005, 1e-12);
+    EXPECT_DOUBLE_EQ(mount.bodyHeadingOffsetRadians, -std::numbers::pi / 2);
+    EXPECT_EQ(dialog.findChild<QTabWidget*>("robotCalibrationTabs")->currentIndex(), 2);
+    EXPECT_TRUE(dialog.findChild<QLabel*>("robotCalibrationReview")->text().contains("(60, 40)"));
     const auto revision = f.controller.draftProfile()->localization->revision;
     const auto loadedMethod = method->text();
     method->setText("edited method");
@@ -185,6 +572,34 @@ TEST(ElevatedLocalizationUiTest, GuidedNextAcceptsReviewedGeometryAndBlocksUnsub
     EXPECT_EQ(dialog.result(), QDialog::Accepted);
     ASSERT_TRUE(f.controller.profile()->localization);
     EXPECT_EQ(f.controller.profile()->localization->revision, revision);
+}
+TEST(ElevatedLocalizationUiTest, RobotGeometryLoadsLegacyAndCornerMeasurementsWithoutRounding)
+{
+    auto legacy = elevatedProfile().localization->mounts.front();
+    auto measured = legacy;
+    measured.robotId = RobotId{2};
+    const RobotCornerGeometry geometry{0.121017385134, 0.0810024, 0.0350001, {}, {}, 0.0421, -0.265001};
+    ASSERT_TRUE(applyRobotCornerGeometry(measured, geometry));
+    RobotMountEditor editor({legacy, measured});
+    std::vector<RobotMount> read;
+    EXPECT_TRUE(editor.readMounts(read).isEmpty());
+    ASSERT_EQ(read.size(), 2U);
+    EXPECT_FALSE(read[0].cornerGeometry);
+    EXPECT_EQ(read[0].bodyForwardMeters, legacy.bodyForwardMeters);
+    EXPECT_EQ(read[1].cornerGeometry, measured.cornerGeometry);
+    EXPECT_EQ(read[1].bodyHeadingOffsetRadians, measured.bodyHeadingOffsetRadians);
+
+    auto* selector = editor.findChild<QComboBox*>("robotMountSelector");
+    ASSERT_NE(selector, nullptr);
+    EXPECT_EQ(selector->itemText(1), "Robot 2");
+    auto* add = editor.findChild<QPushButton*>("robotMountAdd");
+    ASSERT_NE(add, nullptr);
+    add->click();
+    EXPECT_EQ(selector->count(), 3);
+    read.clear();
+    EXPECT_TRUE(editor.readMounts(read).contains("Robot ID"));
+    EXPECT_TRUE(read.empty());
+    EXPECT_EQ(selector->currentIndex(), 2);
 }
 TEST(ElevatedLocalizationUiTest, V4UpgradeResaveReloadLeavesOriginalV3AcquisitionBytesUntouched) {
     QTemporaryDir directory; ASSERT_TRUE(directory.isValid());

@@ -1,4 +1,5 @@
 #include "ui/TopViewDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
 
 #include "calibration/TabletopHomography.hpp"
 
@@ -84,35 +85,6 @@ QImage renderTopView(const Frame& frame, const WorkspaceBounds& bounds, const Wo
     return result;
 }
 
-class TopViewImage final : public QWidget {
-public:
-    explicit TopViewImage(QWidget* parent) : QWidget(parent)
-    {
-        setObjectName(QStringLiteral("topViewImage"));
-        setMinimumSize(300, 220);
-    }
-
-    void present(QImage next)
-    {
-        image_ = std::move(next);
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this);
-        painter.fillRect(rect(), QColor{25, 28, 33});
-        if (image_.isNull()) return;
-        const QSize fitted = image_.size().scaled(size(), Qt::KeepAspectRatio);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(QRect{{(width() - fitted.width()) / 2, (height() - fitted.height()) / 2}, fitted}, image_);
-    }
-
-private:
-    QImage image_;
-};
-
 TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorter, QWidget* parent)
     : QDialog(parent), undistorter_(std::move(undistorter))
 {
@@ -126,7 +98,11 @@ TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorte
     status_->setObjectName(QStringLiteral("topViewStatus"));
     status_->setWordWrap(true);
     layout->addWidget(status_);
-    image_ = new TopViewImage(this);
+    image_ = new CameraImageView(this);
+    image_->setObjectName(QStringLiteral("topViewImage"));
+    image_->setMinimumSize(300, 220);
+    image_->setImageAppearance(QColor{25, 28, 33}, true);
+    layout->addWidget(image_->createControls(this, false));
     layout->addWidget(image_, 1);
     auto* caption = new QLabel(QStringLiteral("Tabletop preview · +X right · +Y up. Objects above the table can appear distorted."), this);
     caption->setWordWrap(true);
@@ -176,7 +152,7 @@ void TopViewDialog::resetPreview()
     pending_.reset();
     latestAt_.reset();
     displayedAt_.reset();
-    image_->present({});
+    image_->setImage({});
     status_->setText(!streaming_ ? QStringLiteral("Start the camera to view the table.")
         : !compatible() ? QStringLiteral("Accept tabletop calibration for this camera to enable Top View.")
         : QStringLiteral("Waiting for a compatible camera frame…"));
@@ -214,7 +190,7 @@ void TopViewDialog::tick()
 {
     if (displayedAt_ && MonotonicClock::now() - *displayedAt_ >= CameraFrameTimeout) {
         displayedAt_.reset();
-        image_->present({});
+        image_->setImage({});
         status_->setText(QStringLiteral("Waiting for a fresh camera frame…"));
     }
     if (running_ || !pending_ || !compatible()) return;
@@ -240,12 +216,12 @@ void TopViewDialog::tick()
             if (epoch != generation_ || !isVisible() || !current(*frame)) return;
             if (output.isNull()) {
                 displayedAt_.reset();
-                image_->present({});
+                image_->setImage({});
                 status_->setText(QStringLiteral("Could not rectify the camera frame. Check the tabletop calibration."));
                 return;
             }
             displayedAt_ = frame->capturedAt;
-            image_->present(std::move(output));
+            image_->setImage(std::move(output));
             status_->setText(QStringLiteral("Live rectified camera"));
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);

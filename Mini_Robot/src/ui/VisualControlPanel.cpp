@@ -23,7 +23,13 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     view_->setMinimumHeight(220);
     previewInstruction_ = new QLabel(QStringLiteral("Calibrated view — click a target"), group);
     previewInstruction_->setObjectName(QStringLiteral("visualPreviewInstruction"));
-    form->addRow(previewInstruction_, view_);
+    previewInstruction_->setWordWrap(true);
+    form->addRow(previewInstruction_);
+    auto* imageTools = new QHBoxLayout;
+    imageTools->addWidget(view_->createControls(group, false), 1);
+    imageTools->addWidget(view_->createMarkerToggle(group));
+    form->addRow(imageTools);
+    form->addRow(view_);
     auto* pathButtons = new QHBoxLayout;
     pathBeginButton_ = new QPushButton(QStringLiteral("Draw path"), group);
     pathBeginButton_->setObjectName(QStringLiteral("pathEditorBegin"));

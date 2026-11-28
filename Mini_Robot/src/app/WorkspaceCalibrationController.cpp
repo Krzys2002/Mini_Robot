@@ -52,6 +52,7 @@ void WorkspaceCalibrationController::invalidate(bool clearFrame)
     ++generation_;
     draft_.reset();
     if (clearFrame) {
+        lastLocalizationDraft_.reset();
         ++referencesRevision_;
         references_.clear(); placements_.clear(); clearBoardReview(); draftAcquisition_.reset();
         latest_.reset();
@@ -238,9 +239,12 @@ void WorkspaceCalibrationController::setPoints(std::vector<WorkspaceCorresponden
                              return a.image.u == b.image.u && a.image.v == b.image.v &&
                                     a.world.x.value == b.world.x.value && a.world.y.value == b.world.y.value;
                          });
-    ++generation_;
-    if (!sameFit)
-        draft_.reset();
+    if (!sameFit) {
+        invalidate(false);
+        draftAcquisition_.reset();
+    } else {
+        ++generation_;
+    }
     if (fit.empty()) boundaryConfirmed_ = false;
     fit_ = std::move(fit);
     check_ = std::move(check);
@@ -530,15 +534,22 @@ void WorkspaceCalibrationController::load(const QString& file)
             WorkspaceProfileLoadOutcome result;
             try {
                 result = file.isEmpty() ? store_->load(id, active) : store_->loadFile(file.toStdString(), active);
-                if (result.profile) {
+                if (result.state == ProfileLoadState::Loaded && result.error.empty() && !result.profile)
+                    result.error = "Profile store returned no workspace model.";
+                if (result.state == ProfileLoadState::Loaded && result.error.empty()) {
                     result.error = workspaceCalibrationCompatibilityError(*result.profile, active);
-                    if ((file.isEmpty() && result.profile->workspaceId != id) || !result.profile->homography)
+                    if (result.error.empty() &&
+                        ((file.isEmpty() && result.profile->workspaceId != id) || !result.profile->homography))
                         result.error = "Loaded workspace identity/transform mismatch.";
-                    if (!result.profile->acquisitionId.empty()) {
-                        if (!result.acquisition) result.error="Linked acquisition provenance is missing.";
-                        else if (tabletopProfileBinding(result.acquisition->profile)!=tabletopProfileBinding(*result.profile))
-                            result.error="Linked acquisition/profile binding mismatch.";
-                        else if (auto error=validateWorkspaceAcquisition(*result.acquisition); !error.empty()) result.error=error;
+                    if (result.error.empty()) {
+                        if (result.acquisition) {
+                            result.error = validateWorkspaceAcquisition(*result.acquisition);
+                            if (result.error.empty() &&
+                                tabletopProfileBinding(result.acquisition->profile) != tabletopProfileBinding(*result.profile))
+                                result.error = "Linked acquisition/profile binding mismatch.";
+                        } else if (!result.profile->acquisitionId.empty()) {
+                            result.error = "Linked acquisition provenance is missing.";
+                        }
                     }
                 }
             } catch (const std::exception& e) {
@@ -548,7 +559,7 @@ void WorkspaceCalibrationController::load(const QString& file)
             }
             QMetaObject::invokeMethod(
                 this,
-                [this, generation, file, result = std::move(result)] {
+                [this, generation, file, result = std::move(result)]() mutable {
                     busy_ = false;
                     if (shuttingDown_)
                         return;
@@ -559,13 +570,14 @@ void WorkspaceCalibrationController::load(const QString& file)
                     if (result.state == ProfileLoadState::Loaded && result.profile && result.error.empty()) {
                         invalidate(false);
                         ++referencesRevision_;
-                        draft_ = result.profile;
+                        draft_ = std::move(result.profile);
+                        lastLocalizationDraft_ = draft_->localization;
                         workspaceId_ = QString::fromStdString(draft_->workspaceId);
                         bounds_ = draft_->bounds;
                         frameId_ = draft_->frameId;
                         corners_.clear();
                         boundaryConfirmed_ = false;
-                        // A stored H has no current captured correspondences/check evidence.
+                        // A saved transform never restores a current frame.
                         frozen_.reset();
                         fit_.clear();
                         check_.clear();
@@ -588,13 +600,16 @@ void WorkspaceCalibrationController::load(const QString& file)
                             ? QStringLiteral("Draft transform and acquisition loaded (%1 references, %2 placements). Use Freeze next board frame to retain the dataset, or Freeze/reset for session-only rechecks. Verify independently before explicit Activate.")
                                 .arg(references_.size()).arg(placements_.size())
                             : QStringLiteral("Draft transform loaded without acquisition provenance. Freeze/reset a fresh frame, add Check points and Verify; explicitly Activate only after reviewing measured errors."));
-                    } else
+                    } else {
+                        if (result.state != ProfileLoadState::Missing && result.error.empty())
+                            result.error = "Profile store did not return a valid workspace model.";
                         publish(
                             result.state == ProfileLoadState::Missing && result.error.empty()
                                 ? (file.isEmpty() ? QStringLiteral("No saved workspace transform for this camera/resolution.")
                                                   : QStringLiteral("No workspace profile file found at %1").arg(file))
                                 : QStringLiteral("Workspace profile rejected: %1")
                                       .arg(QString::fromStdString(result.error)));
+                    }
                 },
                 Qt::QueuedConnection);
         },

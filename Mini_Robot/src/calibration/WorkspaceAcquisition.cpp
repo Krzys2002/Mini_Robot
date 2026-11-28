@@ -131,6 +131,45 @@ std::string validateWorkspaceAcquisition(const WorkspaceAcquisitionRecord& recor
     }
     return validateWorkspaceHomographyInput({record.profile,std::move(fit),std::move(check)});
 }
+
+std::vector<ExtrinsicReference> tabletopSurveyCandidates(const WorkspaceAcquisitionRecord& record)
+{
+    std::map<std::uint64_t, std::vector<const WorkspaceReference*>> byPlacement;
+    for (const auto& reference : record.references)
+        if (reference.source) byPlacement[reference.source->placementId].push_back(&reference);
+
+    std::map<std::pair<std::uint64_t, std::int64_t>, std::size_t> placementsPerFrame;
+    for (const auto& placement : record.placements)
+        if (byPlacement.contains(placement.id))
+            ++placementsPerFrame[{placement.frameSequence, placement.capturedTicksNanoseconds}];
+
+    std::vector<ExtrinsicReference> points;
+    for (const auto& placement : record.placements) {
+        const auto group = byPlacement.find(placement.id);
+        if (group == byPlacement.end() || !placement.surfaceElevationMeters ||
+            !std::isfinite(*placement.surfaceElevationMeters) || *placement.surfaceElevationMeters < 0 ||
+            placement.elevationMethod.empty() ||
+            placementsPerFrame.at({placement.frameSequence, placement.capturedTicksNanoseconds}) != 1)
+            continue;
+
+        const auto& references = group->second;
+        const WorkspaceReference* firstFit = nullptr;
+        const WorkspaceReference* checkAnchor = nullptr;
+        for (const auto* reference : references) {
+            const auto corner = reference->source->cornerIndex;
+            if (!reference->check && (!firstFit || corner < firstFit->source->cornerIndex))
+                firstFit = reference;
+            if (reference->check && corner == placement.anchorIndex &&
+                reference->point.world.x.value == placement.anchor.x.value &&
+                reference->point.world.y.value == placement.anchor.y.value)
+                checkAnchor = reference;
+        }
+        if (const auto* selected = firstFit ? firstFit : (placement.relativeReferenceId ? nullptr : checkAnchor); selected)
+            points.push_back({selected->point.image, selected->point.world, selected->check, placement.surfaceElevationMeters});
+    }
+    return points;
+}
+
 std::string serializeWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record)
 {
     if (auto error = validateWorkspaceAcquisition(record); !error.empty()) throw std::invalid_argument(error);

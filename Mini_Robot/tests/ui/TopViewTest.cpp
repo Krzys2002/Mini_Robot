@@ -1,7 +1,10 @@
 #include "ui/TopViewDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "../calibration/IntrinsicFixtures.hpp"
 
 #include <QLabel>
+#include <QPushButton>
+#include <QSignalSpy>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -116,7 +119,11 @@ TEST(TopViewTest, OnlyProcessesCompatibleVisibleFramesAndFencesOldWork)
     UndistorterState state;
     TopViewDialog dialog{std::make_unique<BlockingUndistorter>(state)};
     auto* status = dialog.findChild<QLabel*>(QStringLiteral("topViewStatus"));
-    ASSERT_NE(status, nullptr);
+    auto* image = dialog.findChild<CameraImageView*>(QStringLiteral("topViewImage"));
+    auto* zoom = dialog.findChild<QPushButton*>(QStringLiteral("workspaceImageZoomIn"));
+    ASSERT_TRUE(status && image && zoom);
+    EXPECT_FALSE(zoom->isEnabled());
+    EXPECT_FALSE(dialog.findChild<QPushButton*>(QStringLiteral("workspaceImageFlipVertical")));
     dialog.setCalibration(calibration());
     dialog.setInput(QStringLiteral("camera-a"), true);
     dialog.receiveFrame(gradientFrame(1)); // Hidden.
@@ -141,7 +148,15 @@ TEST(TopViewTest, OnlyProcessesCompatibleVisibleFramesAndFencesOldWork)
     ASSERT_TRUE(QTest::qWaitFor([&] { return status->text() == QStringLiteral("Live rectified camera"); }));
     EXPECT_EQ(state.calls.load(), 2);
     EXPECT_EQ(state.latestSequence.load(), 8U);
+    ASSERT_TRUE(zoom->isEnabled());
+    const auto fittedSize = image->imageRect().size();
+    zoom->click();
+    EXPECT_GT(image->imageRect().width(), fittedSize.width());
+    QSignalSpy picked(image, &CameraImageView::imagePicked);
+    QTest::mouseClick(image, Qt::LeftButton, {}, image->rect().center());
+    EXPECT_EQ(picked.count(), 0);
     dialog.setCalibration({});
     EXPECT_TRUE(status->text().contains(QStringLiteral("Accept tabletop calibration")));
+    EXPECT_FALSE(zoom->isEnabled());
 }
 } // namespace

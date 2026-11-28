@@ -8,59 +8,56 @@ tracking, planning, RobotManager and transport. No controller is added.
 
 ## Measurement procedure
 
-Keep camera, lens focus/zoom, resolution, table and world frame fixed. Establish
-and independently check intrinsics and the tabletop frame first. In Workspace
-calibration, Load or Calculate a draft, then open **Elevated tag / axle-body
-geometry…**. This is a measured-survey import and review workflow, not automatic
-physical commissioning.
+Keep the camera, lens settings, resolution and table fixed. Accept the camera,
+workspace and tabletop stages before opening **Robot calibration**.
 
-1. Measure a flat reference surface parallel to the table. Enter its corner
-   surface height above tabletop z=0, board thickness and backing thickness in
-   metres. Surface height must include both thicknesses and any stand-off.
-   All survey rows must be on this same plane. A bare-table survey explicitly
-   uses zero surface height and zero thicknesses. Unknown is not zero: do not
-   confirm the measurements if they have not been measured.
-2. Retain raw rasters, camera identity, calibration revision, surveyed physical
-   point identities, survey method, instrument uncertainty and independent truth
-   evidence. Enter their evidence ID/method in the dialog. Use the existing
-   compatible **undistorted native-K** frozen frame to read image coordinates.
-   Do not use resized preview coordinates, raw distorted pixels, or detections
-   from another frame/placement. Reference world x/y use the existing signed
-   frame; they do not shift its origin or enlarge travel bounds.
-3. Paste at least four `Fit` and four independently surveyed `Check` rows:
-   `Fit u_px v_px x_m y_m`, or `Check u_px v_px x_m y_m`. Spread both groups
-   over near/far edges and both axes. Checks are excluded from estimation and
-   candidate selection. Reused/generated board locations can share anchor,
-   orientation, spacing and height errors; a Check label alone is not proof of
-   independent physical truth. Retain those limitations in the survey evidence.
-4. Enter each robot's actual parallel tag height and tag-to-axle/body transform:
-   `RobotId height_m body_forward_m body_left_m body_heading_rad "mount_revision" "measurement_method"`.
-   IDs are application RobotIds, **not** tag dictionary IDs: the default identity
-   map is tag IDs 0–15 to RobotIds 1–16. The identity map is unchanged.
-   Translation is from tag centre to axle/body centre, expressed in tag-heading
-   axes: +forward follows the decoded tag front and +left is 90° CCW. Heading
-   offset adds to tag heading. Measure actual mounting height, translation and
-   yaw; nominal 30/50/70 mm examples are not defaults or inferred measurements.
-   A robot with no configured measured mount produces no corrected measurement.
-5. Select maximum reference reprojection error (pixels) and held-out absolute
-   error on **each** world axis (metres). Defaults are 2 px and 0.005 m; these are
-   configurable survey rejection limits, not certified runtime accuracy bounds.
-   Confirm that heights/thicknesses/mounts and independent checks were measured.
-   **Estimate and validate draft** runs off the GUI thread. Rejected work has no
-   corrected draft; improve measurements/geometry rather than accepting a pose
-   ambiguity or guessing missing dimensions.
-6. Review the retained survey, mounts and result. Close the survey dialog and
-   explicitly **Activate**, then **Save** in Workspace calibration. Load also
-   requires explicit Activate. Draft text edits invalidate pending draft work;
-   they do not mutate an already active snapshot. After changing physical camera
-   or mounting geometry, stop acquisition/use of the old configuration until a
-   newly measured draft is activated. Input/K/resolution changes clear active
-   calibration. Activation clears old world/tracking measurements and fences
-   pending vision results. New calibration solves allocate fresh revisions;
-   changed mounting measurements require a new mounting revision.
+1. In **Robot geometry**, select the application Robot ID. Use **Add robot**
+   for another robot. The rear-left bottom corner is the measurement origin.
+   Point the robot's front along +X, measure +Y to its right, and measure +Z
+   above the tabletop. Enter X length, Y width and the Z height of the
+   AprilTag's surface in millimetres.
+2. Enter the tracking point's X and Y offsets from the corner. The tracking
+   point is usually the axle centre. Each blank coordinate uses half its
+   corresponding dimension. Enter the tag centre's X/Y offsets if it is
+   off-centre, and its angle counterclockwise from the robot's front if it
+   is rotated. Blank tag positions are centred along those axes. A blank
+   angle means the tag faces forward. Record the mounting revision and
+   measurement method. Saved legacy tag-to-body offsets can be retained or
+   replaced by entering the new corner measurements.
+3. In **Camera survey**, enter the reference surface height, board and backing
+   thicknesses in metres, and the survey method or evidence ID. The reference
+   surface height includes board, backing and any stand-off. A verified bare
+   table uses zero height and zero thicknesses.
+4. In **Survey reference points**, choose **Fit** or **Check**, enter **U**
+   and **V** in native pixels and **X** and **Y** in metres, then select
+   **Add point**. Use pixels from the matching frozen undistorted image and
+   physically measured X/Y in the stored tabletop coordinate frame. Leave
+   **Z** blank for the reference surface height or enter a different measured
+   height in metres. Add at least four points of each type, spread across
+   both axes. Check points are held out of estimation and candidate selection.
+   Select a row to edit or remove it.
+5. Review the pixel and per-axis metric limits. Their defaults are 2 px and
+   0.005 m. Confirm the measurements and select **Estimate calibration**.
+   Estimation runs off the GUI thread and rejects inconsistent or ambiguous
+   geometry. Compare the **Review** tab against your measurements, then select
+   **Accept and next** to install the calibration or save a copy with **Save as…**.
+   Edits require a new validated estimate. Change the mounting revision after
+   remeasuring or moving the tag.
 
-A survey has at most 256 references and 64 mounts. Oversized imports fail as a
-whole; pasted rows are never silently truncated. The persisted profile remains
+Use **Import tabletop points** to reuse measurements from a Tabletop acquisition
+with a recorded corner surface height. The editor offers the lowest-index
+retained Fit point per detection. A Check-only detection can contribute its
+retained, directly measured anchor. Confirm the Check anchors were surveyed
+independently of the Fit placements and the camera and workspace stayed fixed.
+Add any remaining independent Check points manually. Imported points keep their
+recorded Z and are added to the current survey, skipping duplicates.
+
+The corner entry uses rightward +Y for measurement convenience. The solver
+converts the tracked-point displacement into the existing tag-heading axes
+with +left at 90° counterclockwise. The signed workspace frame and robot
+identity mapping stay consistent with the accepted Tabletop calibration.
+
+A survey has at most 256 references and 64 mounts. The point list enforces the reference limit before adding another point. The persisted profile remains
 bounded at 128 KiB, including the survey. The 4 MiB v3 acquisition sidecar and its
 original references/placement evidence are retained separately and unchanged.
 
@@ -106,13 +103,23 @@ Tilted/nonparallel tags and nonplanar surfaces are outside this model.
 
 The v4 extension contains the measured survey (including reference-surface and
 board/backing heights), pose, candidate separation, calibration revision and
-per-RobotId measured mounts/revisions/methods. It binds to the exact canonical
+per-RobotId measured mounts/revisions/methods. The versioned localization
+payload stores optional corner measurements alongside the runtime transform.
+Existing payloads load their original tag height, offsets and orientation.
+It binds to the exact canonical
 legacy profile: camera/device, resolution, K/distortion, tabletop H, signed bounds,
 frame ID and immutable acquisition ID. A mismatched binding rejects the profile;
 geometry is never silently rescaled or relabelled. V1/v2/v3 import creates no
 extrinsics or mounting geometry. Without an explicit validated upgrade the
 writer continues to emit v3 tabletop semantics. Older software cannot read v4;
 retain old profile backups and their sidecars for rollback.
+
+Load the camera profile first, then load the workspace profile and its linked
+acquisition sidecar from the Workspace stage. A saved profile with Robot or
+surveyed reference geometry shows which linked calibrations will be installed
+when you accept it in Tabletop. Keep the workspace file and its sidecar
+together when moving it. A rejected load preserves the current calibration.
+A replacement camera optical model clears the dependent calibrations.
 
 Adding/changing the extension does not rewrite the acquisition record or make it
 claim a later camera/body transform. Store/controller binding comparisons use the

@@ -8,7 +8,7 @@ class QLineEdit;
 class QComboBox;
 class QDoubleSpinBox;
 class QTableWidget;
-class QTableView;
+class QTreeView;
 class QLabel;
 class QPushButton;
 
@@ -37,6 +37,8 @@ private:
     void syncFields();
     void refresh();
     void addPoint(std::optional<ImageCorner> point);
+    void refreshReferenceRemoval();
+    void removeSelectedReferences();
     void configure(bool confirmLoss = true);
     void restoreReferences();
     WorkspaceCalibrationController& controller_;
@@ -61,7 +63,7 @@ private:
     void updateUnitLabels();
     QComboBox* originCorner_{};
     QTableWidget* corners_{};
-    QTableView* points_{};
+    QTreeView* points_{};
     WorkspaceReferenceModel* referenceModel_{};
     WorkspaceBoardPanel* board_{};
     QPointer<WorkspaceDiagnosticsDialog> diagnosticsDialog_;

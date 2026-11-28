@@ -340,6 +340,9 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/WorkspaceReferenceModel.cpp
         ui/ReferenceMarkersDialog.cpp
         ui/ReferenceMarkersDialog.hpp
+        ui/ReferenceRegistryEditor.hpp ui/ReferenceRegistryEditor.cpp
+        ui/RobotMountEditor.hpp ui/RobotMountEditor.cpp
+        ui/SurveyPointEditor.hpp ui/SurveyPointEditor.cpp
         ui/ElevatedLocalizationDialog.cpp
         ui/ElevatedLocalizationDialog.hpp
         ui/WorkspaceCalibrationDialog.cpp

@@ -1,5 +1,6 @@
 #include "ui/WorkspaceBoardPanel.hpp"
 #include "ui/CalibrationForm.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
@@ -12,92 +13,103 @@
 #include <QVBoxLayout>
 #include <numbers>
 #include <QPainter>
-#include <QImage>
-#include <QMouseEvent>
 #include <cmath>
 #include <algorithm>
 namespace micro_robot {
 namespace {
-// Presentation-only crop/zoom. Native image/world measurements are never changed.
-class WorkspaceBoardZoom final : public QWidget {
+// The labelled crop uses the original native coordinates for drawing and picking.
+class WorkspaceBoardZoom final : public CameraImageView {
 public:
-    WorkspaceBoardZoom(WorkspaceCalibrationController& controller,std::function<std::size_t()> anchor,
-                       std::function<void(std::size_t)> picked,QWidget* parent)
-        : QWidget(parent),controller_(controller),anchor_(std::move(anchor)),picked_(std::move(picked))
-    { setObjectName("workspaceBoardZoom"); setMinimumHeight(240); setMaximumHeight(320); }
-protected:
-    struct Geometry { FramePtr frame; std::vector<ImageCorner> points; QRectF source,destination; };
-    Geometry geometry() const
+    WorkspaceBoardZoom(WorkspaceCalibrationController& controller, std::function<std::size_t()> anchor,
+                       std::function<void(std::size_t)> picked, QWidget* parent)
+        : CameraImageView(parent), controller_(controller), anchor_(std::move(anchor))
     {
-        Geometry g; g.frame=controller_.frozenFrame();
-        if (!g.frame) return g;
-        if (controller_.boardReview()) for (const auto& p:controller_.boardPoints()) g.points.push_back(p.image);
-        else if (controller_.detectedBoard()) g.points=controller_.detectedBoard()->detected;
-        if (g.points.empty()) return g;
-        double loU=g.frame->width,loV=g.frame->height,hiU=0,hiV=0;
-        for (const auto& p:g.points) { loU=std::min(loU,p.u); loV=std::min(loV,p.v); hiU=std::max(hiU,p.u); hiV=std::max(hiV,p.v); }
-        const double left=std::max(0.0,loU+0.5-WorkspaceBoardZoomMarginPixels), top=std::max(0.0,loV+0.5-WorkspaceBoardZoomMarginPixels);
-        g.source={left,top,std::min(static_cast<double>(g.frame->width),hiU+0.5+WorkspaceBoardZoomMarginPixels)-left,
-            std::min(static_cast<double>(g.frame->height),hiV+0.5+WorkspaceBoardZoomMarginPixels)-top};
-        const QSizeF area{static_cast<double>(width()),static_cast<double>(height()-25)};
-        const QSizeF fitted=g.source.size().scaled(area,Qt::KeepAspectRatio);
-        g.destination={{(width()-fitted.width())/2,25+(height()-25-fitted.height())/2},fitted}; return g;
-    }
-    static QPointF at(const Geometry& g,ImageCorner p)
-    { return {g.destination.x()+(p.u+0.5-g.source.x())*g.destination.width()/g.source.width(),
-              g.destination.y()+(p.v+0.5-g.source.y())*g.destination.height()/g.source.height()}; }
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        if (event->button()!=Qt::LeftButton || controller_.busy()) return;
-        const auto g=geometry(); if (g.points.empty()) return;
-        double distance=WorkspaceBoardAnchorPickRadiusPixels; std::optional<std::size_t> selected;
-        for (std::size_t i=0;i<g.points.size();++i) {
-            const auto delta=at(g,g.points[i])-event->position(); const double d=std::hypot(delta.x(),delta.y());
-            if (d<distance) {distance=d; selected=i;}
-        }
-        if (selected) picked_(*selected);
-    }
-    void paintEvent(QPaintEvent*) override
-    {
-        QPainter painter(this); painter.fillRect(rect(),Qt::black); painter.setPen(Qt::white);
-        const auto g=geometry();
-        if (!g.frame || g.points.empty()) {painter.drawText(rect(),Qt::AlignCenter,"Detect the exact frozen frame to review a labelled board zoom"); return;}
-        const auto format=g.frame->pixelFormat==PixelFormat::Rgb8?QImage::Format_RGB888:g.frame->pixelFormat==PixelFormat::Rgba8?QImage::Format_RGBA8888:QImage::Format_Grayscale8;
-        QImage image(reinterpret_cast<const uchar*>(g.frame->pixels->data()),static_cast<int>(g.frame->width),static_cast<int>(g.frame->height),
-                     static_cast<qsizetype>(g.frame->strideBytes),format);
-        painter.drawImage(g.destination,image,g.source);
-        for (std::size_t i=0;i<g.points.size();++i) {
-            painter.setPen(QPen(controller_.boardReview() && !controller_.boardReview()->included[i]?Qt::gray:Qt::cyan,2));
-            painter.drawEllipse(at(g,g.points[i]),4,4); painter.drawText(at(g,g.points[i])+QPointF(5,-5),QString::number(i));
-        }
-        const auto index=anchor_();
-        if (index<g.points.size()) {
-            const auto anchor=at(g,g.points[index]); painter.setPen(QPen(Qt::magenta,2)); painter.drawEllipse(anchor,8,8);
-            painter.drawText(anchor+QPointF(8,12),"Anchor");
-            if (controller_.boardReview()) {
-                const auto columns=static_cast<std::size_t>(WorkspaceBoardTarget.columns);
-                const bool lastColumn=index%columns+1==columns, lastRow=index+columns>=g.points.size();
-                const auto column=lastColumn?anchor-at(g,g.points[index-1]):at(g,g.points[index+1])-anchor;
-                const auto row=lastRow?anchor-at(g,g.points[index-columns]):at(g,g.points[index+columns])-anchor;
-                auto arrow=[&](QPointF direction,bool last,QColor color) {
-                    const auto start=last?anchor-direction*0.8:anchor, tip=last?anchor:anchor+direction*0.8;
-                    const double length=std::hypot(direction.x(),direction.y()); if (length==0) return;
-                    const auto unit=direction/length; const QPointF normal{-unit.y(),unit.x()};
-                    painter.setPen(QPen(color,2)); painter.drawLine(start,tip);
-                    painter.drawLine(tip,tip-unit*8+normal*4); painter.drawLine(tip,tip-unit*8-normal*4);
-                };
-                arrow(column,lastColumn,Qt::red); arrow(row,lastRow,Qt::yellow);
+        setObjectName(QStringLiteral("workspaceBoardZoom"));
+        setMinimumHeight(215);
+        setMaximumHeight(295);
+        setPointPickingEnabled(true);
+        setEmptyMessage(QStringLiteral("Detect the exact frozen frame to review a labelled board zoom"));
+        connect(this, &CameraImageView::imagePicked, this, [this, picked = std::move(picked)](double u, double v) {
+            if (controller_.busy()) return;
+            const auto position = imageToView({u, v});
+            double distance = WorkspaceBoardAnchorPickRadiusPixels;
+            std::optional<std::size_t> selected;
+            for (std::size_t i = 0; i < points_.size(); ++i) {
+                const auto delta = imageToView(points_[i]) - position;
+                const double next = std::hypot(delta.x(), delta.y());
+                if (next < distance) {
+                    distance = next;
+                    selected = i;
+                }
             }
-        }
-        painter.setPen(Qt::white);
-        painter.drawText(QRect{5,0,width()-10,25},Qt::AlignVCenter,controller_.boardReview()
-            ?"Logical board zoom · red arrow +cols, yellow arrow +rows · click anchor · display crop only; native coordinates retained"
-            :"Detector-order zoom · Review measured geometry for logical ordering · no physical corner identity inferred");
+            if (selected) picked(*selected);
+        });
     }
+
+    void refreshImage()
+    {
+        const auto frame = controller_.frozenFrame();
+        points_.clear();
+        if (frame && controller_.boardReview()) {
+            for (const auto& point : controller_.boardPoints()) points_.push_back(point.image);
+        } else if (frame && controller_.detectedBoard()) {
+            points_ = controller_.detectedBoard()->detected;
+        }
+        setFrame(points_.empty() ? FramePtr{} : frame);
+        if (!points_.empty()) {
+            double loU = frame->width, loV = frame->height, hiU = 0, hiV = 0;
+            for (const auto& point : points_) {
+                loU = std::min(loU, point.u);
+                loV = std::min(loV, point.v);
+                hiU = std::max(hiU, point.u);
+                hiV = std::max(hiV, point.v);
+            }
+            const double margin = WorkspaceBoardZoomMarginPixels;
+            setImageRegion(QRectF{QPointF{loU + 0.5 - margin, loV + 0.5 - margin},
+                                  QPointF{hiU + 0.5 + margin, hiV + 0.5 + margin}});
+        }
+        update();
+    }
+
+protected:
+    void paintImageOverlay(QPainter& painter) override
+    {
+        for (std::size_t i = 0; i < points_.size(); ++i) {
+            const bool excluded = controller_.boardReview() && !controller_.boardReview()->included[i];
+            painter.setPen(QPen(excluded ? Qt::gray : Qt::cyan, 2));
+            paintCameraPoint(painter, imageToView(points_[i]), 4, QString::number(i), {5, -5});
+        }
+        const auto index = anchor_();
+        if (index >= points_.size()) return;
+        const auto anchor = imageToView(points_[index]);
+        painter.setPen(QPen(Qt::magenta, 2));
+        paintCameraPoint(painter, anchor, 8, QStringLiteral("Anchor"), {8, 12});
+        if (!controller_.boardReview()) return;
+
+        const auto columns = static_cast<std::size_t>(WorkspaceBoardTarget.columns);
+        const bool lastColumn = index % columns + 1 == columns, lastRow = index + columns >= points_.size();
+        const auto column = lastColumn ? anchor - imageToView(points_[index - 1]) : imageToView(points_[index + 1]) - anchor;
+        const auto row = lastRow ? anchor - imageToView(points_[index - columns]) : imageToView(points_[index + columns]) - anchor;
+        const auto arrow = [&](QPointF direction, bool last, QColor color) {
+            const auto start = last ? anchor - direction * 0.8 : anchor;
+            const auto tip = last ? anchor : anchor + direction * 0.8;
+            const double length = std::hypot(direction.x(), direction.y());
+            if (length == 0) return;
+            const auto unit = direction / length;
+            const QPointF normal{-unit.y(), unit.x()};
+            painter.setPen(QPen(color, 2));
+            painter.drawLine(start, tip);
+            painter.drawLine(tip, tip - unit * 8 + normal * 4);
+            painter.drawLine(tip, tip - unit * 8 - normal * 4);
+        };
+        arrow(column, lastColumn, Qt::red);
+        arrow(row, lastRow, Qt::yellow);
+    }
+
 private:
     WorkspaceCalibrationController& controller_;
     std::function<std::size_t()> anchor_;
-    std::function<void(std::size_t)> picked_;
+    std::vector<ImageCorner> points_;
 };
 } // namespace
 WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& controller,
@@ -170,8 +182,19 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     details_=new QLabel(body); details_->setObjectName("workspaceBoardDetails"); details_->setWordWrap(true); content->addWidget(details_);
     auto* zoom=new WorkspaceBoardZoom(controller_,[this]{return static_cast<std::size_t>(anchor_->text().toInt());},
         [this](std::size_t index){anchor_->setText(QString::number(index));},body);
+    auto* zoomCaption = new QLabel(body);
+    zoomCaption->setWordWrap(true);
+    content->addWidget(zoomCaption);
+    content->addWidget(zoom->createControls(body, false));
     content->addWidget(zoom);
-    connect(&controller_,&WorkspaceCalibrationController::changed,zoom,[zoom]{zoom->update();});
+    const auto updateZoom = [this, zoom, zoomCaption] {
+        zoom->refreshImage();
+        zoomCaption->setText(controller_.boardReview()
+            ? QStringLiteral("Click to select the anchor. Red arrow +columns · yellow arrow +rows.")
+            : QStringLiteral("Detector order. Review measured geometry to establish the board axes."));
+    };
+    connect(&controller_, &WorkspaceCalibrationController::changed, zoom, updateZoom);
+    updateZoom();
     connect(anchor_,&QLineEdit::editingFinished,zoom,[zoom]{zoom->update();});
     connect(anchor_,&QLineEdit::textChanged,zoom,[anchor=anchor_,zoom]{if (!anchor->hasFocus()) zoom->update();});
     points_=new QTableWidget(0,7,body); points_->setObjectName("workspaceBoardPoints");
@@ -191,8 +214,14 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     connect(review_,&QPushButton::clicked,this,[this]{review();});
     connect(import_,&QPushButton::clicked,this,[this] {
         if (reviewDirty_) return;
-        if (controller_.draftProfile() && !confirmCalibrationLoss(this, "Change tabletop references?",
-                "Importing this placement invalidates the corresponding solved transform or verification evidence.")) return;
+        if (const auto& draft = controller_.draftProfile()) {
+            auto warning = QStringLiteral("Importing this placement invalidates the current transform or Check verification.");
+            if (draft->localization)
+                warning += QStringLiteral(" It also clears the linked Robot calibration draft.");
+            if (draft->references)
+                warning += QStringLiteral(" It also clears the surveyed reference draft.");
+            if (!confirmCalibrationLoss(this, "Change tabletop references?", warning)) return;
+        }
         controller_.importBoardPlacement(check_->isChecked(),identity_->isChecked());
     });
     for (auto* field:{x_,y_,angle_,spacing_,anchor_,note_})

@@ -72,12 +72,12 @@ bool CalibrationFlow::canStart(Stage stage) const
         && acceptedWorkspaceId_ == workspace_->workspaceId().toStdString()
         && (workspace_->boundaryConfirmed() || draft);
     const bool acceptedTable = active && draft && active->homography && draft->homography
-        && active->frameId == draft->frameId && active->frameId == workspace_->frameId()
-        && active->acquisitionId == draft->acquisitionId
-        && active->homography->imageToWorld == draft->homography->imageToWorld;
+        && active->frameId == workspace_->frameId()
+        && tabletopProfileBinding(*active) == tabletopProfileBinding(*draft);
     if (stage == Stage::Tabletop) return acceptedBoundary || acceptedTable;
     if (stage == Stage::Robot) return acceptedTable;
-    return acceptedTable && active->localization && draft->localization;
+    return acceptedTable && active->localization && draft->localization
+        && serializeElevatedLocalization(*active->localization) == serializeElevatedLocalization(*draft->localization);
 }
 
 void CalibrationFlow::open()

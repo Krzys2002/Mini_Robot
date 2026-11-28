@@ -11,7 +11,7 @@
 class QLabel;
 
 namespace micro_robot {
-class TopViewImage;
+class CameraImageView;
 
 // Worker-safe rendering of one undistorted native-K frame. The picture follows
 // the existing metric axes (+X right, +Y up), with the table centered and cropped
@@ -55,7 +55,7 @@ private:
     std::uint64_t generation_{};
     bool streaming_{};
     bool running_{};
-    TopViewImage* image_{};
+    CameraImageView* image_{};
     QLabel* status_{};
 };
 } // namespace micro_robot

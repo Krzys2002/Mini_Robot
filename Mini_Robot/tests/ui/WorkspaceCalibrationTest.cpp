@@ -13,15 +13,17 @@
 #include "ui/WorkspaceDiagnosticsDialog.hpp"
 #include "ui/WorkspaceCalibrationDialog.hpp"
 #include "world/WorldModel.hpp"
+#include <QAbstractItemModelTester>
 #include <QApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTableWidget>
-#include <QTableView>
+#include <QTreeView>
 #include "calibration/WorkspaceAcquisition.hpp"
 #include <QTest>
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <condition_variable>
@@ -332,14 +334,63 @@ TEST(WorkspaceCalibrationUiTest, StaleFramesBadRemapMetadataAndIncompatibleLoads
     EXPECT_TRUE(f.controller.message().contains("rejected"));
 }
 
-void answerWorkspaceWarning(QMessageBox::StandardButton answer = QMessageBox::Ok)
+void answerWorkspaceWarning(QMessageBox::StandardButton answer = QMessageBox::Ok, const QString& expectedText = {})
 {
-    QTimer::singleShot(0, [answer] {
+    QTimer::singleShot(0, [answer, expectedText] {
         auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
         ASSERT_NE(box, nullptr);
         ASSERT_EQ(box->icon(), QMessageBox::Warning);
+        EXPECT_TRUE(box->text().contains(expectedText)) << box->text().toStdString();
         box->button(answer)->click();
     });
+}
+
+TEST(WorkspaceCalibrationUiTest, RemovesSingleOrMultipleSelectedPointsWithCountedWarning)
+{
+    Fixture f;
+    f.freeze();
+    f.boundary();
+    f.controller.appendReference(ImageCorner{400, 400});
+    f.controller.appendReference(ImageCorner{500, 400});
+    f.controller.appendReference(ImageCorner{600, 400});
+    ASSERT_EQ(f.controller.references().size(), 7U);
+    const auto keptId = f.controller.references()[5].id;
+
+    WorkspaceCalibrationDialog dialog{f.controller};
+    dialog.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* tree = dialog.findChild<QTreeView*>("workspacePoints");
+    auto* remove = dialog.findChild<QPushButton*>("workspaceRemovePoint");
+    ASSERT_NE(tree, nullptr);
+    ASSERT_NE(remove, nullptr);
+    auto* model = tree->model();
+    auto* selection = tree->selectionModel();
+    const auto selectRow = QItemSelectionModel::Select | QItemSelectionModel::Rows;
+    EXPECT_FALSE(remove->isEnabled());
+    selection->select(model->index(0, 0), selectRow);
+    EXPECT_FALSE(remove->isEnabled()); // The accepted boundary is protected.
+    selection->select(model->index(4, 0), selectRow);
+    selection->select(model->index(6, 0), selectRow);
+    ASSERT_TRUE(remove->isEnabled());
+
+    const auto revision = f.controller.referencesRevision();
+    answerWorkspaceWarning(QMessageBox::Cancel, "2 calibration points");
+    remove->click();
+    ASSERT_EQ(f.controller.references().size(), 7U);
+    EXPECT_EQ(f.controller.referencesRevision(), revision);
+
+    answerWorkspaceWarning(QMessageBox::Ok, "2 calibration points");
+    remove->click();
+    ASSERT_EQ(f.controller.references().size(), 5U);
+    EXPECT_EQ(f.controller.references().back().id, keptId);
+    EXPECT_EQ(f.controller.referencesRevision(), revision + 1);
+    EXPECT_FALSE(remove->isEnabled());
+
+    selection->select(model->index(4, 0), selectRow);
+    ASSERT_TRUE(remove->isEnabled());
+    answerWorkspaceWarning(QMessageBox::Ok, "1 calibration point.");
+    remove->click();
+    ASSERT_EQ(f.controller.references().size(), WorkspaceCornerCount);
+    EXPECT_TRUE(std::ranges::all_of(f.controller.references(), &WorkspaceReference::boundary));
 }
 
 TEST(WorkspaceCalibrationUiTest, DialogAcquiresPairsReportsInvalidInputAndRendersFrozenFrame)
@@ -356,7 +407,7 @@ TEST(WorkspaceCalibrationUiTest, DialogAcquiresPairsReportsInvalidInputAndRender
     dialog.findChild<QPushButton*>("workspaceFreeze")->click();
     ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
     ASSERT_TRUE(f.controller.frozenFrame());
-    auto* table = dialog.findChild<QTableView*>("workspacePoints");
+    auto* table = dialog.findChild<QTreeView*>("workspacePoints");
     const auto points = homographyInput();
     EXPECT_FALSE(dialog.findChild<QPushButton*>("workspaceAddPoint")->isEnabled());
     for (const auto& p : points.fitPoints) f.controller.selectCorner(p.image);
@@ -490,7 +541,7 @@ TEST(WorkspaceCalibrationReviewTest, LoadedDraftCanBeVerifiedThroughDialogWithIn
     const QPointF click = topLeft + QPointF{500.5 * fitted.width() / 1000, 400.5 * fitted.height() / 800};
     QMouseEvent event{QEvent::MouseButtonPress, click, click, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
     QApplication::sendEvent(image, &event);
-    auto* table = dialog.findChild<QTableView*>("workspacePoints");
+    auto* table = dialog.findChild<QTreeView*>("workspacePoints");
     ASSERT_EQ(table->model()->rowCount(), 1);
     EXPECT_NEAR(table->model()->index(0,0).data().toString().toDouble(), 500, 1e-10);
     EXPECT_NEAR(table->model()->index(0,1).data().toString().toDouble(), 400, 1e-10);
@@ -505,7 +556,7 @@ TEST(WorkspaceCalibrationReviewTest, LoadedDraftCanBeVerifiedThroughDialogWithIn
     EXPECT_TRUE(f.controller.message().contains("Transform unchanged"));
     EXPECT_FALSE(f.controller.profile());
     WorkspaceCalibrationDialog reopened{f.controller};
-    EXPECT_EQ(reopened.findChild<QTableView*>("workspacePoints")->model()->rowCount(), 1);
+    EXPECT_EQ(reopened.findChild<QTreeView*>("workspacePoints")->model()->rowCount(), 1);
     dialog.findChild<QPushButton*>("workspaceActivate")->click();
     EXPECT_TRUE(f.controller.profile());
 }
@@ -624,7 +675,7 @@ TEST(WorkspaceCornerWorkflowTest, DialogPicksLabelledCornersAndMeasuredInteriorO
     QMetaObject::invokeMethod(dialog.findChild<QLineEdit*>("workspaceOriginY"),"editingFinished");
     dialog.findChild<QPushButton*>("workspaceConfirmBoundary")->click();
     ASSERT_TRUE(f.controller.boundaryConfirmed());
-    auto* table = dialog.findChild<QTableView*>("workspacePoints");
+    auto* table = dialog.findChild<QTreeView*>("workspacePoints");
     ASSERT_EQ(table->model()->rowCount(),4);
     EXPECT_DOUBLE_EQ(table->model()->index(0,2).data().toString().toDouble(),-0.5);
     EXPECT_DOUBLE_EQ(table->model()->index(0,3).data().toString().toDouble(),-0.3);
@@ -726,6 +777,95 @@ TEST(WorkspaceBoardAcquisitionUiTest, RepeatedPlacementsRelativeAnchorsCorrectio
     EXPECT_DOUBLE_EQ(f.controller.placements()[0].anchor.x.value,0.2);
     EXPECT_DOUBLE_EQ(f.controller.placements()[0].detected[0].u,260);
     EXPECT_EQ(f.controller.profile()->acquisitionId,active);
+}
+TEST(WorkspaceBoardAcquisitionUiTest, GroupsByDetectionAndRemovesPointsWithoutChangingSourceEvidence)
+{
+    Fixture f;
+    f.freeze();
+    f.boundary();
+    auto* detector = installBoardDetector(f);
+    reviewBoard(f);
+    f.controller.importBoardPlacement(false, true);
+    f.controller.calculate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    f.controller.activate();
+    const auto active = f.controller.activeAcquisition();
+    ASSERT_TRUE(active);
+    f.fresh(2);
+    f.controller.freezeBoard();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    detector->anchorX = 0.6;
+    detector->anchorY = 0.3;
+    reviewBoard(f, boardSettings(0.6, 0.3));
+    f.controller.importBoardPlacement(true, true);
+    ASSERT_EQ(f.controller.placements().size(), 2U);
+    ASSERT_EQ(f.controller.references().size(), 112U);
+
+    WorkspaceCalibrationDialog dialog{f.controller};
+    dialog.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    dialog.show();
+    auto* tree = dialog.findChild<QTreeView*>("workspacePoints");
+    auto* remove = dialog.findChild<QPushButton*>("workspaceRemovePoint");
+    ASSERT_NE(tree, nullptr);
+    ASSERT_NE(remove, nullptr);
+    auto* model = tree->model();
+    QAbstractItemModelTester checker{model, QAbstractItemModelTester::FailureReportingMode::Fatal};
+    ASSERT_EQ(model->rowCount(), 6);
+    const auto first = model->index(4, 0);
+    const auto second = model->index(5, 0);
+    EXPECT_TRUE(tree->isFirstColumnSpanned(4, {}));
+    EXPECT_TRUE(first.data().toString().contains("frame 1 · 54 points"));
+    EXPECT_TRUE(second.data().toString().contains("frame 2 · 54 points"));
+    ASSERT_EQ(model->rowCount(first), 54);
+    ASSERT_EQ(model->rowCount(second), 54);
+    const auto firstChild = model->index(0, 0, first);
+    EXPECT_EQ(firstChild.parent(), first);
+    EXPECT_EQ(model->index(0, 4, second).data(Qt::CheckStateRole).toInt(), Qt::Checked);
+
+    const auto selectRow = QItemSelectionModel::Select | QItemSelectionModel::Rows;
+    auto* selection = tree->selectionModel();
+    dialog.findChild<QScrollArea*>("workspaceScroll")->ensureWidgetVisible(tree);
+    tree->scrollTo(first);
+    QApplication::processEvents();
+    ASSERT_TRUE(tree->visualRect(first).isValid());
+    QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualRect(first).center());
+    ASSERT_TRUE(remove->isEnabled());
+    EXPECT_EQ(selection->selectedRows(), QModelIndexList{first});
+    selection->clear();
+    tree->expand(first);
+    selection->select(firstChild, selectRow);
+    ASSERT_TRUE(remove->isEnabled());
+    answerWorkspaceWarning(QMessageBox::Ok, "1 calibration point. This clears the draft tabletop transform.");
+    remove->click();
+    ASSERT_EQ(f.controller.references().size(), 111U);
+    EXPECT_FALSE(f.controller.placements()[0].included[0]);
+    EXPECT_TRUE(f.controller.placements()[0].included[1]);
+
+    const auto remainingFirst = model->index(4, 0);
+    ASSERT_EQ(model->rowCount(remainingFirst), 53);
+    tree->expand(remainingFirst);
+    selection->select(model->index(0, 0, remainingFirst), selectRow);
+    selection->select(remainingFirst, selectRow);
+    ASSERT_TRUE(remove->isEnabled());
+    answerWorkspaceWarning(QMessageBox::Ok, "53 calibration points");
+    remove->click(); // The selected child is already counted in the selected group.
+    ASSERT_EQ(f.controller.references().size(), 58U);
+    EXPECT_EQ(f.controller.checkPoints().size(), 54U);
+    EXPECT_EQ(f.controller.fitPoints().size(), WorkspaceCornerCount);
+    EXPECT_EQ(f.controller.placements()[0].detected.size(), 54U);
+    EXPECT_EQ(f.controller.placements()[0].frameSequence, 1U);
+    EXPECT_EQ(std::ranges::count(f.controller.placements()[0].included, true), 0);
+    EXPECT_EQ(std::ranges::count(f.controller.placements()[1].included, true), 54);
+    ASSERT_EQ(f.controller.activeAcquisition(), active);
+    EXPECT_EQ(std::ranges::count(active->placements[0].included, true), 54);
+    EXPECT_FALSE(f.controller.draftProfile());
+    ASSERT_EQ(model->rowCount(), 5);
+    EXPECT_TRUE(model->index(4, 0).data().toString().contains("frame 2 · 54 points"));
+
+    f.controller.calculate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.controller.draftAcquisition()) << f.controller.message().toStdString();
+    EXPECT_TRUE(validateWorkspaceAcquisition(*f.controller.draftAcquisition()).empty());
 }
 TEST(WorkspaceBoardAcquisitionUiTest, ExactFrozenFrameAndLateDetectionReviewAreGenerationFenced)
 {
@@ -835,7 +975,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, ModelShowsRequestedAndCapacityDatasetsWith
         f.controller.setPoints(fit,check); ASSERT_EQ(f.controller.references().size(),static_cast<std::size_t>(total));
         QElapsedTimer timer; timer.start();
         WorkspaceCalibrationDialog dialog{f.controller}; dialog.show(); QApplication::processEvents();
-        auto* table=dialog.findChild<QTableView*>("workspacePoints"); ASSERT_NE(table,nullptr); EXPECT_EQ(table->model()->rowCount(),total);
+        auto* table=dialog.findChild<QTreeView*>("workspacePoints"); ASSERT_NE(table,nullptr); EXPECT_EQ(table->model()->rowCount(),total);
         EXPECT_EQ(dialog.findChild<QTableWidget*>("workspacePoints"),nullptr);
         bool tick{}; QTimer::singleShot(0,&dialog,[&]{tick=true;}); ASSERT_TRUE(QTest::qWaitFor([&]{return tick;}));
         std::cout<<total<<"-row model show + event delivery: "<<timer.elapsed()<<" ms\n";
@@ -966,7 +1106,7 @@ TEST(WorkspaceInputUiTest, YesConvertsAllLengthsAndPreservesCalibrationAndUnknow
     EXPECT_DOUBLE_EQ(anchor->text().toDouble(),20);
     EXPECT_DOUBLE_EQ(dialog.findChild<QLineEdit*>("workspaceBoardSpacing")->text().toDouble(),2.5);
     EXPECT_TRUE(dialog.findChild<QLineEdit*>("workspaceBoardSurfaceElevation")->text().isEmpty());
-    auto* model=dialog.findChild<QTableView*>("workspacePoints")->model();
+    auto* model=dialog.findChild<QTreeView*>("workspacePoints")->model();
     EXPECT_EQ(model->headerData(2,Qt::Horizontal).toString(),"x (cm)");
     EXPECT_DOUBLE_EQ(model->index(1,2).data().toString().toDouble(),100);
     EXPECT_EQ(f.controller.frameId(),frame);
@@ -1002,7 +1142,7 @@ TEST(WorkspaceInputUiTest, CentimeterReferenceEditsAreConvertedAtThePresentation
     Fixture f; f.freeze(); f.boundary(); f.controller.appendReference(ImageCorner{500,400});
     WorkspaceCalibrationDialog dialog(f.controller);
     changeWorkspaceUnit(dialog,1,QMessageBox::Yes);
-    auto* model=dialog.findChild<QTableView*>("workspacePoints")->model();
+    auto* model=dialog.findChild<QTreeView*>("workspacePoints")->model();
     ASSERT_TRUE(model->setData(model->index(4,2),"25"));
     ASSERT_TRUE(model->setData(model->index(4,3),"10"));
     EXPECT_DOUBLE_EQ(f.controller.references()[4].point.world.x.value,0.25);

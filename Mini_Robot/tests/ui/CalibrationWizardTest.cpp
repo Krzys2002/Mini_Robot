@@ -294,7 +294,14 @@ TEST(CalibrationWizardTest, CompletesCaptureAndReviewsAcceptedDetectionsWithoutS
     ASSERT_TRUE(reviewed);
     EXPECT_EQ(reviewed->sequence, 1U);
     EXPECT_EQ(cornerCount, 54U);
-    const auto rendered = fixture.wizard->findChild<QWidget*>(QStringLiteral("calibrationPreview"))->grab().toImage();
+    auto* preview = fixture.wizard->findChild<CameraImageView*>(QStringLiteral("calibrationPreview"));
+    ASSERT_TRUE(preview && preview->hasImage());
+    const auto fit = preview->imageRect();
+    auto* zoom = fixture.button("workspaceImageZoomIn");
+    ASSERT_TRUE(zoom && zoom->isEnabled());
+    zoom->click();
+    EXPECT_GT(preview->imageRect().width(), fit.width());
+    const auto rendered = preview->grab().toImage();
     int greenPixels = 0;
     for (int y = 0; y < rendered.height(); ++y) {
         for (int x = 0; x < rendered.width(); ++x) {

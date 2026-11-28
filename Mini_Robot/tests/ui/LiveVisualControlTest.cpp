@@ -452,6 +452,23 @@ TEST_F(LiveVisualControlTest, QWidgetImageClicksKeepMetricTargetAcrossResizeAndI
         EXPECT_EQ(transport.commands.size(), commandCountBeforeStaging);
     }
 
+    auto* zoom = panel.findChild<QPushButton*>("workspaceImageZoomIn");
+    auto* pan = panel.findChild<QPushButton*>("workspaceImagePan");
+    ASSERT_TRUE(zoom && zoom->isEnabled() && pan && pan->isEnabled());
+    zoom->click();
+    const auto zoomedClick = overlay->imageToView({pixelU + 20, pixelV + 20});
+    pan->click();
+    sendFractionalLeftClick(overlay, zoomedClick);
+    QTest::mouseRelease(overlay, Qt::LeftButton, {}, zoomedClick.toPoint());
+    ASSERT_TRUE(visual.targetPose());
+    EXPECT_NEAR(visual.targetPose()->x.value, expectedX, 1e-12);
+    pan->click();
+    sendFractionalLeftClick(overlay, zoomedClick);
+    ASSERT_TRUE(visual.targetPose());
+    EXPECT_NEAR(visual.targetPose()->x.value, expectedX + 0.025, 1e-12);
+    EXPECT_NEAR(visual.targetPose()->y.value, expectedY - 0.020, 1e-12);
+    EXPECT_EQ(transport.commands.size(), commandCountBeforeStaging);
+
     auto changedProfile = profile;
     changedProfile.frameId = "table-B";
     desktop.setWorkspaceCalibration(changedProfile);

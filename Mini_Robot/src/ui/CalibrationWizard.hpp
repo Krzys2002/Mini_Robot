@@ -5,13 +5,13 @@
 #include <QDialog>
 
 class QComboBox;
-class QCheckBox;
 class QLabel;
 class QPushButton;
 
 namespace micro_robot {
 class CalibrationController;
 class CalibrationPreview;
+class CameraFrameModeControl;
 // Presentation only: renders owned frames/corners and forwards operator actions.
 class CalibrationWizard final : public QDialog {
     Q_OBJECT
@@ -43,7 +43,7 @@ private:
     QPushButton* reloadProfile_{};
     QPushButton* saveFile_{};
     QPushButton* loadFile_{};
-    QCheckBox* undistorted_{};
+    CameraFrameModeControl* undistorted_{};
     QPushButton* restart_{};
     QPushButton* capture_{};
     QPushButton* remove_{};

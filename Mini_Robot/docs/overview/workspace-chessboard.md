@@ -52,12 +52,12 @@ physical orientation from the image.
    Imports exceeding a role/count limit are rejected atomically, never truncated.
 8. Repeat with another measured placement and a new placement freeze/detection.
    The stored placement anchor/orientation is not inferred from an earlier image.
-   Imported image/world values and roles remain editable in the reference table;
-   hover their provenance for original measurements and placement metadata.
-   Removing a reference updates its placement mask while retaining the original
-   detection. Corrections do not overwrite the original detector points or measured
-   placement parameters. Placement controls configure the next reviewed import;
-   existing imported rows are corrected directly in the table.
+   Expand a detection in the point list to edit its image/world coordinates and
+   roles. Hover over a point for its original measurements and placement metadata.
+   Select one or more points, or select a detection to include all its points.
+   **Remove selected points** shows how many points will be removed before you
+   confirm. Removal updates the inclusion mask and preserves the recorded
+   detection, anchor and orientation. The accepted workspace corners are protected.
 9. **Calculate**, review fit/held-out residuals and explicitly **Activate**.
    **Verify checks** validates Check edits without refitting H. Batch validation,
    detection, solving and verification run on the serialized worker. Geometry
