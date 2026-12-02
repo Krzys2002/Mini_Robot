@@ -229,6 +229,14 @@ gtest_discover_tests(micro_robot_vision_observation_tests DISCOVERY_MODE PRE_TES
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/vision/RobotObservationLabels.cmake")
 
+# Classical tabletop obstacle detection (#94); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_detection_tests vision/BackgroundDifferenceDetectorTest.cpp
+    vision/ObstacleFrameFixtures.hpp)
+target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
+    micro_robot_obstacle_detection GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_obstacle_detection_tests)
+gtest_discover_tests(micro_robot_obstacle_detection_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
     world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
     world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp
