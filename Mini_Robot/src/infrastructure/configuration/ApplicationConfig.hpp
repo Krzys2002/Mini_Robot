@@ -5,6 +5,7 @@
 #include "infrastructure/logging/LogRecord.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <numbers>
 #include <string>
 
@@ -85,10 +86,43 @@ struct RobotFootprintConfig {
     double safetyMarginMeters{kDefaultRobotSafetyMarginMeters};
 };
 
+// Camera obstacle detection (#94). Every threshold is a PROVISIONAL bring-up
+// value for a matte table under stable diffuse light; measure them per arena on
+// recorded fixtures (#96) before physical use. Detection is off by default, so
+// planning keeps using manual obstacles only.
+inline constexpr std::chrono::milliseconds kDefaultObstacleDetectionPeriod{200};
+inline constexpr double kDefaultObstacleLumaThreshold = 40.0;
+inline constexpr double kDefaultObstacleChromaThreshold = 16.0;
+inline constexpr std::uint32_t kDefaultObstacleMinBlobPixels = 4;
+inline constexpr std::uint32_t kDefaultObstacleMinPixelsPerCell = 6;
+inline constexpr std::uint32_t kDefaultObstacleMinHitPixels = 2;
+inline constexpr double kDefaultObstacleHitFraction = 0.20;
+inline constexpr double kDefaultObstacleFreeFraction = 0.05;
+// Robot footprint radius plus margin: cells this close to a robot measured in
+// the same frame are masked (approximate ground disc; #320 refines it).
+inline constexpr double kDefaultObstacleRobotMaskRadiusMeters = kDefaultRobotRadiusMeters + kDefaultRobotSafetyMarginMeters;
+
+struct ObstacleDetectionConfig {
+    bool enabled{false};
+    // Minimum spacing between processed camera frames.
+    std::chrono::milliseconds period{kDefaultObstacleDetectionPeriod};
+    // Segmentation against the empty-table background (8-bit difference units).
+    double lumaThreshold{kDefaultObstacleLumaThreshold};
+    double chromaThreshold{kDefaultObstacleChromaThreshold};
+    std::uint32_t minBlobPixels{kDefaultObstacleMinBlobPixels};
+    // Pixel-to-cell evidence; the desktop also requires free < hit fraction.
+    std::uint32_t minPixelsPerCell{kDefaultObstacleMinPixelsPerCell};
+    std::uint32_t minHitPixels{kDefaultObstacleMinHitPixels};
+    double hitFraction{kDefaultObstacleHitFraction};
+    double freeFraction{kDefaultObstacleFreeFraction};
+    double robotMaskRadiusMeters{kDefaultObstacleRobotMaskRadiusMeters};
+};
+
 struct ApplicationConfig {
     LoggingConfig logging;
     RobotConfig robot;
     RobotFootprintConfig robotFootprint;
+    ObstacleDetectionConfig obstacleDetection;
     ManualControlConfig manual;
     TrackingConfig tracking;
     VisualControlConfig visualControl;
