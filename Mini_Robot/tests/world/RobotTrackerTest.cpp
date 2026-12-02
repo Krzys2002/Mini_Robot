@@ -27,6 +27,28 @@ TEST(RobotTrackerTest, IndependentTracksAgeAtExplicitBoundaries)
     EXPECT_EQ(world.tracking(RobotId{2}, at(2s)).status, TrackingStatus::Stale);
     EXPECT_EQ(world.tracking(RobotId{2}, at(1s)).status, TrackingStatus::Lost);
 }
+TEST(RobotTrackerTest, DetachedStatesClassifyExactlyLikeTheWorldModel)
+{
+    WorldModel world;
+    RobotTracker tracker(world, thresholds);
+    ASSERT_TRUE(world.registerRobot(RobotId{3}, at(0s)));
+    ASSERT_EQ(tracker.observe(RobotId{1}, pose, at(1s), at(1s), 0.5), TrackerUpdate::Applied);
+    ASSERT_EQ(tracker.observe(RobotId{2}, pose, at(1s), at(1s)), TrackerUpdate::Applied);
+    world.invalidateTracking(RobotId{2});
+    const auto snapshot = world.snapshot();
+    for (const auto now : {at(500ms), at(1s), at(1199ms), at(1200ms), at(1999ms), at(2s), at(5s)}) {
+        for (const auto& [id, state] : snapshot.robots) {
+            const auto expected = world.tracking(id, now);
+            const auto detached = evaluateTracking(state, now);
+            EXPECT_EQ(detached.status, expected.status);
+            EXPECT_EQ(detached.age, expected.age);
+            EXPECT_EQ(detached.confidence, expected.confidence);
+        }
+    }
+    EXPECT_EQ(evaluateTracking(snapshot.robots.at(RobotId{3}), at(1s)).status, TrackingStatus::Unknown);
+    EXPECT_EQ(evaluateTracking(snapshot.robots.at(RobotId{2}), at(1s)).status, TrackingStatus::Lost);
+    EXPECT_EQ(evaluateTracking(snapshot.robots.at(RobotId{1}), at(500ms)).status, TrackingStatus::Lost);
+}
 TEST(RobotTrackerTest, RejectsOldFutureInvalidAndExpiredWithoutCorruptingWorld)
 {
     WorldModel world;
