@@ -12,13 +12,20 @@ OpenCV-free, in `micro_robot_obstacle_detection`), the
 `micro_robot_world`, and the
 [ObstacleDetectionController](../../src/app/ObstacleDetectionController.hpp)
 worker and [panel](../../src/ui/ObstacleDetectionPanel.hpp) in the desktop.
+The [temporal filter](#temporal-persistence-95a) lives in
+[ObstacleTracker.hpp](../../src/tracking/ObstacleTracker.hpp)
+(`micro_robot_obstacle_tracking`), with its published cell types in
+[DetectedOccupancy.hpp](../../src/world/DetectedOccupancy.hpp).
 
 #94 extracts obstacle evidence from the overhead or oblique camera without deep
 learning. It produces **sensor-neutral metric cell evidence** on the planning
 grid and derives world polygons from confirmed cells. It does **not** change the
-world model or the planning maps: turning evidence into persistent obstacles
-(hysteresis, revisions, records) is #95, and full robot masking and keep-outs are
-#320. With detection off (the default) planning uses manual obstacles only.
+world model or the planning maps. Turning evidence into persistent obstacles is
+#95: its exact hysteresis filter (95a) exists and is tested, but it is not yet
+wired into the desktop, the world model or the planning maps (revisions, records
+and detector states are 95b, replanning and the UI are 95c). Full robot masking
+and keep-outs are #320. With detection off (the default) planning uses manual
+obstacles only.
 
 ## Controlled-arena assumptions and reference method
 
@@ -179,6 +186,53 @@ The helper is pure and is tested on confirmed-cell fixtures. It stays off the
 camera worker: #95 calls it for live obstacle records. Collision checks keep
 using the exact cells, never these polygons.
 
+## Temporal persistence (95a)
+
+`ObstacleTracker` turns the per-frame evidence into filtered cell states with
+exact integer hysteresis, so single noisy frames never become persistent
+obstacles and a removed obstacle clears after a fixed number of frames. Each
+cell is `Unverified`, `Free`, `Confirmed` or `Unobservable`, plus an orthogonal
+`tentative` flag and `maskedSince`.
+
+| Evidence | Effect on the cell |
+| --- | --- |
+| `Hit` | Extends the hit run, ends the miss run, records the hit time. `confirmAfterHits` consecutive hits confirm a cell from `Unverified`, `Free` or `Unobservable`. |
+| `Free` | Extends the miss run, ends the hit run. `initFreeMisses` certify an `Unverified`/`Unobservable` cell `Free`; `clearAfterMisses` clear a `Confirmed` cell to `Free`, counting from the first miss after confirmation. |
+| `Ambiguous` | No evidence: state and both runs are kept. |
+| `Masked` | No evidence either: state, runs and tentative flag are kept, and `maskedSince` records the capture time when the masking run began. A masked cell is never certified `Free`. |
+| `Unobservable` | Ends both runs. A non-confirmed cell becomes `Unobservable` (a `Free` cell loses its certification); a `Confirmed` cell stays `Confirmed`, because only misses clear an obstacle. |
+
+A cell that is not `Confirmed` is `tentative` while its last hit is at most
+`tentativeWindow` old and it has had fewer than `tentativeClearMisses`
+consecutive misses since. One hit therefore raises the fast guard flag without
+confirming anything. Both conditions use capture time, so a replay gives the same
+result. A masked cell keeps its flag until it is seen again. Certifying a cell `Free` keeps its miss run, so it cannot revive a
+tentative flag that misses already ended.
+
+The defaults are the architecture's provisional bring-up values: 3 hits confirm
+(600 ms at 5 Hz), 2 misses certify `Free` (400 ms), 10 misses clear (2 s), and a
+tentative flag lasts 600 ms or 2 misses. Counts are limited to
+`kMaxObstacleTrackerCount` (10 000) and the counters saturate far above it.
+
+The tracker is bound to one evidence stream (source, input generation,
+calibration revision, world frame and grid layout); `bind` starts every cell
+`Unverified`. `ingest` validates the whole observation before touching any cell
+and rejects, with an explicit status and no state change:
+
+- a malformed observation (cell count, summary counts or an unknown evidence value);
+- a different source, generation, calibration, frame or layout;
+- a capture time after `now`, an observation `maxObservationAge` (1 s) old or older,
+  or one that is not strictly newer than the last applied one in both capture
+  time and frame sequence.
+
+Each applied ingest reports how many cells changed state, tentative flag or
+masking, so a consumer can tell collision-relevant changes from metadata-only
+ones. `snapshot()` returns one coherent value copy of every cell. The tracker is
+owner-thread only, never writes the world model, never touches manual obstacles
+and never commands motion. Not in 95a: detector pipeline states, world-model
+revisions, obstacle records with IDs and contours, configuration keys (95b), path
+revalidation, replan requests and the UI (95c).
+
 ## Configuration
 
 `[obstacle_detection]` in the [configuration file](configuration.md): `enabled`
@@ -198,6 +252,13 @@ the planning grid, so evidence and planning maps share one layout.
   obstacle at a known world rectangle, overhead and oblique, detected end to end
   in exactly its cells with a matching contour; the two-pixel cable at 20 % cell overlap registering as
   `Hit`; evidence thresholds and injected suppression masks.
+- `micro_robot_obstacle_tracking_tests` (`core`): the temporal filter with
+  deterministic sequences: exact confirm, certify and clear counts from every
+  state (including the first miss after confirmation), runs restarted by the
+  opposite evidence, `Ambiguous` and `Masked` keeping the runs, masked cells never
+  certified `Free`, `maskedSince`, `Unobservable`, tentative expiry by misses and
+  by capture time and its retention while masked, every rejection leaving the state unchanged, transient noise
+  that never persists, an obstacle that clears on schedule, and identical replays.
 - `micro_robot_calibration_tests` (`core`): the tabletop projector.
 - `micro_robot_calibration_detector_tests`: OpenCV batch remapping matches the
   single-point transforms.
@@ -217,5 +278,6 @@ the planning grid, so evidence and planning maps share one layout.
 Only automated, synthetic and replay-free tests have run. **Not run:** detection
 on the physical arena, recorded-video replay fixtures, false-positive and
 false-negative rates, threshold measurement (#96) and manual X11/Wayland checks
-of the panel. Do not treat a detected cell as safe free space or as a validated
-obstacle until #95 and #96 are complete.
+of the panel. The temporal filter is tested on synthetic evidence sequences
+only. Do not treat a detected cell as safe free space or as a validated obstacle
+until #95 and #96 are complete.
