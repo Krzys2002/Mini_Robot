@@ -179,7 +179,9 @@ micro_robot_target_defaults(micro_robot_world)
 micro_robot_platform_boundary(micro_robot_world)
 
 # User-edited path geometry is metric and independent of Qt, camera and motion.
-add_library(micro_robot_planning STATIC planning/MetricPath.hpp planning/MetricPath.cpp)
+add_library(micro_robot_planning STATIC
+    planning/MetricPath.hpp planning/MetricPath.cpp
+    planning/ClearanceField.hpp planning/ClearanceField.cpp)
 target_link_libraries(micro_robot_planning PUBLIC micro_robot_world)
 micro_robot_target_defaults(micro_robot_planning)
 micro_robot_platform_boundary(micro_robot_planning)
