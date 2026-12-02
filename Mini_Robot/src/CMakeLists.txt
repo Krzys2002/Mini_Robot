@@ -364,6 +364,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/PlanningMapController.cpp
         app/ObstacleDetectionController.hpp
         app/ObstacleDetectionController.cpp
+        app/RobotKeepOutController.hpp
+        app/RobotKeepOutController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC
