@@ -178,11 +178,12 @@ target_link_libraries(micro_robot_world PUBLIC micro_robot_common)
 micro_robot_target_defaults(micro_robot_world)
 micro_robot_platform_boundary(micro_robot_world)
 
-# Metric path geometry, clearance and collision queries; independent of Qt, camera and motion.
+# Metric path geometry, clearance, collision queries and planning maps; independent of Qt, camera and motion.
 add_library(micro_robot_planning STATIC
     planning/MetricPath.hpp planning/MetricPath.cpp
     planning/ClearanceField.hpp planning/ClearanceField.cpp
-    planning/CollisionChecker.hpp planning/CollisionChecker.cpp)
+    planning/CollisionChecker.hpp planning/CollisionChecker.cpp
+    planning/PlanningMap.hpp planning/PlanningMap.cpp)
 target_link_libraries(micro_robot_planning PUBLIC micro_robot_world)
 micro_robot_target_defaults(micro_robot_planning)
 micro_robot_platform_boundary(micro_robot_planning)
