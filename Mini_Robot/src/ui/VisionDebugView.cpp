@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QShowEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPolygonF>
@@ -131,9 +132,28 @@ void VisionOverlay::present(VisionDebugFramePtr preview)
     update();
 }
 
+void VisionOverlay::mouseMoveEvent(QMouseEvent* event)
+{
+    CameraImageView::mouseMoveEvent(event);
+    if (event->buttons().testFlag(Qt::LeftButton)) emit strokeMoved(event->position());
+}
+
+void VisionOverlay::mouseReleaseEvent(QMouseEvent* event)
+{
+    CameraImageView::mouseReleaseEvent(event);
+    if (event->button() == Qt::LeftButton) emit strokeReleased(event->position());
+}
+
 void VisionOverlay::setPathOverlay(std::vector<ImagePoint> rawImagePoints)
 {
     pathOverlay_ = std::move(rawImagePoints);
+    pathStroke_.clear();
+    update();
+}
+
+void VisionOverlay::appendPathStroke(ImagePoint rawImagePoint)
+{
+    pathStroke_.push_back(rawImagePoint);
     update();
 }
 
@@ -170,13 +190,17 @@ void VisionOverlay::paintImageOverlay(QPainter& painter)
         painter.setClipRect(imageRect());
         painter.setPen(QPen(QColor{255, 40, 220}, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(QColor{255, 40, 220});
-        QPolygonF path;
-        for (const auto& point : pathOverlay_) {
-            if (!std::isfinite(point.u) || !std::isfinite(point.v)) continue;
-            const auto mapped = imageToView(point);
-            if (std::isfinite(mapped.x()) && std::isfinite(mapped.y())) path << mapped;
-        }
-        paintCameraPolyline(painter, path, 4);
+        const auto paintPath = [this, &painter](const std::vector<ImagePoint>& points, double markerRadius) {
+            QPolygonF path;
+            for (const auto& point : points) {
+                if (!std::isfinite(point.u) || !std::isfinite(point.v)) continue;
+                const auto mapped = imageToView(point);
+                if (std::isfinite(mapped.x()) && std::isfinite(mapped.y())) path << mapped;
+            }
+            paintCameraPolyline(painter, path, markerRadius);
+        };
+        paintPath(pathOverlay_, 4);
+        paintPath(pathStroke_, 0);
         painter.restore();
     }
     if (markersVisible_) paintVisionMarkers(painter, *this, *preview_);

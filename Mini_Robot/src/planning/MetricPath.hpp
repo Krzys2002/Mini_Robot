@@ -3,6 +3,7 @@
 #include "world/Workspace.hpp"
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace micro_robot {
@@ -17,6 +18,8 @@ public:
 
     // Invalid/out-of-workspace points leave the path unchanged.
     [[nodiscard]] bool append(WorldPoint2D point, const WorkspaceBounds& bounds);
+    // The first sample is the waypoint already placed at mouse-down.
+    void appendSmoothedStroke(std::span<const WorldPoint2D> samples, const WorkspaceBounds& bounds);
     [[nodiscard]] bool undo() noexcept;
     void clear() noexcept { points_.clear(); }
 

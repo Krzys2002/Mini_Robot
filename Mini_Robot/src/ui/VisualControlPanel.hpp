@@ -3,12 +3,15 @@
 #include "planning/MetricPath.hpp"
 #include "common/RobotId.hpp"
 #include <QWidget>
+#include <QPointer>
 #include <QTimer>
 #include <cstdint>
 #include <optional>
 #include <string>
 class QLabel;
+class QDialog;
 class QPushButton;
+class QVBoxLayout;
 namespace micro_robot {
 class LiveVisualController;
 class VisionOverlay;
@@ -27,14 +30,29 @@ public:
     [[nodiscard]] bool pathEditing() const noexcept { return pathEditing_; }
     [[nodiscard]] const MetricPath& draftPath() const noexcept { return draftPath_; }
     [[nodiscard]] const MetricPath& finishedPath() const noexcept { return finishedPath_; }
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 private:
     static constexpr int PreviewGateRefreshIntervalMs = 100;
+    static constexpr int EmptyPreviewHeight = 220;
+    static constexpr double StrokeSampleSpacingMeters = 0.002;
+    static constexpr std::size_t MaximumStrokeSamples = 1024;
+    void toggleFullScreen();
+    void updateEmbeddedPreviewHeight();
+    [[nodiscard]] std::optional<WorldPoint2D> mapPathPoint(double u, double v) const;
+    void sampleStroke(QPointF position);
+    void finishStroke();
     [[nodiscard]] bool currentPreviewCanEditPath() const;
     void refreshPathOverlay();
     void refreshPathControls();
     void invalidatePathScopeIfChanged();
     LiveVisualController& control_;
     VisionOverlay* view_{};
+    QVBoxLayout* previewLayout_{};
+    QWidget* previewPanel_{};
+    QPointer<QDialog> fullScreen_;
+    QPushButton* fullScreenButton_{};
     QLabel* previewInstruction_{};
     QPushButton* pathBeginButton_{};
     QPushButton* pathUndoButton_{};
@@ -45,6 +63,7 @@ private:
     QTimer previewGateTimer_;
     QString previewSource_, previewWorkspaceRevision_;
     MetricPath draftPath_, finishedPath_;
+    std::vector<WorldPoint2D> stroke_;
     bool pathEditing_{};
     bool controlCanStart_{};
     std::optional<RobotId> pathRobot_;

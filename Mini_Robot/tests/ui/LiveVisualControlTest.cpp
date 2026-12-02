@@ -20,6 +20,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -388,7 +389,7 @@ TEST_F(LiveVisualControlTest, ImageTargetRequiresActiveCalibrationAndNeverFallsB
     EXPECT_FALSE(visual.running());
     EXPECT_EQ(transport.commands.size(), commandCountBeforeRejectedClick);
 }
-TEST_F(LiveVisualControlTest, QWidgetImageClicksKeepMetricTargetAcrossResizeAndIgnoreLetterboxMargins)
+TEST_F(LiveVisualControlTest, QWidgetImageClicksKeepMetricTargetAcrossResize)
 {
     auto profile = test::homographyInput().profile;
     profile.intrinsics.distortion = {0, 0, 0, 0, 0};
@@ -422,9 +423,8 @@ TEST_F(LiveVisualControlTest, QWidgetImageClicksKeepMetricTargetAcrossResizeAndI
         QApplication::processEvents();
         const auto imageRect = overlay->imageRect();
         ASSERT_FALSE(imageRect.isEmpty());
-        ASSERT_TRUE(imageRect.left() > 1.0 || imageRect.top() > 1.0)
-            << "Expected letterbox padding at overlay size " << overlay->size().width()
-            << "x" << overlay->size().height();
+        EXPECT_NEAR(imageRect.width(), overlay->width(), 1);
+        EXPECT_NEAR(imageRect.height(), overlay->height(), 1);
 
         const auto click = overlay->imageToView({pixelU, pixelV});
         ASSERT_TRUE(imageRect.contains(click));
@@ -438,17 +438,6 @@ TEST_F(LiveVisualControlTest, QWidgetImageClicksKeepMetricTargetAcrossResizeAndI
         EXPECT_TRUE(start->isEnabled());
         EXPECT_TRUE(transport.commands.empty());
 
-        QPointF marginClick;
-        if (imageRect.left() > 1.0)
-            marginClick = {imageRect.left() / 2.0, imageRect.center().y()};
-        else
-            marginClick = {imageRect.center().x(), imageRect.top() / 2.0};
-        ASSERT_TRUE(overlay->rect().contains(marginClick.toPoint()));
-        sendFractionalLeftClick(overlay, marginClick);
-        const auto afterMarginClick = visual.targetPose();
-        ASSERT_TRUE(afterMarginClick);
-        EXPECT_NEAR(afterMarginClick->x.value, expectedX, 1e-12);
-        EXPECT_NEAR(afterMarginClick->y.value, expectedY, 1e-12);
         EXPECT_EQ(transport.commands.size(), commandCountBeforeStaging);
     }
 
@@ -578,7 +567,7 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_EQ(transport.commands.size(), commandCount);
 }
 
-TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResizeAndLetterboxing)
+TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResize)
 {
     const auto profile = calibratedPathProfile();
     preparePathCalibration(*this, profile);
@@ -608,23 +597,14 @@ TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResizeAn
         QApplication::processEvents();
         const auto imageRect = overlay->imageRect();
         ASSERT_FALSE(imageRect.isEmpty());
-        ASSERT_TRUE(imageRect.left() > 1.0 || imageRect.top() > 1.0)
-            << "Expected letterbox padding at panel size " << size.width() << "x" << size.height();
+        EXPECT_NEAR(imageRect.width(), overlay->width(), 1);
+        EXPECT_NEAR(imageRect.height(), overlay->height(), 1);
 
         clickRawPixel(overlay, point);
         const auto expected = point.u == firstRaw->u ? first : second;
         ASSERT_EQ(panel.draftPath().size(), point.u == firstRaw->u ? 1U : 2U);
         EXPECT_NEAR(panel.draftPath().points().back().x.value, expected.x.value, 1e-6);
         EXPECT_NEAR(panel.draftPath().points().back().y.value, expected.y.value, 1e-6);
-
-        QPointF marginClick;
-        if (imageRect.left() > 1.0)
-            marginClick = {imageRect.left() / 2.0, imageRect.center().y()};
-        else
-            marginClick = {imageRect.center().x(), imageRect.top() / 2.0};
-        ASSERT_TRUE(overlay->rect().contains(marginClick.toPoint()));
-        sendFractionalLeftClick(overlay, marginClick);
-        EXPECT_EQ(panel.draftPath().size(), point.u == firstRaw->u ? 1U : 2U);
 
         QImage rendered(overlay->size(), QImage::Format_ARGB32);
         rendered.fill(Qt::transparent);
@@ -638,6 +618,102 @@ TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResizeAn
     EXPECT_NEAR(panel.draftPath().points()[0].y.value, first.y.value, 1e-6);
     EXPECT_NEAR(panel.draftPath().points()[1].x.value, second.x.value, 1e-6);
     EXPECT_NEAR(panel.draftPath().points()[1].y.value, second.y.value, 1e-6);
+    EXPECT_EQ(transport.commands.size(), commandCount);
+}
+
+TEST_F(LiveVisualControlTest, EmbeddedPreviewHeightFollowsWindowWidthAndFrameAspectInScrollArea)
+{
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);
+    auto* panel = new VisualControlPanel(visual);
+    scroll.setWidget(panel);
+    auto* overlay = panel->findChild<VisionOverlay*>("visionOverlay");
+    ASSERT_TRUE(overlay);
+    scroll.resize(740, 460);
+    scroll.show();
+
+    const auto showFrame = [&](int width, int height) {
+        panel->presentPreview(QStringLiteral("camera-a"), debugPreview(PixelFormat::Gray8, width, height, now));
+        QApplication::processEvents();
+        EXPECT_NEAR(overlay->height(), static_cast<double>(overlay->width()) * height / width, 0.5);
+    };
+    showFrame(640, 480);
+    const int narrowHeight = overlay->height();
+    scroll.resize(1100, 460);
+    QApplication::processEvents();
+    EXPECT_GT(overlay->height(), narrowHeight);
+    EXPECT_NEAR(overlay->height(), overlay->width() * 0.75, 0.5);
+    const int standardHeight = overlay->height();
+    showFrame(640, 360);
+    EXPECT_LT(overlay->height(), standardHeight);
+    showFrame(480, 640);
+    EXPECT_GT(overlay->height(), standardHeight);
+}
+
+TEST_F(LiveVisualControlTest, FullScreenPreviewKeepsAspectAndSharesSmoothedDragWithEmbeddedEditor)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    const auto commandCount = transport.commands.size();
+    VisualControlPanel panel{visual};
+    panel.resize(900, 600);
+    panel.show();
+    auto* overlay = panel.findChild<VisionOverlay*>("visionOverlay");
+    auto* fullScreen = panel.findChild<QPushButton*>("controlPreviewFullScreen");
+    ASSERT_TRUE(overlay && fullScreen);
+    EXPECT_FALSE(fullScreen->isEnabled());
+    panel.presentPreview(QStringLiteral("camera-a"), debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    ASSERT_TRUE(fullScreen->isEnabled());
+    fullScreen->click();
+    auto* dialog = panel.findChild<QDialog*>("controlPreviewFullScreenWindow");
+    ASSERT_TRUE(dialog);
+    QApplication::processEvents();
+    EXPECT_TRUE(dialog->isFullScreen());
+    EXPECT_EQ(dialog->findChild<VisionOverlay*>(), overlay);
+    const auto imageRect = overlay->imageRect();
+    ASSERT_FALSE(imageRect.isEmpty());
+    EXPECT_NEAR(imageRect.width() / imageRect.height(),
+        static_cast<double>(profile.intrinsics.width) / profile.intrinsics.height, 1e-9);
+
+    const auto first = rawPixelForWorld(profile, {Meters{0.2}, Meters{0.2}});
+    const auto middle = rawPixelForWorld(profile, {Meters{0.45}, Meters{0.5}});
+    const auto end = rawPixelForWorld(profile, {Meters{0.7}, Meters{0.2}});
+    ASSERT_TRUE(first && middle && end);
+    ASSERT_TRUE(panel.beginPathEditing());
+    if (imageRect.left() > 1.0 || imageRect.top() > 1.0) {
+        const auto margin = imageRect.left() > 1.0
+            ? QPointF{imageRect.left() / 2, imageRect.center().y()}
+            : QPointF{imageRect.center().x(), imageRect.top() / 2};
+        ASSERT_TRUE(overlay->rect().contains(margin.toPoint()));
+        sendFractionalLeftClick(overlay, margin);
+        EXPECT_TRUE(panel.draftPath().empty());
+    }
+    clickRawPixel(overlay, *first);
+    const auto sendStrokeEvent = [overlay](QEvent::Type type, ImageCorner image,
+                                         Qt::MouseButton button, Qt::MouseButtons held) {
+        const auto local = overlay->imageToView({image.u, image.v});
+        const auto global = overlay->mapToGlobal(local.toPoint());
+        QMouseEvent event{type, local, QPointF{global}, button, held, Qt::NoModifier};
+        QApplication::sendEvent(overlay, &event);
+    };
+    sendStrokeEvent(QEvent::MouseMove, *middle, Qt::NoButton, Qt::LeftButton);
+    ASSERT_EQ(panel.draftPath().size(), 1U);
+    sendStrokeEvent(QEvent::MouseButtonRelease, *end, Qt::LeftButton, Qt::NoButton);
+    ASSERT_EQ(panel.draftPath().size(), 3U);
+    EXPECT_NEAR(panel.draftPath().points()[1].x.value, 0.45, 1e-6);
+    EXPECT_NEAR(panel.draftPath().points()[1].y.value, 0.35, 1e-6);
+    EXPECT_NEAR(panel.draftPath().points().back().x.value, 0.7, 1e-6);
+    EXPECT_NEAR(panel.draftPath().points().back().y.value, 0.2, 1e-6);
+
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    EXPECT_EQ(fullScreen->text(), QStringLiteral("Full screen"));
+    EXPECT_EQ(overlay->window(), &panel);
+    QApplication::processEvents();
+    EXPECT_NEAR(overlay->height(), static_cast<double>(overlay->width()) * profile.intrinsics.height
+        / profile.intrinsics.width, 0.5);
+    ASSERT_TRUE(panel.finishPathEditing());
+    EXPECT_EQ(panel.finishedPath().size(), 3U);
     EXPECT_EQ(transport.commands.size(), commandCount);
 }
 
