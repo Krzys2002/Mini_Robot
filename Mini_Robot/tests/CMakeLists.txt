@@ -97,6 +97,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/ObstacleEditorTest.cpp
         ui/PlanningMapControllerTest.cpp
         ui/ObstacleDetectionControllerTest.cpp
+        ui/RobotKeepOutControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
