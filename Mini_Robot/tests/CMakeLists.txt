@@ -233,7 +233,7 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
 
 # Classical tabletop obstacle detection (#94); Qt- and OpenCV-free.
 add_executable(micro_robot_obstacle_detection_tests vision/BackgroundDifferenceDetectorTest.cpp
-    vision/CellLabelMapTest.cpp vision/CameraCellEvidenceTest.cpp
+    vision/CellLabelMapTest.cpp vision/CameraCellEvidenceTest.cpp vision/ObstacleDetectionPipelineTest.cpp
     vision/ObstacleFrameFixtures.hpp vision/ObstacleGeometryFixtures.hpp)
 target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
     micro_robot_obstacle_detection GTest::gtest_main)
