@@ -70,8 +70,9 @@ storage can extend private state and the detached snapshot.
 
 Static obstacles are operator-authored world-frame polygons (#89): the domain
 model, explicit save/load and the operator editor described in
-[operator editing](#operator-editing). Occupancy rasterization (#90) and camera
-detection (#94) are separate work.
+[operator editing](#operator-editing). The [occupancy grid](#occupancy-grid)
+layout (#90) does not rasterize them yet, and camera detection (#94) is separate
+work.
 
 **Geometry.** `ObstaclePolygon::validate(vertices, bounds)` is the only way to
 obtain a polygon. It checks, in this order and reporting the first failure as an
@@ -229,3 +230,80 @@ frame/bounds binding, failed saves and corrupt files.
 [live visual control tests](../../tests/ui/LiveVisualControlTest.cpp) cover the
 tools, frame loss/reactivation, other-frame isolation, save/load, resize,
 letterbox clicks, view recreation and click arbitration.
+
+## Occupancy grid
+
+Source: [OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp) (Qt-free, in
+`micro_robot_world`). Task 90a of #90 adds the square cell layout that later
+rasterization (90b), clearance (#91) and grid planning (#92) share. It holds no
+obstacles, cell states or GUI drawing; polygon rasterization, Free/Occupied/Unknown
+cells and the debug view are 90b.
+
+**Layout.** `OccupancyGridLayout::create(bounds, spec)` tessellates one
+`WorkspaceBounds` (for example the `ObstacleFrame` bounds in a `WorldSnapshot`)
+into uniform squares of `spec.cellSize` metres. It returns a layout or the first
+`GridLayoutError`, checked in this order:
+
+| Rule | Error |
+| --- | --- |
+| Cell size finite and within `kMinGridCellSizeMeters`–`kMaxGridCellSizeMeters` (1–500 mm) | `CellSizeOutOfRange` |
+| Connectivity is `Four` or `Eight` | `InvalidConnectivity` |
+| At most `kMaxGridCells` (250 000) cells, computed before any narrowing | `TooManyCells` |
+
+`kDefaultGridCellSizeMeters` (5 mm) is provisional until 5 mm and 10 mm cells are
+compared (#322/#96).
+
+- The origin is `bounds.minimum()`, so signed minima work. Column grows with +X
+  and row with +Y; `CellId = row * columns + column` is dense in `[0, cellCount)`.
+- `columns = ceil(width / cellSize)` and `rows = ceil(height / cellSize)`, each at
+  least 1. A relative tolerance of `kGridToleranceCells` (1e-9) absorbs IEEE-754
+  noise, so exact decimal multiples such as 0.14 m / 5 mm give 28 columns, not 29.
+- Otherwise the last column and row extend past the bounds. The closed maximum
+  edge belongs to them, matching `WorkspaceBounds::contains`.
+- `LayoutKey` (bounds, spec, columns, rows) identifies the tessellation. A built
+  layout is an immutable value and safe to read from several threads.
+
+**Conversions.**
+
+- `cellAt(point)` returns `nullopt` for points outside the closed bounds or with a
+  non-finite coordinate; it never clamps.
+- `centre(cell)` returns the geometric cell centre, or `nullopt` for an unknown
+  `CellId`. Any point inside the bounds is within `circumradius()`
+  (`cellSize * sqrt(2) / 2`) of its cell's centre, plus at most the
+  sub-tolerance remainder when the cell count was rounded down.
+- A partial last cell's centre can lie outside the bounds, where `cellAt` rejects
+  it. `indexOf` and `cellAt(GridIndex)` convert between `CellId` and column/row.
+
+**Neighbours.** `neighbours(cell, out)` lists planner motion steps for the spec's
+connectivity with centre-to-centre costs (`cellSize`, or `cellSize * sqrt(2)`
+diagonally), ordered east, north, west, south, then north-east, north-west,
+south-west, south-east. `edgeNeighbours` always lists the four edge-sharing cells.
+Both return nothing for an unknown `CellId`.
+
+**Segment supercover.** `coverSegment(a, b, out)` returns, in ascending `CellId`
+order, every cell whose closed box touches the closed segment, with tolerance
+`kGridToleranceCells`.
+
+- A segment through a grid vertex covers all four cells around it. A diagonal
+  step between neighbouring centres therefore also covers both flank cells, so
+  checking every covered cell forbids corner cutting.
+- If an endpoint is outside the bounds or non-finite, it returns `false` with
+  `out` empty.
+
+**Layers.** `CellLayer<T>` is dense per-cell storage built from a layout and
+fixed to its `LayoutKey`. `matches(layout)` compares keys, and `at(CellId)`
+throws `std::out_of_range` outside the layer. `bool` is rejected at compile time;
+use `std::uint8_t`. Layers are not internally synchronized.
+
+[Grid tests](../../tests/world/OccupancyGridTest.cpp) cover:
+
+- known signed points, the closed maximum edge, and outside/non-finite rejection;
+- round trips within the circumradius, partial-cell centres, and exact
+  floating-point multiples;
+- spec rejection order and the cell-count bound without overflow;
+- 4/8-neighbour symmetry, costs and order (1×1, 1×N and N×1 grids included), and
+  layer keys;
+- supercover against an independent segment–box reference on random,
+  vertex-aligned and grid-line segments at 5 mm with signed bounds, including
+  diagonal flanks and the same tolerance for columns and rows (transpose
+  symmetry).
