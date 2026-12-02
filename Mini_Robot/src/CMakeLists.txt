@@ -176,6 +176,8 @@ add_library(micro_robot_world STATIC
     world/ObstacleMapFile.cpp
     world/ObstacleDraft.hpp
     world/ObstacleDraft.cpp
+    world/ObstacleContours.hpp
+    world/ObstacleContours.cpp
     world/OccupancyGrid.hpp
     world/OccupancyGrid.cpp
     world/OccupancyMap.hpp
