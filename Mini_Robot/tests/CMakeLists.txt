@@ -240,6 +240,13 @@ target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
 micro_robot_target_defaults(micro_robot_obstacle_detection_tests)
 gtest_discover_tests(micro_robot_obstacle_detection_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
+# Exact temporal obstacle filter (#95 95a); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_tracking_tests world/ObstacleTrackerTest.cpp)
+target_link_libraries(micro_robot_obstacle_tracking_tests PRIVATE
+    micro_robot_obstacle_tracking GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_obstacle_tracking_tests)
+gtest_discover_tests(micro_robot_obstacle_tracking_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
     world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
     world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp
