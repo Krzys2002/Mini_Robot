@@ -2,6 +2,7 @@
 #include "app/ControlTraceWriter.hpp"
 #include "app/VisionTracking.hpp"
 #include "ui/VisualControlPanel.hpp"
+#include "app/ObstacleEditorController.hpp"
 #include "ui/VisionDebugView.hpp"
 #include "../calibration/HomographyFixtures.hpp"
 #include "calibration/OpenCvCalibrationUndistorter.hpp"
@@ -559,6 +560,111 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_DOUBLE_EQ(visual.targetPose()->y.value, initialTarget->y.value);
     EXPECT_DOUBLE_EQ(visual.targetPose()->heading.value, initialTarget->heading.value);
     EXPECT_EQ(transport.commands.size(), commandCount);
+}
+
+TEST_F(LiveVisualControlTest, ObstacleToolOwnsPreviewClicksAndExcludesPathEditingAndStart)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    // Created after the fixture's initial frame was replaced, so its draft starts
+    // on the calibrated frame instead of keeping one for the old frame.
+    ObstacleEditorController obstacles{world, nullptr};
+    QObject::connect(&desktop, &DesktopController::workspaceFrameChanged,
+                     &obstacles, &ObstacleEditorController::syncWithWorld);
+    ASSERT_TRUE(obstacles.draftActive());
+    ASSERT_TRUE(visual.setTarget(0.25, 0.2, 0.3));
+    const auto initialTarget = *visual.targetPose();
+    const auto commandCount = transport.commands.size();
+
+    VisualControlPanel panel{visual, nullptr, &obstacles};
+    panel.resize(900, 520);
+    panel.show();
+    auto* overlay = panel.findChild<VisionOverlay*>("visionOverlay");
+    auto* begin = panel.findChild<QPushButton*>("pathEditorBegin");
+    auto* cancelPath = panel.findChild<QPushButton*>("pathEditorCancel");
+    auto* start = panel.findChild<QPushButton*>("startVisualControl");
+    ASSERT_TRUE(overlay && begin && cancelPath && start);
+    panel.presentPreview(QStringLiteral("camera-a"), debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+    EXPECT_TRUE(begin->isEnabled());
+    const bool startBefore = start->isEnabled();
+
+    ASSERT_TRUE(obstacles.setTool(ObstacleTool::Rectangle));
+    EXPECT_FALSE(begin->isEnabled());
+    EXPECT_FALSE(start->isEnabled());
+    EXPECT_FALSE(panel.beginPathEditing());
+    const WorldPoint2D first{Meters{0.24}, Meters{0.18}};
+    const WorldPoint2D second{Meters{0.73}, Meters{0.42}};
+    const auto firstRaw = rawPixelForWorld(profile, first);
+    const auto secondRaw = rawPixelForWorld(profile, second);
+    ASSERT_TRUE(firstRaw && secondRaw);
+    for (const QSize size : {QSize{900, 520}, QSize{500, 900}}) {
+        panel.resize(size);
+        QApplication::processEvents();
+        clickRawPixel(overlay, size.width() == 900 ? *firstRaw : *secondRaw);
+    }
+    ASSERT_EQ(world.obstacleCount(), 1U);
+    const auto stored = world.obstacle(ObstacleId{1});
+    ASSERT_TRUE(stored);
+    const auto& vertices = stored->polygon.vertices();
+    EXPECT_NEAR(vertices[0].x.value, first.x.value, 1e-6);
+    EXPECT_NEAR(vertices[0].y.value, first.y.value, 1e-6);
+    EXPECT_NEAR(vertices[2].x.value, second.x.value, 1e-6);
+    EXPECT_NEAR(vertices[2].y.value, second.y.value, 1e-6);
+    // The clicks never reached the goal target, the path editor or motion.
+    ASSERT_TRUE(visual.targetPose());
+    EXPECT_DOUBLE_EQ(visual.targetPose()->x.value, initialTarget.x.value);
+    EXPECT_DOUBLE_EQ(visual.targetPose()->y.value, initialTarget.y.value);
+    EXPECT_TRUE(panel.draftPath().empty());
+    EXPECT_EQ(transport.commands.size(), commandCount);
+    ASSERT_EQ(overlay->obstacleOverlay().size(), 1U);
+    EXPECT_TRUE(overlay->obstacleOverlay().front().closed);
+    EXPECT_GE(overlay->obstacleOverlay().front().outline.size(), 4U);
+
+    // Tool off: target/path interaction returns, and path editing blocks obstacle tools.
+    ASSERT_TRUE(obstacles.setTool(ObstacleTool::None));
+    EXPECT_TRUE(begin->isEnabled());
+    EXPECT_EQ(start->isEnabled(), startBefore);
+    begin->click();
+    ASSERT_TRUE(panel.pathEditing());
+    EXPECT_TRUE(obstacles.interactionBlocked());
+    EXPECT_FALSE(obstacles.setTool(ObstacleTool::Rectangle));
+    clickRawPixel(overlay, *firstRaw);
+    EXPECT_EQ(panel.draftPath().size(), 1U);
+    EXPECT_EQ(world.obstacleCount(), 1U);
+    cancelPath->click();
+    EXPECT_FALSE(obstacles.interactionBlocked());
+
+    // Calibration invalidation drops the frame: the model empties, the draft and its
+    // IDs survive, and the overlay is withdrawn until the same frame returns.
+    desktop.setWorkspaceCalibration(std::nullopt);
+    visual.refresh();
+    EXPECT_EQ(world.obstacleCount(), 0U);
+    ASSERT_TRUE(obstacles.draft());
+    EXPECT_FALSE(obstacles.draftActive());
+    EXPECT_EQ(obstacles.draft()->map().obstacles.size(), 1U);
+    EXPECT_TRUE(overlay->obstacleOverlay().empty());
+    desktop.setWorkspaceCalibration(profile);
+    visual.refresh();
+    ASSERT_EQ(world.obstacleCount(), 1U);
+    EXPECT_TRUE(world.obstacle(ObstacleId{1}));
+    now += 1ms;
+    panel.presentPreview(QStringLiteral("camera-a"), debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+    EXPECT_EQ(overlay->obstacleOverlay().size(), 1U);
+
+    // A different frame never shows or receives the draft.
+    auto changed = profile;
+    changed.frameId = "table-B";
+    desktop.setWorkspaceCalibration(changed);
+    visual.refresh();
+    EXPECT_TRUE(obstacles.draftForOtherFrame());
+    EXPECT_EQ(world.obstacleCount(), 0U);
+    EXPECT_TRUE(overlay->obstacleOverlay().empty());
+    obstacles.shutdown();
+    (void)QTest::qWaitFor([&] { return obstacles.isStopped(); });
 }
 
 TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResizeAndLetterboxing)
