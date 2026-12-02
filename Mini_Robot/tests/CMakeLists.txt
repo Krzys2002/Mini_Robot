@@ -263,6 +263,8 @@ gtest_discover_tests(micro_robot_logging_tests DISCOVERY_MODE PRE_TEST PROPERTIE
 add_executable(micro_robot_configuration_tests configuration/ConfigLoaderTest.cpp)
 target_link_libraries(micro_robot_configuration_tests PRIVATE
     micro_robot_configuration GTest::gtest_main
+    # Checks that the obstacle detection defaults match the detector's own.
+    micro_robot_obstacle_detection
 )
 # The shipped example file must stay valid and match the built-in defaults.
 target_compile_definitions(micro_robot_configuration_tests PRIVATE
