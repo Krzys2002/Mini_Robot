@@ -237,8 +237,9 @@ target_link_libraries(micro_robot_world_tests PRIVATE
 micro_robot_target_defaults(micro_robot_world_tests)
 gtest_discover_tests(micro_robot_world_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
-# Conservative clearance and collision queries (#91); Qt-free.
-add_executable(micro_robot_planning_tests planning/ClearanceFieldTest.cpp planning/CollisionCheckerTest.cpp)
+# Conservative clearance, collision queries and planning maps (#91); Qt-free.
+add_executable(micro_robot_planning_tests planning/ClearanceFieldTest.cpp planning/CollisionCheckerTest.cpp
+    planning/PlanningMapTest.cpp)
 target_link_libraries(micro_robot_planning_tests PRIVATE micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_planning_tests)
 gtest_discover_tests(micro_robot_planning_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
