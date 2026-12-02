@@ -35,6 +35,11 @@ void expectDefaults(const ApplicationConfig& config)
     EXPECT_EQ(config.robot.id, defaults.robot.id);
     EXPECT_DOUBLE_EQ(config.robotFootprint.radiusMeters, defaults.robotFootprint.radiusMeters);
     EXPECT_DOUBLE_EQ(config.robotFootprint.safetyMarginMeters, defaults.robotFootprint.safetyMarginMeters);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.heightMeters, defaults.robotFootprint.heightMeters);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.localizationUncertaintyMeters,
+                     defaults.robotFootprint.localizationUncertaintyMeters);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.maxSpeedMetersPerSecond, defaults.robotFootprint.maxSpeedMetersPerSecond);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.keepOutMaxGrowthMeters, defaults.robotFootprint.keepOutMaxGrowthMeters);
     EXPECT_EQ(config.camera.capture.resolution, defaults.camera.capture.resolution);
     EXPECT_EQ(config.simulation.updateInterval, defaults.simulation.updateInterval);
     EXPECT_EQ(config.simulation.cameraFrameInterval, defaults.simulation.cameraFrameInterval);
@@ -51,6 +56,10 @@ void expectDefaults(const ApplicationConfig& config)
     EXPECT_DOUBLE_EQ(detection.hitFraction, expected.hitFraction);
     EXPECT_DOUBLE_EQ(detection.freeFraction, expected.freeFraction);
     EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, expected.robotMaskRadiusMeters);
+    EXPECT_DOUBLE_EQ(detection.robotMaskMarginMeters, expected.robotMaskMarginMeters);
+    EXPECT_EQ(detection.maxMaskPoseSkew, expected.maxMaskPoseSkew);
+    EXPECT_DOUBLE_EQ(detection.maxMaskMotionGrowthMeters, expected.maxMaskMotionGrowthMeters);
+    EXPECT_EQ(detection.lostRobotHold, expected.lostRobotHold);
 }
 
 // Asserts exactly one warning whose message contains every fragment.
@@ -616,6 +625,28 @@ TEST(ConfigLoaderTest, RobotFootprintRejectsInvalidDistances)
     }
 }
 
+TEST(ConfigLoaderTest, RobotMaskAndKeepOutGeometryIsReadAndValidated)
+{
+    const auto valid = micro_robot::parseConfig("[robot_footprint]\nheight_m = 0\nlocalization_uncertainty_m = 0.002\n"
+                                                "max_speed_m_per_s = 0.3\nkeepout_max_growth_m = 0\n",
+                                                "test.ini");
+    EXPECT_TRUE(valid.diagnostics.empty());
+    EXPECT_DOUBLE_EQ(valid.config.robotFootprint.heightMeters, 0.0);
+    EXPECT_DOUBLE_EQ(valid.config.robotFootprint.localizationUncertaintyMeters, 0.002);
+    EXPECT_DOUBLE_EQ(valid.config.robotFootprint.maxSpeedMetersPerSecond, 0.3);
+    EXPECT_DOUBLE_EQ(valid.config.robotFootprint.keepOutMaxGrowthMeters, 0.0);
+    const std::pair<const char*, const char*> invalid[] = {
+        {"height_m", "-0.01"}, {"localization_uncertainty_m", "nan"}, {"max_speed_m_per_s", "0"},
+        {"max_speed_m_per_s", "-1"}, {"keepout_max_growth_m", "-0.1"}, {"keepout_max_growth_m", "junk"},
+    };
+    for (const auto& [key, value] : invalid) {
+        const auto result =
+            micro_robot::parseConfig(std::string{"[robot_footprint]\n"} + key + " = " + value + "\n", "test.ini");
+        EXPECT_EQ(result.diagnostics.size(), 1U) << key << " = " << value;
+        expectDefaults(result.config);
+    }
+}
+
 TEST(ConfigLoaderTrackingTest, ThresholdsAreConfigurableAndInvalidOrderingFallsBack)
 {
     const auto valid = micro_robot::parseConfig("[tracking]\nstale_after_ms=150\nlost_after_ms=750\n", "test");
@@ -647,6 +678,10 @@ TEST(ConfigObstacleDetectionTest, DefaultsAreOffAndMatchTheDetectorDefaults)
     EXPECT_FALSE(config.enabled);
     EXPECT_EQ(config.period, 200ms);
     EXPECT_DOUBLE_EQ(config.robotMaskRadiusMeters, 0.046);
+    EXPECT_DOUBLE_EQ(config.robotMaskMarginMeters, 0.010);
+    EXPECT_EQ(config.maxMaskPoseSkew, 250ms);
+    EXPECT_DOUBLE_EQ(config.maxMaskMotionGrowthMeters, 0.050);
+    EXPECT_EQ(config.lostRobotHold, 3000ms);
     const BackgroundDifferenceSettings segmentation;
     EXPECT_DOUBLE_EQ(config.lumaThreshold, segmentation.lumaThreshold);
     EXPECT_DOUBLE_EQ(config.chromaThreshold, segmentation.chromaThreshold);
@@ -671,7 +706,11 @@ TEST(ConfigObstacleDetectionTest, ReadsEveryKey)
         "min_hit_pixels = 3\n"
         "hit_fraction = 1\n"
         "free_fraction = 0\n"
-        "robot_mask_radius_m = 0\n",
+        "robot_mask_radius_m = 0\n"
+        "robot_mask_margin_m = 0.02\n"
+        "max_mask_pose_skew_ms = 0\n"
+        "max_mask_motion_growth_m = 0\n"
+        "lost_robot_hold_ms = 600000\n",
         "test.ini");
     EXPECT_TRUE(result.diagnostics.empty());
     const auto& detection = result.config.obstacleDetection;
@@ -685,6 +724,10 @@ TEST(ConfigObstacleDetectionTest, ReadsEveryKey)
     EXPECT_DOUBLE_EQ(detection.hitFraction, 1.0);
     EXPECT_DOUBLE_EQ(detection.freeFraction, 0.0);
     EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, 0.0);
+    EXPECT_DOUBLE_EQ(detection.robotMaskMarginMeters, 0.02);
+    EXPECT_EQ(detection.maxMaskPoseSkew, 0ms);
+    EXPECT_DOUBLE_EQ(detection.maxMaskMotionGrowthMeters, 0.0);
+    EXPECT_EQ(detection.lostRobotHold, 600000ms);
 }
 
 TEST(ConfigObstacleDetectionTest, RejectsOutOfRangeValues)
@@ -695,6 +738,8 @@ TEST(ConfigObstacleDetectionTest, RejectsOutOfRangeValues)
         {"min_pixels_per_cell", "-3"}, {"min_hit_pixels", "1.5"}, {"hit_fraction", "0"},
         {"hit_fraction", "1.01"},   {"free_fraction", "1"},      {"free_fraction", "-0.1"},
         {"robot_mask_radius_m", "-0.01"}, {"luma_threshold", "nan"},
+        {"robot_mask_margin_m", "-0.001"}, {"max_mask_pose_skew_ms", "-1"}, {"max_mask_pose_skew_ms", "10001"},
+        {"max_mask_motion_growth_m", "inf"}, {"lost_robot_hold_ms", "600001"}, {"lost_robot_hold_ms", "2.5"},
     };
     for (const auto& [key, value] : invalid) {
         const auto result = parseConfig(std::string{"[obstacle_detection]\n"} + key + " = " + value + "\n", "test.ini");
