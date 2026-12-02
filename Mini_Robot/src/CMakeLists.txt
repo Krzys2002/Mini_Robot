@@ -256,6 +256,12 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     target_link_libraries(micro_robot_calibration_profiles PUBLIC micro_robot_calibration Qt6::Core)
     micro_robot_target_defaults(micro_robot_calibration_profiles)
 
+    add_library(micro_robot_obstacle_store STATIC
+        world/QtObstacleMapStore.hpp
+        world/QtObstacleMapStore.cpp)
+    target_link_libraries(micro_robot_obstacle_store PUBLIC micro_robot_world Qt6::Core)
+    micro_robot_target_defaults(micro_robot_obstacle_store)
+
     add_library(micro_robot_camera_discovery STATIC
         camera/QtCameraDeviceDiscovery.hpp
         camera/QtCameraDeviceDiscovery.cpp
