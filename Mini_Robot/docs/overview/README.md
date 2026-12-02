@@ -61,7 +61,7 @@
 - [Goal-point controller](goal-point-controller.md): bounded forward-only point/pose feedback, deterministic arrival and simulated convergence.
 - [Live visual control](live-visual-control.md): metric feedback, selected robot/target, motion arbitration, per-run JSONL exports and physical acceptance ownership.
 - [Clearance and collision queries](clearance.md): robot footprint, conservative clearance field, inflated grid, the shared collision checker and planning-map publication (#91).
-- [Camera obstacle detection](obstacle-detection.md): controlled-arena assumptions, empty-table background difference, pixel-to-cell evidence, the detection worker and derived world contours (#94).
+- [Camera obstacle detection](obstacle-detection.md): controlled-arena assumptions, empty-table background difference, pixel-to-cell evidence, the detection worker and derived world contours (#94), and the exact temporal obstacle filter (#95 95a).
 - [World module](modules/world.md): robot registry, tabletop frame, metric bounds and workspace-calibration model.
 - [WorldModel behavior](world-model.md): registration, poses and snapshots.
 - [Robot tracking](robot-tracking.md): measurement age, loss and reappearance.
