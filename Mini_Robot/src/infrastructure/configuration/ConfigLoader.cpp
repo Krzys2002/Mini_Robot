@@ -140,6 +140,9 @@ std::optional<std::optional<CameraResolution>> parseResolution(std::string_view 
 // Bounds keep the demo timer responsive without allowing a busy loop.
 constexpr milliseconds minInterval{1};
 constexpr milliseconds maxInterval{10'000};
+// Robot mask limits (#320); they match the masker's own validation.
+constexpr milliseconds maxMaskPoseSkew{10'000};
+constexpr milliseconds maxLostRobotHold{600'000};
 
 // The single table of recognised settings: file keys are mapped to typed fields
 // here and nowhere else.
@@ -205,6 +208,18 @@ const std::array settings{
     Setting{"robot_footprint.safety_margin_m", "a finite non-negative distance",
         [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.safetyMarginMeters); },
         [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.safetyMarginMeters); }},
+    Setting{"robot_footprint.height_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.heightMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.heightMeters); }},
+    Setting{"robot_footprint.localization_uncertainty_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.localizationUncertaintyMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.localizationUncertaintyMeters); }},
+    Setting{"robot_footprint.max_speed_m_per_s", "a finite positive SI speed",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.robotFootprint.maxSpeedMetersPerSecond); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.maxSpeedMetersPerSecond); }},
+    Setting{"robot_footprint.keepout_max_growth_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.keepOutMaxGrowthMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.keepOutMaxGrowthMeters); }},
     Setting{"obstacle_detection.enabled", "true or false",
         [](std::string_view text, ApplicationConfig& config) {
             const auto value = parseBool(text);
@@ -253,6 +268,26 @@ const std::array settings{
     Setting{"obstacle_detection.robot_mask_radius_m", "a finite non-negative distance",
         [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.robotMaskRadiusMeters); },
         [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.robotMaskRadiusMeters); }},
+    Setting{"obstacle_detection.robot_mask_margin_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.robotMaskMarginMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.robotMaskMarginMeters); }},
+    Setting{"obstacle_detection.max_mask_pose_skew_ms", "an integer from 0 to 10000",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto skew = parseMilliseconds(text, milliseconds{0}, maxMaskPoseSkew);
+            if (skew) config.obstacleDetection.maxMaskPoseSkew = *skew;
+            return skew.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.maxMaskPoseSkew.count()); }},
+    Setting{"obstacle_detection.max_mask_motion_growth_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.maxMaskMotionGrowthMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.maxMaskMotionGrowthMeters); }},
+    Setting{"obstacle_detection.lost_robot_hold_ms", "an integer from 0 to 600000",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto hold = parseMilliseconds(text, milliseconds{0}, maxLostRobotHold);
+            if (hold) config.obstacleDetection.lostRobotHold = *hold;
+            return hold.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.lostRobotHold.count()); }},
     Setting{"logging.level", "one of debug, info, warning, error",
         [](std::string_view value, ApplicationConfig& config) {
             const auto level = parseLogLevel(value);
