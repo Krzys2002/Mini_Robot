@@ -69,10 +69,14 @@ MetricObservationBatchPtr batchFor(const Frame& frame, std::vector<WorldPoint2D>
     batch->provenance.sourceId = "camera-a";
     batch->provenance.frameSequence = frame.sequence;
     batch->provenance.observedAt = frame.capturedAt;
+    batch->provenance.frameId = overheadProfile().frameId;
     std::uint32_t id = 1;
-    for (const auto& robot : robots)
-        batch->measurements.push_back({RobotId{id++}, {robot.x, robot.y, Radians{0}}, frame.capturedAt,
-                                       frame.sequence, 20, {}});
+    for (const auto& robot : robots) {
+        MetricPoseMeasurement measurement{RobotId{id++}, {robot.x, robot.y, Radians{0}}, frame.capturedAt,
+                                          frame.sequence, 20, {}};
+        measurement.worldFrameId = overheadProfile().frameId;
+        batch->measurements.push_back(std::move(measurement));
+    }
     batch->placement = std::move(placement);
     return batch;
 }
@@ -163,7 +167,10 @@ ObstacleDetectionSettings enabledSettings(std::chrono::milliseconds period = 200
     ObstacleDetectionSettings settings;
     settings.enabled = true;
     settings.period = period;
-    settings.robotMaskRadius = Meters{0.03};
+    // A 20 mm body with a 5 mm margin and no uncertainty: a 25 mm ground disc.
+    settings.robotMask.body.radius = Meters{0.02};
+    settings.robotMask.body.localizationUncertainty = Meters{0.0};
+    settings.robotMask.margin = Meters{0.005};
     settings.grid = kGrid;
     return settings;
 }
