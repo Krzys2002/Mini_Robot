@@ -1,5 +1,6 @@
 #pragma once
 
+#include "world/Obstacle.hpp"
 #include "world/Workspace.hpp"
 
 #ifndef Q_MOC_RUN
@@ -142,6 +143,20 @@ public:
     // outside the bounds; since the bounds are a rectangle, true means the whole
     // segment lies inside them.
     [[nodiscard]] bool coverSegment(WorldPoint2D a, WorldPoint2D b, std::vector<CellId>& out) const;
+
+    // Conservative cover of a closed polygon: replaces out with every cell whose
+    // closed box overlaps the polygon (interior, edges or a single touching point,
+    // within kGridToleranceCells), in ascending CellId order. Cells touched by an
+    // edge come from coverSegment, so slivers narrower than a cell, edges lying
+    // on grid lines and concave notches are all covered; cells no edge touches
+    // are filled when their centre is inside. Returns false with out empty when
+    // a vertex lies outside these bounds (a polygon validated for other bounds).
+    [[nodiscard]] bool coverPolygon(const ObstaclePolygon& polygon, std::vector<CellId>& out) const;
+
+    // Replaces out with the partial cells along the maximum X/Y edges that extend
+    // past the bounds by more than the tolerance, in ascending CellId order.
+    // Empty when width and height are whole multiples of the cell size.
+    void boundaryCells(std::vector<CellId>& out) const;
 
 private:
     explicit OccupancyGridLayout(LayoutKey key) : key_(std::move(key)) {}

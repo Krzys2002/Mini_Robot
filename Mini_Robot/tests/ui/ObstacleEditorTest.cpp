@@ -3,6 +3,8 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QImage>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -334,6 +336,104 @@ TEST(ObstacleEditorPanelTest, RedrawSelectedRequiresASelectionAndKeepsTheId)
     remove->click();
     EXPECT_EQ(f.world.obstacleCount(), 0U);
     EXPECT_FALSE(redraw->isEnabled());
+}
+
+TEST(ObstacleEditorControllerTest, OccupancyPreviewRasterizesTheDraftWithoutUnknownCells)
+{
+    const GridSpec centimetre{Meters{0.01}, GridConnectivity::Eight};
+    ObstacleEditorFixture f;
+    f.install("frame-A");
+    EXPECT_FALSE(f.editor->occupancyPreview());
+    f.editor->setOccupancyPreview(centimetre);
+    ASSERT_TRUE(f.editor->occupancyPreview());
+    EXPECT_EQ(f.editor->occupancyPreview()->occupiedCells(), 0U); // 1.2 m x 0.8 m is 120 x 80 whole cells.
+
+    const auto revision = f.editor->changeRevision();
+    f.rectangle(pt(0, 0), pt(0.2, 0.1));
+    EXPECT_GT(f.editor->changeRevision(), revision);
+    const auto& preview = f.editor->occupancyPreview();
+    ASSERT_TRUE(preview);
+    EXPECT_EQ(preview->frameId(), "frame-A");
+    EXPECT_GT(preview->manualCells(), 0U);
+    EXPECT_EQ(preview->unknownCells(), 0U);
+    EXPECT_EQ(preview->classAt(pt(0.1, 0.05)), CellClass::Occupied);
+    EXPECT_EQ(preview->classAt(pt(-0.4, -0.3)), CellClass::Free);
+    EXPECT_NE(f.editor->occupancyPreviewSummary().indexOf(QStringLiteral("unknown 0")), -1);
+
+    // The active draft is what WorldModel holds, so both rasterize identically.
+    const auto fromWorld = OccupancyMap::build(f.world.snapshot().obstacles, centimetre);
+    ASSERT_TRUE(fromWorld);
+    EXPECT_EQ(fromWorld.map->provenance().values(), preview->provenance().values());
+
+    // Frame loss keeps the draft and therefore its preview.
+    const auto cells = preview->manualCells();
+    f.drop();
+    ASSERT_TRUE(f.editor->occupancyPreview());
+    EXPECT_EQ(f.editor->occupancyPreview()->manualCells(), cells);
+
+    f.editor->setOccupancyPreview(GridSpec{Meters{kDefaultGridCellSizeMeters}, GridConnectivity::Eight});
+    ASSERT_TRUE(f.editor->occupancyPreview());
+    EXPECT_DOUBLE_EQ(f.editor->occupancyPreview()->layout().cellSize().value, kDefaultGridCellSizeMeters);
+
+    // 1 mm cells would exceed kMaxGridCells on this table.
+    f.editor->setOccupancyPreview(GridSpec{Meters{0.001}, GridConnectivity::Eight});
+    EXPECT_FALSE(f.editor->occupancyPreview());
+    EXPECT_NE(f.editor->occupancyPreviewSummary().indexOf(QStringLiteral("more than")), -1);
+
+    f.editor->setOccupancyPreview(std::nullopt);
+    EXPECT_FALSE(f.editor->occupancyPreview());
+}
+
+TEST(ObstacleEditorControllerTest, OccupancyPreviewMarksPartialBoundaryCells)
+{
+    ObstacleEditorFixture f;
+    // 1.203 m is 120.3 cm: a partial last column; 0.8 m is whole rows.
+    f.install("frame-U", WorkspaceBounds{Meters{1.203}, Meters{0.8}, {Meters{-0.6}, Meters{-0.4}}});
+    f.editor->setOccupancyPreview(GridSpec{Meters{0.01}, GridConnectivity::Eight});
+    const auto& preview = f.editor->occupancyPreview();
+    ASSERT_TRUE(preview);
+    EXPECT_EQ(preview->layout().columns(), 121U);
+    EXPECT_EQ(preview->boundaryCells(), preview->layout().rows());
+    EXPECT_EQ(preview->occupiedCells(), preview->layout().rows());
+    EXPECT_EQ(preview->classAt(pt(0.603, 0.0)), CellClass::Occupied);
+}
+
+TEST(ObstacleEditorPanelTest, OccupancyGridSelectorDrawsTheDebugLayerAndSurvivesRecreation)
+{
+    ObstacleEditorFixture f;
+    f.install("frame-A");
+    f.rectangle(pt(0, 0), pt(0.2, 0.1));
+    ObstacleEditorPanel panel{*f.editor};
+    panel.resize(800, 600);
+    auto* grid = panel.findChild<QComboBox*>("obstacleOccupancyGrid");
+    auto* summary = panel.findChild<QLabel*>("obstacleOccupancySummary");
+    ASSERT_TRUE(grid && summary);
+    EXPECT_EQ(grid->currentIndex(), 0);
+    EXPECT_FALSE(f.editor->occupancyPreview());
+    auto* view = panel.worldView();
+    const auto pixelAt = [&](const QImage& image, WorldPoint2D point) {
+        const auto mapped = view->worldToView(point);
+        EXPECT_TRUE(mapped);
+        return image.pixelColor((*mapped * image.devicePixelRatio()).toPoint());
+    };
+    const QImage before = view->grab().toImage();
+
+    grid->setCurrentIndex(1);
+    ASSERT_TRUE(f.editor->occupancyPreview());
+    EXPECT_DOUBLE_EQ(f.editor->occupancyPreviewSpec()->cellSize.value, kDefaultGridCellSizeMeters);
+    EXPECT_NE(summary->text().indexOf(QStringLiteral("unknown 0")), -1);
+    const QImage after = view->grab().toImage();
+    // Occupied cells are tinted under the obstacle; free space is unchanged.
+    EXPECT_NE(pixelAt(before, pt(0.1, 0.05)), pixelAt(after, pt(0.1, 0.05)));
+    EXPECT_EQ(pixelAt(before, pt(-0.4, -0.3)), pixelAt(after, pt(-0.4, -0.3)));
+
+    {
+        ObstacleEditorPanel recreated{*f.editor};
+        EXPECT_EQ(recreated.findChild<QComboBox*>("obstacleOccupancyGrid")->currentIndex(), 1);
+    }
+    grid->setCurrentIndex(0);
+    EXPECT_FALSE(f.editor->occupancyPreview());
+    EXPECT_NE(summary->text().indexOf(QStringLiteral("off")), -1);
 }
 
 } // namespace

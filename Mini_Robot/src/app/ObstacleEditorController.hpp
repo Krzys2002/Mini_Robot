@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/ObstacleDraft.hpp"
+#include "world/OccupancyMap.hpp"
 #include "world/WorldModel.hpp"
 
 #include <QObject>
@@ -71,6 +72,17 @@ public:
     // Drops the draft and starts an empty one for the installed frame, if any.
     bool discardDraft();
 
+    // Debug occupancy layer (#90, 90b): when a spec is set, the draft is
+    // rasterized with OccupancyMap after every change, so views can show which
+    // cells are occupied and why. Manual-only: no cell is ever Unknown. Rebuilt
+    // on the owner thread only when the draft map or spec changes.
+    void setOccupancyPreview(std::optional<GridSpec> spec);
+    [[nodiscard]] const std::optional<GridSpec>& occupancyPreviewSpec() const noexcept { return occupancySpec_; }
+    // Map of the current draft; empty when the layer is off, there is no draft or
+    // the spec is rejected (see occupancyPreviewSummary()).
+    [[nodiscard]] const std::optional<OccupancyMap>& occupancyPreview() const noexcept { return occupancy_; }
+    [[nodiscard]] QString occupancyPreviewSummary() const;
+
     void shutdown();
     [[nodiscard]] bool isStopped() const;
 
@@ -83,6 +95,7 @@ private:
     void notifyChanged();
     void afterMapChange();
     void pushToWorld();
+    void refreshOccupancyPreview();
     [[nodiscard]] QString describe(ObstacleClickResult result) const;
 
     WorldModel& world_;
@@ -93,6 +106,10 @@ private:
     std::uint64_t cleanRevision_{};
     std::uint64_t generation_{};
     std::uint64_t changeRevision_{};
+    std::optional<GridSpec> occupancySpec_;
+    std::optional<OccupancyMap> occupancy_;
+    std::optional<ObstacleMap> occupancySource_;
+    std::optional<OccupancyMap::Build> occupancyFailure_;
     QString status_{QStringLiteral("Obstacles: install a calibrated workspace frame to start a map.")};
     bool busy_{};
     bool blocked_{};
