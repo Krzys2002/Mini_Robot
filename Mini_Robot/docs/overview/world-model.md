@@ -60,7 +60,9 @@ int main()
 }
 ```
 
-Tracked measurements expose status and age through `tracking(id, now)`; see
+Tracked measurements expose status and age through `tracking(id, now)`, and
+`evaluateTracking(state, now)` applies the same rule to a detached snapshot
+state (#320); see
 [robot tracking](robot-tracking.md). Consumers must apply explicit safety rules. [Workspace bounds](workspace.md) are optional
 authoritative state; they do not establish calibrated localization. Task storage, velocity,
 quality, filtering, and connection state are not yet WorldModel features. Future issue-scoped domain
