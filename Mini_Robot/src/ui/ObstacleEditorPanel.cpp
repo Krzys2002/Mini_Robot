@@ -3,15 +3,27 @@
 #include "app/ObstacleEditorController.hpp"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGridLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
+#include <utility>
+
 namespace micro_robot {
+namespace {
+
+// Debug occupancy cell sizes offered in the panel: the provisional default and
+// the coarser size it is to be compared with (#322).
+constexpr double kCoarseOccupancyPreviewCellMeters = 0.010;
+constexpr double kMillimetresPerMetre = 1000.0;
+
+} // namespace
 
 ObstacleWorldView::ObstacleWorldView(ObstacleEditorController& editor, QWidget* parent)
     : QWidget(parent), editor_(editor)
@@ -74,6 +86,7 @@ void ObstacleWorldView::paintEvent(QPaintEvent*)
     painter.fillRect(area, editor_.draftForOtherFrame() ? QColor{40, 40, 40} : QColor{45, 50, 55});
     painter.setPen(Qt::white);
     painter.drawRect(area);
+    paintOccupancy(painter, area);
     const auto outline = [this](const std::vector<WorldPoint2D>& points) {
         QPolygonF polygon;
         for (const auto& point : points)
@@ -103,6 +116,70 @@ void ObstacleWorldView::paintEvent(QPaintEvent*)
                      QStringLiteral("X %1…%2 m").arg(bounds.minimum().x.value).arg(bounds.maximum().x.value));
     painter.drawText(QPointF{area.left(), area.top() - 6},
                      QStringLiteral("Y %1…%2 m (+Y up)").arg(bounds.minimum().y.value).arg(bounds.maximum().y.value));
+    if (editor_.occupancyPreview()) {
+        // Provenance legend for the occupancy layer.
+        struct Entry {
+            QString label;
+            std::uint8_t mask;
+        };
+        const std::uint8_t manual = provenanceBit(CellProvenance::Manual);
+        const std::uint8_t boundary = provenanceBit(CellProvenance::Boundary);
+        const Entry entries[] = {{QStringLiteral("manual"), manual},
+                                 {QStringLiteral("boundary"), boundary},
+                                 {QStringLiteral("both"), static_cast<std::uint8_t>(manual | boundary)}};
+        double x = area.center().x();
+        const double y = area.bottom() + 6;
+        for (const Entry& entry : entries) {
+            painter.fillRect(QRectF{x, y, 10, 10}, occupancyColor(entry.mask));
+            painter.drawText(QPointF{x + 14, y + 10}, entry.label);
+            x += 22 + painter.fontMetrics().horizontalAdvance(entry.label);
+        }
+    }
+}
+
+QColor ObstacleWorldView::occupancyColor(std::uint8_t provenanceMask)
+{
+    const bool manual = hasProvenance(provenanceMask, CellProvenance::Manual);
+    const bool boundary = hasProvenance(provenanceMask, CellProvenance::Boundary);
+    if (manual && boundary) return {200, 70, 220, 200};
+    if (manual) return {255, 150, 40, 170};
+    if (boundary) return {160, 160, 160, 170};
+    return Qt::transparent;
+}
+
+void ObstacleWorldView::paintOccupancy(QPainter& painter, const QRectF& area)
+{
+    const auto& map = editor_.occupancyPreview();
+    if (!map) return;
+    const auto& layout = map->layout();
+    if (occupancyImage_.isNull() || occupancyImageRevision_ != editor_.changeRevision()) {
+        // One pixel per cell; image row 0 is the top (maximum Y) grid row.
+        QImage image(static_cast<int>(layout.columns()), static_cast<int>(layout.rows()), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        const auto& provenance = map->provenance().values();
+        for (std::uint32_t row = 0; row < layout.rows(); ++row) {
+            for (std::uint32_t column = 0; column < layout.columns(); ++column) {
+                const std::uint8_t mask = provenance[static_cast<std::size_t>(row) * layout.columns() + column];
+                if (mask != 0) {
+                    image.setPixelColor(static_cast<int>(column), static_cast<int>(layout.rows() - 1 - row),
+                                        occupancyColor(mask));
+                }
+            }
+        }
+        occupancyImage_ = std::move(image);
+        occupancyImageRevision_ = editor_.changeRevision();
+    }
+    // The grid starts at the workspace minimum (bottom-left) and its partial last
+    // column/row extend past the maximum edges, so clip to the workspace.
+    const auto& bounds = layout.bounds();
+    const double size = layout.cellSize().value;
+    const double width = layout.columns() * size * area.width() / bounds.width().value;
+    const double height = layout.rows() * size * area.height() / bounds.height().value;
+    painter.save();
+    painter.setClipRect(area);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawImage(QRectF{area.left(), area.bottom() - height, width, height}, occupancyImage_);
+    painter.restore();
 }
 
 ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidget* parent)
@@ -136,12 +213,25 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     grid->addWidget(finish_, 1, 0); grid->addWidget(undo_, 1, 1); grid->addWidget(cancel_, 1, 2);
     grid->addWidget(remove_, 1, 3);
     grid->addWidget(save_, 2, 0); grid->addWidget(load_, 2, 1); grid->addWidget(discard_, 2, 2);
+    occupancyGrid_ = new QComboBox(this);
+    occupancyGrid_->setObjectName(QStringLiteral("obstacleOccupancyGrid"));
+    occupancyGrid_->setToolTip(QStringLiteral("Debug layer: rasterize the draft into planning cells"));
+    occupancyGrid_->addItem(QStringLiteral("Grid off"), 0.0);
+    for (const double size : {kDefaultGridCellSizeMeters, kCoarseOccupancyPreviewCellMeters}) {
+        occupancyGrid_->addItem(QStringLiteral("Grid %1 mm").arg(size * kMillimetresPerMetre), size);
+    }
+    grid->addWidget(occupancyGrid_, 2, 3);
     layout->addLayout(grid);
     status_ = new QLabel(this);
     status_->setObjectName(QStringLiteral("obstacleStatus"));
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::PlainText);
     layout->addWidget(status_);
+    occupancySummary_ = new QLabel(this);
+    occupancySummary_->setObjectName(QStringLiteral("obstacleOccupancySummary"));
+    occupancySummary_->setWordWrap(true);
+    occupancySummary_->setTextFormat(Qt::PlainText);
+    layout->addWidget(occupancySummary_);
 
     connect(off_, &QPushButton::clicked, this, [this] { (void)editor_.setTool(ObstacleTool::None); });
     connect(select_, &QPushButton::clicked, this, [this] { (void)editor_.setTool(ObstacleTool::Select); });
@@ -156,6 +246,11 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     connect(save_, &QPushButton::clicked, this, [this] { (void)editor_.save(); });
     connect(load_, &QPushButton::clicked, this, [this] { (void)editor_.load(); });
     connect(discard_, &QPushButton::clicked, this, [this] { (void)editor_.discardDraft(); });
+    connect(occupancyGrid_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        const double size = occupancyGrid_->itemData(index).toDouble();
+        editor_.setOccupancyPreview(size > 0 ? std::optional<GridSpec>{GridSpec{Meters{size}, GridConnectivity::Eight}}
+                                             : std::nullopt);
+    });
     connect(redraw_, &QCheckBox::toggled, this, &ObstacleEditorPanel::refresh);
     connect(&editor_, &ObstacleEditorController::changed, this, &ObstacleEditorPanel::refresh);
     refresh();
@@ -190,6 +285,14 @@ void ObstacleEditorPanel::refresh()
             .arg(editor_.interactionBlocked() ? QStringLiteral(" · blocked by path editing/visual control") : QString{});
     }
     status_->setText(summary + editor_.status());
+    // Mirror the controller so a recreated panel shows the active layer.
+    const auto& spec = editor_.occupancyPreviewSpec();
+    const int index = spec ? occupancyGrid_->findData(spec->cellSize.value) : 0;
+    if (index >= 0 && index != occupancyGrid_->currentIndex()) {
+        const QSignalBlocker blocker(occupancyGrid_);
+        occupancyGrid_->setCurrentIndex(index);
+    }
+    occupancySummary_->setText(editor_.occupancyPreviewSummary());
     view_->update();
 }
 

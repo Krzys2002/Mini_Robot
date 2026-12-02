@@ -2,13 +2,18 @@
 
 #include "world/ObstacleDraft.hpp"
 
+#include <QColor>
 #include <QGroupBox>
+#include <QImage>
 #include <QWidget>
 
+#include <cstdint>
 #include <optional>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
+class QPainter;
 class QPushButton;
 
 namespace micro_robot {
@@ -27,11 +32,16 @@ public:
     [[nodiscard]] QRectF workspaceRect() const;
     [[nodiscard]] std::optional<QPointF> worldToView(WorldPoint2D point) const;
     [[nodiscard]] std::optional<WorldPoint2D> viewToWorld(QPointF point) const;
+    // Debug occupancy colours by provenance (presentation only).
+    [[nodiscard]] static QColor occupancyColor(std::uint8_t provenanceMask);
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
 private:
+    void paintOccupancy(QPainter& painter, const QRectF& area);
     ObstacleEditorController& editor_;
+    QImage occupancyImage_;
+    std::uint64_t occupancyImageRevision_{};
 };
 
 // Operator controls for the obstacle draft. All state lives in the injected
@@ -48,6 +58,8 @@ private:
     ObstacleWorldView* view_{};
     QLabel* status_{};
     QCheckBox* redraw_{};
+    QComboBox* occupancyGrid_{};
+    QLabel* occupancySummary_{};
     QPushButton* off_{};
     QPushButton* select_{};
     QPushButton* rectangle_{};
