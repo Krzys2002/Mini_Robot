@@ -158,6 +158,8 @@ micro_robot_platform_boundary(micro_robot_control)
 add_library(micro_robot_world STATIC
     world/Obstacle.hpp
     world/Obstacle.cpp
+    world/ObstacleMapFile.hpp
+    world/ObstacleMapFile.cpp
     world/RobotState.hpp
     world/TrackingState.hpp
     world/WorldSnapshot.hpp
