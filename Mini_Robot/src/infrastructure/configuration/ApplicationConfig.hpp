@@ -72,9 +72,23 @@ struct VisualControlConfig {
     bool alignFinalHeading{true};
 };
 
+// PROVISIONAL robot disc for configuration-space planning (#91): the radius
+// circumscribes the Variant1 case bounding box (about 50 x 51 mm) around its
+// centre. It is not a measured footprint or rotation centre (#238).
+inline constexpr double kDefaultRobotRadiusMeters = 0.036;
+inline constexpr double kDefaultRobotSafetyMarginMeters = 0.010;
+
+struct RobotFootprintConfig {
+    // Disc around the robot centre that contains the whole chassis.
+    double radiusMeters{kDefaultRobotRadiusMeters};
+    // Extra clearance required between that disc and obstacles or table edges.
+    double safetyMarginMeters{kDefaultRobotSafetyMarginMeters};
+};
+
 struct ApplicationConfig {
     LoggingConfig logging;
     RobotConfig robot;
+    RobotFootprintConfig robotFootprint;
     ManualControlConfig manual;
     TrackingConfig tracking;
     VisualControlConfig visualControl;
