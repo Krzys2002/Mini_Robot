@@ -160,6 +160,8 @@ add_library(micro_robot_world STATIC
     world/Obstacle.cpp
     world/ObstacleMapFile.hpp
     world/ObstacleMapFile.cpp
+    world/ObstacleDraft.hpp
+    world/ObstacleDraft.cpp
     world/RobotState.hpp
     world/TrackingState.hpp
     world/WorldSnapshot.hpp
@@ -320,6 +322,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/DesktopController.cpp
         app/CameraSelectionController.hpp
         app/CameraSelectionController.cpp
+        app/ObstacleEditorController.hpp
+        app/ObstacleEditorController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC
@@ -333,6 +337,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
 
     add_library(micro_robot_ui STATIC
         ui/VisualControlPanel.hpp ui/VisualControlPanel.cpp
+        ui/ObstacleEditorPanel.hpp ui/ObstacleEditorPanel.cpp
         ui/WorkspaceDistanceDialog.hpp
         ui/WorkspaceDistanceDialog.cpp
         ui/WorkspaceDiagnosticsDialog.hpp
@@ -368,7 +373,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     qt_add_executable(micro_robot_desktop app/main.cpp)
     target_link_libraries(micro_robot_desktop PRIVATE
         micro_robot_ui micro_robot_simulation ${MICRO_ROBOT_LIVE_CAMERA_TARGET} micro_robot_calibration_opencv
-        micro_robot_logging micro_robot_configuration micro_robot_calibration_profiles micro_robot_vision_opencv
+        micro_robot_logging micro_robot_configuration micro_robot_calibration_profiles micro_robot_obstacle_store micro_robot_vision_opencv
     )
     target_compile_definitions(micro_robot_desktop PRIVATE
         MICRO_ROBOT_VERSION="${PROJECT_VERSION}"

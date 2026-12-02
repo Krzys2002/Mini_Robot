@@ -1,5 +1,6 @@
 #include "ui/VisualControlPanel.hpp"
 #include "app/LiveVisualController.hpp"
+#include "app/ObstacleEditorController.hpp"
 #include "ui/VisionDebugView.hpp"
 #include <QDoubleValidator>
 #include <QFormLayout>
@@ -13,8 +14,9 @@
 #include <array>
 
 namespace micro_robot {
-VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* parent)
-    : QWidget(parent), control_(control)
+VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* parent,
+                                       ObstacleEditorController* obstacles)
+    : QWidget(parent), control_(control), obstacles_(obstacles)
 {
     auto* layout = new QVBoxLayout(this);
     auto* group = new QGroupBox(QStringLiteral("Visual goal control — selected robot"), this);
@@ -105,6 +107,20 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(view_, &VisionOverlay::imagePicked, this, [this, x, y, h, updatePathButtons](double u, double v) {
         const auto preview = view_->preview();
         if (!preview) return;
+        if (obstacleToolActive()) {
+            // The obstacle tool owns this click: never fall through to targets or paths.
+            if (!obstacles_->draftActive()) {
+                obstacles_->reportIgnoredClick(QStringLiteral("Preview click ignored: the obstacle draft belongs to another frame."));
+                return;
+            }
+            const auto world = currentPreviewCanMapObstacles() ? control_.mapImagePointToWorld(previewSource_,
+                preview->frame->width, preview->frame->height, u, v, preview->frame->capturedAt,
+                previewWorkspaceRevision_) : std::nullopt;
+            if (world) (void)obstacles_->click(*world);
+            else obstacles_->reportIgnoredClick(QStringLiteral(
+                "Preview click ignored: no fresh calibrated preview for the active frame, or outside the workspace."));
+            return;
+        }
         if (pathEditing_) {
             invalidatePathScopeIfChanged();
             if (!pathEditing_) return;
@@ -136,6 +152,16 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(&control, &LiveVisualController::targetAvailabilityChanged, cancel, &QPushButton::setEnabled);
     connect(&control, &LiveVisualController::controllerFaultAcknowledgementChanged,
             acknowledge, &QPushButton::setEnabled);
+    if (obstacles_) {
+        connect(obstacles_, &ObstacleEditorController::changed, this, [this] {
+            if (!pathEditing_)
+                previewInstruction_->setText(obstacleToolActive()
+                    ? QStringLiteral("Obstacle tool — clicks edit obstacles; letterbox margins are ignored")
+                    : QStringLiteral("Calibrated view — click a target"));
+            refreshPathControls();
+            refreshObstacleOverlay();
+        });
+    }
     control.refresh();
     updatePathButtons();
     previewGateTimer_.setInterval(PreviewGateRefreshIntervalMs);
@@ -152,11 +178,12 @@ void VisualControlPanel::presentPreview(const QString& source, VisionDebugFrameP
     view_->present(std::move(preview));
     invalidatePathScopeIfChanged();
     refreshPathControls();
+    refreshObstacleOverlay();
 }
 bool VisualControlPanel::beginPathEditing()
 {
     invalidatePathScopeIfChanged();
-    if (pathEditing_ || control_.running() || !currentPreviewCanEditPath()) return false;
+    if (pathEditing_ || control_.running() || obstacleToolActive() || !currentPreviewCanEditPath()) return false;
     const auto preview = view_->preview();
     const auto frame = control_.workspaceFrameId();
     if (!preview || !frame) return false;
@@ -233,22 +260,78 @@ void VisualControlPanel::refreshPathControls()
 {
     const bool editing = pathEditing_;
     const bool previewCanEdit = currentPreviewCanEditPath();
-    pathBeginButton_->setEnabled(!editing && !control_.running() && previewCanEdit);
+    const bool obstacleTool = obstacleToolActive();
+    if (obstacles_) obstacles_->setInteractionBlocked(editing || control_.running());
+    pathBeginButton_->setEnabled(!editing && !control_.running() && !obstacleTool && previewCanEdit);
     pathUndoButton_->setEnabled(editing && !draftPath_.empty());
     pathClearButton_->setEnabled(editing ? !draftPath_.empty() : !finishedPath_.empty());
     pathFinishButton_->setEnabled(editing && !draftPath_.empty());
     pathCancelButton_->setEnabled(editing);
-    startButton_->setEnabled(controlCanStart_ && !editing);
+    startButton_->setEnabled(controlCanStart_ && !editing && !obstacleTool);
     const auto preview = view_->preview();
     const bool overlayVisible = preview && previewCanEdit
         && (!draftPath_.empty() || !finishedPath_.empty());
     view_->setPathOverlayVisible(overlayVisible);
+    // Withdraw obstacle outlines as soon as the preview stops qualifying.
+    if (obstacleOverlayShown_ && !(obstacles_ && obstacles_->draftActive() && currentPreviewCanMapObstacles()))
+        refreshObstacleOverlay();
 }
 bool VisualControlPanel::currentPreviewCanEditPath() const
 {
     const auto preview = view_->preview();
     return preview && control_.canEditPathFromImage(previewSource_, preview->frame->width,
         preview->frame->height, preview->frame->capturedAt, previewWorkspaceRevision_);
+}
+bool VisualControlPanel::obstacleToolActive() const
+{
+    return obstacles_ && obstacles_->tool() != ObstacleTool::None;
+}
+bool VisualControlPanel::currentPreviewCanMapObstacles() const
+{
+    const auto preview = view_->preview();
+    return preview && control_.canMapImage(previewSource_, preview->frame->width,
+        preview->frame->height, preview->frame->capturedAt, previewWorkspaceRevision_);
+}
+void VisualControlPanel::refreshObstacleOverlay()
+{
+    // Nothing is drawn on a stale or mismatched preview, and a draft for another
+    // frame is never projected into this one.
+    const bool visible = obstacles_ && obstacles_->draftActive() && currentPreviewCanMapObstacles();
+    if (visible && obstacleOverlayShown_ && obstacleOverlayChange_ == obstacles_->changeRevision()
+        && obstacleOverlayRevision_ == previewWorkspaceRevision_)
+        return;
+    obstacleOverlayChange_.reset();
+    std::vector<ObstacleOverlayShape> shapes;
+    if (visible) {
+        obstacleOverlayChange_ = obstacles_->changeRevision();
+        obstacleOverlayRevision_ = previewWorkspaceRevision_;
+        const auto& draft = *obstacles_->draft();
+        // Stored outlines are densified; the in-progress shape keeps one point per
+        // vertex so its markers sit exactly on the clicked vertices.
+        const auto project = [this](const std::vector<WorldPoint2D>& points, bool closed) {
+            std::vector<ImagePoint> raw;
+            const std::size_t edges = closed ? points.size() : (points.empty() ? 0 : points.size() - 1);
+            const int samples = closed ? ObstacleOverlayEdgeSamples : 1;
+            for (std::size_t i = 0; i < edges; ++i) {
+                const auto a = points[i];
+                const auto b = points[(i + 1) % points.size()];
+                for (int step = 0; step < samples; ++step) {
+                    const double t = static_cast<double>(step) / samples;
+                    const WorldPoint2D p{Meters{a.x.value + t * (b.x.value - a.x.value)},
+                                         Meters{a.y.value + t * (b.y.value - a.y.value)}};
+                    if (const auto mapped = control_.mapWorldPointToRawImage(p)) raw.push_back({mapped->u, mapped->v});
+                }
+            }
+            if (!closed && !points.empty())
+                if (const auto mapped = control_.mapWorldPointToRawImage(points.back())) raw.push_back({mapped->u, mapped->v});
+            return raw;
+        };
+        for (const auto& [id, obstacle] : draft.map().obstacles)
+            shapes.push_back({project(obstacle.polygon.vertices(), true), true, draft.selected() == id});
+        if (!draft.pendingPoints().empty()) shapes.push_back({project(draft.pendingPoints(), false), false, false});
+    }
+    obstacleOverlayShown_ = !shapes.empty();
+    view_->setObstacleOverlay(std::move(shapes));
 }
 void VisualControlPanel::refreshPathOverlay()
 {

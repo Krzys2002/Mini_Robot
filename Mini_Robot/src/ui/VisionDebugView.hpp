@@ -12,6 +12,13 @@ class QPlainTextEdit;
 class QMouseEvent;
 namespace micro_robot {
 class VisionController;
+// Raw-image outline for one obstacle overlay item. Closed outlines are stored
+// obstacles; an open outline is the shape being drawn.
+struct ObstacleOverlayShape {
+    std::vector<ImagePoint> outline;
+    bool closed{true};
+    bool selected{};
+};
 // GUI-thread presentation only. Paints one immutable, matched raw-frame/overlay
 // snapshot; QImage borrows its retained storage only during painting.
 class VisionOverlay final : public QWidget {
@@ -21,6 +28,9 @@ public:
     void present(VisionDebugFramePtr preview);
     void setPathOverlay(std::vector<ImagePoint> rawImagePoints);
     void setPathOverlayVisible(bool visible);
+    // Empty by default, so views that never set it draw no obstacles.
+    void setObstacleOverlay(std::vector<ObstacleOverlayShape> shapes);
+    [[nodiscard]] const std::vector<ObstacleOverlayShape>& obstacleOverlay() const noexcept { return obstacleOverlay_; }
     [[nodiscard]] VisionDebugFramePtr preview() const { return preview_; }
     [[nodiscard]] QRectF imageRect() const;
     // Detector coordinates address pixel centers; QImage's rectangle addresses
@@ -36,6 +46,7 @@ private:
     VisionDebugFramePtr preview_;
     std::vector<ImagePoint> pathOverlay_;
     bool pathOverlayVisible_{true};
+    std::vector<ObstacleOverlayShape> obstacleOverlay_;
 };
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT

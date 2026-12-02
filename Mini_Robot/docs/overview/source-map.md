@@ -28,6 +28,8 @@ reports are scope/history, not evidence that future modules are present.
 | [src/app/ControlTraceWriter.cpp](../../src/app/ControlTraceWriter.cpp) | [Bounded trace logging](live-visual-control.md#per-run-experiment-export) |
 | [src/ui/VisualControlPanel.hpp](../../src/ui/VisualControlPanel.hpp) | [Target/status presentation](live-visual-control.md) |
 | [src/ui/VisualControlPanel.cpp](../../src/ui/VisualControlPanel.cpp) | [Target/status presentation](live-visual-control.md) |
+| [src/app/ObstacleEditorController.hpp](../../src/app/ObstacleEditorController.hpp), [ObstacleEditorController.cpp](../../src/app/ObstacleEditorController.cpp) | [Obstacle draft ownership, frame sync and save/load](world-model.md#operator-editing) |
+| [src/ui/ObstacleEditorPanel.hpp](../../src/ui/ObstacleEditorPanel.hpp), [ObstacleEditorPanel.cpp](../../src/ui/ObstacleEditorPanel.cpp) | [Obstacle tools and top-down world view](world-model.md#operator-editing) |
 | [src/planning/MetricPath.hpp](../../src/planning/MetricPath.hpp), [src/planning/MetricPath.cpp](../../src/planning/MetricPath.cpp) | [Metric-only path geometry and editing](live-visual-control.md#metric-path-editing-81) |
 | [src/ui/VisionDebugView.hpp](../../src/ui/VisionDebugView.hpp), [src/ui/VisionDebugView.cpp](../../src/ui/VisionDebugView.cpp) | [Shared preview input mode and raw path overlay](live-visual-control.md#metric-path-editing-81) |
 | [src/app/CalibrationController.hpp](../../src/app/CalibrationController.hpp) | [Calibration capture](calibration-capture.md) |
@@ -107,6 +109,7 @@ reports are scope/history, not evidence that future modules are present.
 | [src/world/Obstacle.hpp](../../src/world/Obstacle.hpp), [Obstacle.cpp](../../src/world/Obstacle.cpp) | [obstacles](world-model.md#obstacles) |
 | [src/world/ObstacleMapFile.hpp](../../src/world/ObstacleMapFile.hpp), [ObstacleMapFile.cpp](../../src/world/ObstacleMapFile.cpp) | [obstacle save/load](world-model.md#save-and-load) |
 | [src/world/QtObstacleMapStore.hpp](../../src/world/QtObstacleMapStore.hpp), [QtObstacleMapStore.cpp](../../src/world/QtObstacleMapStore.cpp) | `micro_robot_obstacle_store`: [atomic obstacle map storage](world-model.md#save-and-load) |
+| [src/world/ObstacleDraft.hpp](../../src/world/ObstacleDraft.hpp), [ObstacleDraft.cpp](../../src/world/ObstacleDraft.cpp) | [obstacle draft tools](world-model.md#operator-editing) |
 | [src/world/RobotState.hpp](../../src/world/RobotState.hpp) | [world](world-model.md) |
 | [src/world/WorldModel.cpp](../../src/world/WorldModel.cpp) | [world](world-model.md) |
 | [src/world/WorldModel.hpp](../../src/world/WorldModel.hpp) | [world](world-model.md) |

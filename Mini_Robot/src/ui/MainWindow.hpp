@@ -19,6 +19,7 @@ class WorkspaceCalibrationController;
 class CameraSelectionController;
 class DesktopController;
 class LiveVisualController;
+class ObstacleEditorController;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -28,7 +29,10 @@ public:
     explicit MainWindow(DesktopController& controller, QWidget* parent = nullptr);
 
     void bindVision(VisionController& vision);
-    void bindVisualControl(LiveVisualController& control, VisionController& vision);
+    // With an obstacle editor, also adds the obstacle editor panel and routes
+    // obstacle-tool clicks on the calibrated preview to it.
+    void bindVisualControl(LiveVisualController& control, VisionController& vision,
+                           ObstacleEditorController* obstacles = nullptr);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);
