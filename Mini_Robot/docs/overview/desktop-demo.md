@@ -58,7 +58,9 @@ for identifiers, replacement rules, logging, and manual checks.
    preview clicks to targets and paths. **Grid 5 mm**/**Grid 10 mm** tints
    the cells the draft occupies in the top-down view, by provenance (debug only).
    See [operator editing](world-model.md#operator-editing) and the
-   [occupancy grid](world-model.md#occupancy-grid).
+   [occupancy grid](world-model.md#occupancy-grid). Every applied edit or frame
+   change also queues a [planning map](clearance.md#planning-map-publication)
+   rebuild on its own worker; nothing draws or plans from it yet.
 8. Closing the last window requests backend shutdown and keeps the event loop
    running until camera stop and simulated transport disconnect complete, then
    stops the timer and destroys objects in dependency-safe order.
