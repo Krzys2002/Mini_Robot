@@ -39,6 +39,12 @@ struct DetectedCell {
     // Capture time of the first observation in the current run that hid the cell
     // behind a suppression mask (a robot); nullopt while the cell is not masked.
     std::optional<Timestamp> maskedSince{};
+    // Capture time of the first observation of the current uninterrupted run of
+    // Free evidence, while the cell is Free and that run has reached the
+    // certification count; nullopt otherwise. Any other evidence (Masked
+    // included) ends the run, so a Free state kept while a robot hid the cell
+    // never counts as verified after it is unmasked (#320 keep-out release).
+    std::optional<Timestamp> verifiedFreeSince{};
 
     [[nodiscard]] bool operator==(const DetectedCell&) const noexcept = default;
 };

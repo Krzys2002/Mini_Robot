@@ -67,11 +67,9 @@ void WorldModel::clearMeasurements()
         state.tracking.reset();
     }
 }
-TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
+TrackingInfo evaluateTracking(const RobotState& state, Timestamp now)
 {
-    const auto found = robots_.find(id);
-    if (found == robots_.end() || !found->second.tracking || !found->second.poseUpdatedAt) return {};
-    const auto& state = found->second;
+    if (!state.tracking || !state.poseUpdatedAt) return {};
     if (now < *state.poseUpdatedAt) return {TrackingStatus::Lost, {}, {}};
     const auto age = now - *state.poseUpdatedAt;
     const double confidence = state.tracking->measurementQuality.value_or(1.0)
@@ -81,6 +79,13 @@ TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
         return {TrackingStatus::Lost, age, 0.0};
     if (age >= state.tracking->thresholds.staleAfter) return {TrackingStatus::Stale, age, confidence};
     return {TrackingStatus::Fresh, age, confidence};
+}
+
+TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
+{
+    const auto found = robots_.find(id);
+    if (found == robots_.end()) return {};
+    return evaluateTracking(found->second, now);
 }
 
 std::optional<RobotState> WorldModel::robot(RobotId id) const

@@ -38,21 +38,12 @@ struct CellEvidence {
 
 // One O(pixels) pass that turns a camera-private foreground mask into
 // sensor-neutral per-cell evidence. suppressedCells is empty or has one entry per
-// cell; a non-zero entry makes an observable cell Masked (no evidence either way).
+// cell; a non-zero entry makes an observable cell Masked (no evidence either way),
+// e.g. a robot mask from buildRobotMask (#320).
 // Unobservable wins over Masked. nullopt when the mask is not for the label map's
 // image size or the suppression size differs from the cell count.
 [[nodiscard]] std::optional<CellEvidence> buildCellEvidence(const CellLabelMap& labels, const PixelMask& foreground,
                                                             const std::vector<std::uint8_t>& suppressedCells,
                                                             const CellEvidenceSettings& settings);
-
-// APPROXIMATE matched-frame robot suppression for the camera contract: marks the
-// cells within `radius` of every robot measured in this exact frame's batch
-// (cells whose box can touch the disc). It covers the ground footprint only; a
-// tall robot seen obliquely can project beyond it. Height-aware silhouettes,
-// missed-tag fallback and keep-outs are #320. An empty or non-Valid batch masks
-// nothing.
-[[nodiscard]] std::vector<std::uint8_t> robotFootprintSuppression(const OccupancyGridLayout& layout,
-                                                                  const MetricObservationBatch& batch,
-                                                                  Meters radius);
 
 } // namespace micro_robot

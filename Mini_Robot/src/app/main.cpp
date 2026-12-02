@@ -10,6 +10,7 @@
 #include "app/ObstacleEditorController.hpp"
 #include "app/PlanningMapController.hpp"
 #include "app/ObstacleDetectionController.hpp"
+#include "app/RobotKeepOutController.hpp"
 #include "calibration/OpenCvCalibrationUndistorter.hpp"
 #include "world/QtObstacleMapStore.hpp"
 #include "app/VisionController.hpp"
@@ -272,14 +273,32 @@ int main(int argc, char* argv[])
     QObject::connect(&obstacles, &ObstacleEditorController::changed, &planningMaps,
                      [&planningMaps, &world] { planningMaps.update(world.obstacles()); });
     planningMaps.update(world.obstacles());
+    // One robot body for masks and keep-outs (#320); its speed bound covers the
+    // manual limit.
+    bool speedRaised = false;
+    auto robotBody = robotBodyModel(config, &speedRaised);
+    if (speedRaised)
+        appLog.warning("robot_footprint.max_speed_m_per_s is below the manual linear limit; using the manual limit");
+    if (const auto error = validateRobotBodyModel(robotBody); !error.empty()) {
+        appLog.warning("Robot body settings rejected (" + error + "); using the provisional defaults");
+        robotBody = robotBodyModel(ApplicationConfig{});
+    }
+    auto keepOutSettings = robotKeepOutSettings(config, robotBody);
+    if (const auto error = validateRobotKeepOutSettings(keepOutSettings); !error.empty()) {
+        appLog.warning("Robot keep-out settings rejected (" + error + "); using the provisional defaults");
+        keepOutSettings = robotKeepOutSettings(ApplicationConfig{}, robotBody);
+    }
+    // Keep-out discs of other robots, derived from WorldModel on the owner thread.
+    // Diagnostics only until planning (#92) and the motion guard consume them.
+    RobotKeepOutController keepOuts{keepOutSettings, robotId};
     // Classical camera obstacle detection (#94), off unless configured. It
     // publishes metric cell evidence only; nothing feeds WorldModel or the
     // planning maps yet (#95), so manual-obstacle planning is unchanged.
-    auto detectionSettings = obstacleDetectionSettings(config.obstacleDetection, planningMaps.spec());
+    auto detectionSettings = obstacleDetectionSettings(config.obstacleDetection, robotBody, planningMaps.spec());
     auto segmentationSettings = backgroundDifferenceSettings(config.obstacleDetection);
     if (const auto error = validateObstacleDetectionSettings(detectionSettings); !error.empty()) {
         appLog.warning("Obstacle detection settings rejected (" + error + "); using the provisional defaults");
-        detectionSettings = obstacleDetectionSettings(ObstacleDetectionConfig{}, planningMaps.spec());
+        detectionSettings = obstacleDetectionSettings(ObstacleDetectionConfig{}, robotBody, planningMaps.spec());
         detectionSettings.enabled = config.obstacleDetection.enabled;
     }
     if (const auto error = validateBackgroundDifferenceSettings(segmentationSettings); !error.empty()) {
@@ -295,10 +314,13 @@ int main(int argc, char* argv[])
     });
     QObject::connect(&vision, &VisionController::matchedFrameAvailable, &obstacleDetection,
                      &ObstacleDetectionController::receiveMatched);
+    // Missed tags fall back to tracked poses copied on this thread (#320).
+    obstacleDetection.setRobotStateSource([&world] { return world.snapshot().robots; });
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
     window.bindVision(vision);
     window.bindObstacleDetection(obstacleDetection);
+    window.bindRobotKeepOuts(keepOuts);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
     window.bindWorkspaceCalibration(workspace);
@@ -308,6 +330,8 @@ int main(int argc, char* argv[])
     trackingDisplayTimer.setInterval(trackingDisplayInterval);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &controller, &DesktopController::refreshWorld);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &visualControl, &LiveVisualController::refresh);
+    QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &keepOuts,
+                     [&keepOuts, &world] { keepOuts.refresh(world.snapshot(), MonotonicClock::now()); });
     QTimer simulationTimer;
     simulationTimer.setInterval(config.simulation.updateInterval);
 

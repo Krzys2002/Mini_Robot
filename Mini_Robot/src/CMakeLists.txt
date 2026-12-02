@@ -179,6 +179,7 @@ add_library(micro_robot_world STATIC
     world/ObstacleContours.hpp
     world/ObstacleContours.cpp
     world/DetectedOccupancy.hpp
+    world/RobotBody.hpp
     world/OccupancyGrid.hpp
     world/OccupancyGrid.cpp
     world/OccupancyMap.hpp
@@ -200,7 +201,8 @@ add_library(micro_robot_planning STATIC
     planning/MetricPath.hpp planning/MetricPath.cpp
     planning/ClearanceField.hpp planning/ClearanceField.cpp
     planning/CollisionChecker.hpp planning/CollisionChecker.cpp
-    planning/PlanningMap.hpp planning/PlanningMap.cpp)
+    planning/PlanningMap.hpp planning/PlanningMap.cpp
+    planning/RobotKeepOuts.hpp planning/RobotKeepOuts.cpp)
 target_link_libraries(micro_robot_planning PUBLIC micro_robot_world)
 micro_robot_target_defaults(micro_robot_planning)
 micro_robot_platform_boundary(micro_robot_planning)
@@ -213,7 +215,9 @@ micro_robot_platform_boundary(micro_robot_tracking)
 
 # Exact temporal filter for sensor-neutral obstacle evidence (#95 95a): integer
 # hysteresis per cell; owner-thread, Qt- and OpenCV-free, no world-model writes.
-add_library(micro_robot_obstacle_tracking STATIC tracking/ObstacleTracker.hpp tracking/ObstacleTracker.cpp)
+add_library(micro_robot_obstacle_tracking STATIC
+    tracking/ObstacleTracker.hpp tracking/ObstacleTracker.cpp
+    tracking/RobotMasking.hpp tracking/RobotMasking.cpp)
 target_link_libraries(micro_robot_obstacle_tracking PUBLIC micro_robot_world micro_robot_obstacle_detection)
 micro_robot_target_defaults(micro_robot_obstacle_tracking)
 micro_robot_platform_boundary(micro_robot_obstacle_tracking)
@@ -360,13 +364,15 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/PlanningMapController.cpp
         app/ObstacleDetectionController.hpp
         app/ObstacleDetectionController.cpp
+        app/RobotKeepOutController.hpp
+        app/RobotKeepOutController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC
         micro_robot_camera_api micro_robot_camera_selection micro_robot_transport_api
         micro_robot_world micro_robot_logging micro_robot_calibration micro_robot_vision_api
         micro_robot_vision_observation micro_robot_robot_manager micro_robot_tracking micro_robot_control_loop
-        micro_robot_planning micro_robot_obstacle_detection Qt6::Core
+        micro_robot_planning micro_robot_obstacle_detection micro_robot_obstacle_tracking Qt6::Core
     )
     micro_robot_target_defaults(micro_robot_desktop_controller)
     # Application adapters use Qt Core only; device backends stay in adapter targets.
@@ -376,6 +382,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/VisualControlPanel.hpp ui/VisualControlPanel.cpp
         ui/ObstacleEditorPanel.hpp ui/ObstacleEditorPanel.cpp
         ui/ObstacleDetectionPanel.hpp ui/ObstacleDetectionPanel.cpp
+        ui/RobotKeepOutPanel.hpp ui/RobotKeepOutPanel.cpp
         ui/WorkspaceDistanceDialog.hpp
         ui/WorkspaceDistanceDialog.cpp
         ui/WorkspaceDiagnosticsDialog.hpp
