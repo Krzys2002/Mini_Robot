@@ -21,6 +21,7 @@ class DesktopController;
 class LiveVisualController;
 class ObstacleEditorController;
 class ObstacleDetectionController;
+class RobotKeepOutController;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -37,6 +38,7 @@ public:
 
     // Adds the camera obstacle detection controls and diagnostics (#94).
     void bindObstacleDetection(ObstacleDetectionController& detection);
+    void bindRobotKeepOuts(RobotKeepOutController& keepOuts);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);

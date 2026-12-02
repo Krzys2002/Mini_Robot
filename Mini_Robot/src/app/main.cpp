@@ -273,7 +273,7 @@ int main(int argc, char* argv[])
     QObject::connect(&obstacles, &ObstacleEditorController::changed, &planningMaps,
                      [&planningMaps, &world] { planningMaps.update(world.obstacles()); });
     planningMaps.update(world.obstacles());
-    // One robot body for masks (and keep-outs, #320); its speed bound covers the
+    // One robot body for masks and keep-outs (#320); its speed bound covers the
     // manual limit.
     bool speedRaised = false;
     auto robotBody = robotBodyModel(config, &speedRaised);
@@ -283,6 +283,14 @@ int main(int argc, char* argv[])
         appLog.warning("Robot body settings rejected (" + error + "); using the provisional defaults");
         robotBody = robotBodyModel(ApplicationConfig{});
     }
+    auto keepOutSettings = robotKeepOutSettings(config, robotBody);
+    if (const auto error = validateRobotKeepOutSettings(keepOutSettings); !error.empty()) {
+        appLog.warning("Robot keep-out settings rejected (" + error + "); using the provisional defaults");
+        keepOutSettings = robotKeepOutSettings(ApplicationConfig{}, robotBody);
+    }
+    // Keep-out discs of other robots, derived from WorldModel on the owner thread.
+    // Diagnostics only until planning (#92) and the motion guard consume them.
+    RobotKeepOutController keepOuts{keepOutSettings, robotId};
     // Classical camera obstacle detection (#94), off unless configured. It
     // publishes metric cell evidence only; nothing feeds WorldModel or the
     // planning maps yet (#95), so manual-obstacle planning is unchanged.
@@ -312,6 +320,7 @@ int main(int argc, char* argv[])
     window.bindVisualControl(visualControl, vision, &obstacles);
     window.bindVision(vision);
     window.bindObstacleDetection(obstacleDetection);
+    window.bindRobotKeepOuts(keepOuts);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
     window.bindWorkspaceCalibration(workspace);
@@ -321,6 +330,8 @@ int main(int argc, char* argv[])
     trackingDisplayTimer.setInterval(trackingDisplayInterval);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &controller, &DesktopController::refreshWorld);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &visualControl, &LiveVisualController::refresh);
+    QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &keepOuts,
+                     [&keepOuts, &world] { keepOuts.refresh(world.snapshot(), MonotonicClock::now()); });
     QTimer simulationTimer;
     simulationTimer.setInterval(config.simulation.updateInterval);
 

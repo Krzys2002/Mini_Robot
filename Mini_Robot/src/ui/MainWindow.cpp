@@ -1,6 +1,7 @@
 #include "ui/MainWindow.hpp"
 #include "ui/RobotControlPanel.hpp"
 #include "ui/ObstacleDetectionPanel.hpp"
+#include "ui/RobotKeepOutPanel.hpp"
 #include "ui/ObstacleEditorPanel.hpp"
 #include "ui/VisualControlPanel.hpp"
 #include <QScrollArea>
@@ -183,6 +184,11 @@ void MainWindow::bindVisualControl(LiveVisualController& control, VisionControll
 void MainWindow::bindObstacleDetection(ObstacleDetectionController& detection)
 {
     contentLayout_->insertWidget(contentLayout_->count() - 1, new ObstacleDetectionPanel(detection, this));
+}
+
+void MainWindow::bindRobotKeepOuts(RobotKeepOutController& keepOuts)
+{
+    contentLayout_->insertWidget(contentLayout_->count() - 1, new RobotKeepOutPanel(keepOuts, this));
 }
 
 void MainWindow::bindCalibration(CalibrationController& calibration)

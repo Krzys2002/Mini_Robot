@@ -382,6 +382,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/VisualControlPanel.hpp ui/VisualControlPanel.cpp
         ui/ObstacleEditorPanel.hpp ui/ObstacleEditorPanel.cpp
         ui/ObstacleDetectionPanel.hpp ui/ObstacleDetectionPanel.cpp
+        ui/RobotKeepOutPanel.hpp ui/RobotKeepOutPanel.cpp
         ui/WorkspaceDistanceDialog.hpp
         ui/WorkspaceDistanceDialog.cpp
         ui/WorkspaceDiagnosticsDialog.hpp
