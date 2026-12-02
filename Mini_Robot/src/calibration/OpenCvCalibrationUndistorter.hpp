@@ -13,5 +13,10 @@ public:
         const IntrinsicCalibration& calibration) override;
     [[nodiscard]] UndistortedPreviewOutcome undistortWithCorners(const Frame& frame,
         const IntrinsicCalibration& calibration, const std::vector<ImageCorner>& corners) override;
+    // Vectorized undistortPoint/distortPoint; an invalid model yields all nullopt.
+    [[nodiscard]] std::vector<std::optional<ImageCorner>> undistortPoints(
+        const std::vector<ImageCorner>& rawPoints, const IntrinsicCalibration& calibration) const override;
+    [[nodiscard]] std::vector<std::optional<ImageCorner>> distortPoints(
+        const std::vector<ImageCorner>& undistortedPoints, const IntrinsicCalibration& calibration) const override;
 };
 } // namespace micro_robot
