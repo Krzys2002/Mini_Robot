@@ -109,11 +109,15 @@ add_library(micro_robot_vision_observation STATIC
 target_link_libraries(micro_robot_vision_observation PUBLIC micro_robot_vision_api micro_robot_calibration)
 micro_robot_target_defaults(micro_robot_vision_observation)
 micro_robot_platform_boundary(micro_robot_vision_observation)
-# Classical tabletop obstacle detection (#94): explicit-background segmentation;
+# Classical tabletop obstacle detection (#94): explicit-background segmentation,
+# the camera-private pixel-to-cell map and sensor-neutral cell evidence;
 # Qt- and OpenCV-free so the core preset tests it.
 add_library(micro_robot_obstacle_detection STATIC
-    vision/BackgroundDifferenceDetector.hpp vision/BackgroundDifferenceDetector.cpp)
-target_link_libraries(micro_robot_obstacle_detection PUBLIC micro_robot_vision_api)
+    vision/BackgroundDifferenceDetector.hpp vision/BackgroundDifferenceDetector.cpp
+    vision/CellLabelMap.hpp vision/CellLabelMap.cpp
+    vision/ObstacleObservation.hpp
+    vision/CameraCellEvidence.hpp vision/CameraCellEvidence.cpp)
+target_link_libraries(micro_robot_obstacle_detection PUBLIC micro_robot_vision_api micro_robot_vision_observation)
 micro_robot_target_defaults(micro_robot_obstacle_detection)
 micro_robot_platform_boundary(micro_robot_obstacle_detection)
 if(MICRO_ROBOT_BUILD_DESKTOP OR MICRO_ROBOT_BUILD_VISION)
