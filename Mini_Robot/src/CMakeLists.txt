@@ -373,7 +373,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     qt_add_executable(micro_robot_desktop app/main.cpp)
     target_link_libraries(micro_robot_desktop PRIVATE
         micro_robot_ui micro_robot_simulation ${MICRO_ROBOT_LIVE_CAMERA_TARGET} micro_robot_calibration_opencv
-        micro_robot_logging micro_robot_configuration micro_robot_calibration_profiles micro_robot_vision_opencv
+        micro_robot_logging micro_robot_configuration micro_robot_calibration_profiles micro_robot_obstacle_store micro_robot_vision_opencv
     )
     target_compile_definitions(micro_robot_desktop PRIVATE
         MICRO_ROBOT_VERSION="${PROJECT_VERSION}"

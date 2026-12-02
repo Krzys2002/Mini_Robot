@@ -7,6 +7,8 @@
 #include "app/WorkspaceCalibrationController.hpp"
 #include "calibration/OpenCvWorkspaceHomographySolver.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
+#include "app/ObstacleEditorController.hpp"
+#include "world/QtObstacleMapStore.hpp"
 #include "app/VisionController.hpp"
 #include "tracking/MetricTracking.hpp"
 #include "vision/OpenCvMetricObservation.hpp"
@@ -251,8 +253,12 @@ int main(int argc, char* argv[])
                 controller.setRobotScanState(false);
             });
     }
+    ObstacleEditorController obstacles{world, std::make_unique<QtObstacleMapStore>(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).filePath(QStringLiteral("obstacles")))};
+    QObject::connect(&controller, &DesktopController::workspaceFrameChanged,
+                     &obstacles, &ObstacleEditorController::syncWithWorld);
     MainWindow window{controller};
-    window.bindVisualControl(visualControl, vision);
+    window.bindVisualControl(visualControl, vision, &obstacles);
     window.bindVision(vision);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
@@ -271,7 +277,8 @@ int main(int argc, char* argv[])
     bool cameraActive = false;
     bool transportActive = false;
     const auto finishShutdown = [&] {
-        if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()) application.quit();
+        if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()
+            && obstacles.isStopped()) application.quit();
     };
     QObject::connect(&controller, &DesktopController::cameraStatusChanged, &window,
                      [&](const QString&, bool active) {
@@ -289,6 +296,7 @@ int main(int argc, char* argv[])
         vision.shutdown();
         calibration.shutdown();
         workspace.shutdown();
+        obstacles.shutdown();
         controller.shutdown();
         finishShutdown();
     });
@@ -296,6 +304,7 @@ int main(int argc, char* argv[])
     QObject::connect(&calibration, &CalibrationController::stopped, &window, finishShutdown);
     QObject::connect(&workspace, &WorkspaceCalibrationController::stopped, &window, finishShutdown);
     QObject::connect(&vision, &VisionController::stopped, &window, finishShutdown);
+    QObject::connect(&obstacles, &ObstacleEditorController::stopped, &window, finishShutdown);
     QObject::connect(&simulationTimer, &QTimer::timeout, &window, [&] {
         const auto now = MonotonicClock::now();
         if (simulation) simulation->advanceTo(now);
