@@ -49,7 +49,15 @@ for identifiers, replacement rules, logging, and manual checks.
    A robot pose remains unknown until a calibrated marker measurement is available.
 6. Disconnect robot ends telemetry; the last stored pose remains visible. A real
    pending connection can be cancelled through the same disconnect button.
-7. Closing the last window requests backend shutdown and keeps the event loop
+7. The **Obstacles — world frame** panel edits static obstacles in world
+   metres once a calibrated workspace frame is active: pick **Rectangle** (two
+   opposite corners) or **Polygon** (vertices, then **Finish polygon**) and click
+   in the top-down view or, with the tool active, on the calibrated preview.
+   **Select**, **Redraw selected** and **Delete selected** edit existing
+   obstacles; **Save map**/**Load map** are explicit. **Tool off** returns
+   preview clicks to targets and paths. See
+   [operator editing](world-model.md#operator-editing).
+8. Closing the last window requests backend shutdown and keeps the event loop
    running until camera stop and simulated transport disconnect complete, then
    stops the timer and destroys objects in dependency-safe order.
 
@@ -58,7 +66,7 @@ and to a per-user log file whose path is printed at startup; see
 [Application logging](logging.md).
 
 `--exit-after-startup` closes the window as soon as the event loop runs, so the
-application takes the same shutdown path as step 7 and then exits. It is meant
+application takes the same shutdown path as step 8 and then exits. It is meant
 for automated startup checks; the `DesktopStartup.StartsAndShutsDownCleanly`
 [regression test](../development/testing.md#regression-suite) runs it offscreen
 with a private `--config` file.
