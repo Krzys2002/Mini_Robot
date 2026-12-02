@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace micro_robot {
 
@@ -92,21 +94,87 @@ std::optional<RobotState> WorldModel::robot(RobotId id) const
 
 std::size_t WorldModel::robotCount() const noexcept { return robots_.size(); }
 
-WorldSnapshot WorldModel::snapshot() const { return {robots_, workspace_, workspaceFrameId_}; }
+WorldSnapshot WorldModel::snapshot() const { return {robots_, workspace_, workspaceFrameId_, obstacles()}; }
 
 std::optional<WorkspaceBounds> WorldModel::workspaceBounds() const { return workspace_; }
 
 void WorldModel::setWorkspaceBounds(std::optional<WorkspaceBounds> bounds)
 {
+    const auto previous = obstacleFrame();
     workspace_ = bounds;
     workspaceFrameId_.reset();
+    rebindObstacles(previous);
 }
 void WorldModel::setWorkspaceFrame(WorkspaceBounds bounds, std::string frameId)
 {
     if (frameId.empty()) throw std::invalid_argument("Workspace frame identity is required.");
+    const auto previous = obstacleFrame();
     clearMeasurements();
     workspace_ = bounds;
     workspaceFrameId_ = std::move(frameId);
+    rebindObstacles(previous);
 }
+
+std::optional<ObstacleFrame> WorldModel::obstacleFrame() const
+{
+    if (!workspace_ || !workspaceFrameId_) return std::nullopt;
+    return ObstacleFrame{*workspaceFrameId_, *workspace_};
+}
+
+void WorldModel::rebindObstacles(const std::optional<ObstacleFrame>& previous)
+{
+    const auto current = obstacleFrame();
+    const bool sameBinding = previous.has_value() == current.has_value()
+        && (!previous || (previous->frameId == current->frameId && previous->bounds == current->bounds));
+    if (sameBinding) return;
+    // Obstacle coordinates cannot be reinterpreted in another frame or extent.
+    obstacles_.clear();
+    ++obstacleRevision_;
+}
+
+ObstacleEditResult WorldModel::addObstacle(std::vector<WorldPoint2D> vertices)
+{
+    if (!obstacleFrame()) return {ObstacleEditStatus::NoWorkspaceFrame, std::nullopt, std::nullopt};
+    if (obstacles_.size() >= kMaxObstacles) return {ObstacleEditStatus::CapacityExceeded, std::nullopt, std::nullopt};
+    if (nextObstacleId_ == std::numeric_limits<std::uint64_t>::max())
+        return {ObstacleEditStatus::IdsExhausted, std::nullopt, std::nullopt};
+    auto validation = ObstaclePolygon::validate(std::move(vertices), *workspace_);
+    if (!validation) return {ObstacleEditStatus::InvalidGeometry, std::nullopt, validation.error};
+    const ObstacleId id{nextObstacleId_++};
+    obstacles_.emplace(id, Obstacle{id, std::move(*validation.polygon)});
+    ++obstacleRevision_;
+    return {ObstacleEditStatus::Applied, id, std::nullopt};
+}
+
+ObstacleEditResult WorldModel::changeObstacle(ObstacleId id, std::vector<WorldPoint2D> vertices)
+{
+    if (!obstacleFrame()) return {ObstacleEditStatus::NoWorkspaceFrame, std::nullopt, std::nullopt};
+    const auto found = obstacles_.find(id);
+    if (found == obstacles_.end()) return {ObstacleEditStatus::UnknownObstacle, std::nullopt, std::nullopt};
+    auto validation = ObstaclePolygon::validate(std::move(vertices), *workspace_);
+    if (!validation) return {ObstacleEditStatus::InvalidGeometry, std::nullopt, validation.error};
+    if (!(found->second.polygon == *validation.polygon)) {
+        found->second.polygon = std::move(*validation.polygon);
+        ++obstacleRevision_;
+    }
+    return {ObstacleEditStatus::Applied, id, std::nullopt};
+}
+
+ObstacleEditResult WorldModel::removeObstacle(ObstacleId id)
+{
+    if (!obstacleFrame()) return {ObstacleEditStatus::NoWorkspaceFrame, std::nullopt, std::nullopt};
+    if (obstacles_.erase(id) == 0) return {ObstacleEditStatus::UnknownObstacle, std::nullopt, std::nullopt};
+    ++obstacleRevision_;
+    return {ObstacleEditStatus::Applied, id, std::nullopt};
+}
+
+std::optional<Obstacle> WorldModel::obstacle(ObstacleId id) const
+{
+    const auto found = obstacles_.find(id);
+    if (found == obstacles_.end()) return std::nullopt;
+    return found->second;
+}
+
+ObstacleSet WorldModel::obstacles() const { return {obstacleFrame(), obstacleRevision_, obstacles_}; }
 
 } // namespace micro_robot
