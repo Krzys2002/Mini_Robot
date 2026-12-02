@@ -367,6 +367,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     add_library(micro_robot_ui STATIC
         ui/VisualControlPanel.hpp ui/VisualControlPanel.cpp
         ui/ObstacleEditorPanel.hpp ui/ObstacleEditorPanel.cpp
+        ui/ObstacleDetectionPanel.hpp ui/ObstacleDetectionPanel.cpp
         ui/WorkspaceDistanceDialog.hpp
         ui/WorkspaceDistanceDialog.cpp
         ui/WorkspaceDiagnosticsDialog.hpp
