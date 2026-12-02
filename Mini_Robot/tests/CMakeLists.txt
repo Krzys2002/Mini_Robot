@@ -94,6 +94,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         calibration/QtWorkspaceProfileStoreTest.cpp
         world/QtObstacleMapStoreTest.cpp
         ui/ObstacleEditorTest.cpp
+        ui/PlanningMapControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
