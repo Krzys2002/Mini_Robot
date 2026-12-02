@@ -122,3 +122,40 @@ TEST(OpenCvCalibrationUndistorterTest, RejectsInvalidModelsFramesAndResolutionMi
     EXPECT_FALSE(undistorter.undistort(frame, model).frame);
 }
 } // namespace
+
+namespace {
+TEST(OpenCvCalibrationUndistorterTest, BatchPointTransformsMatchSinglePointsAndKeepSlots)
+{
+    const auto model = validIntrinsicCalibration();
+    const OpenCvCalibrationUndistorter undistorter;
+    const std::vector<ImageCorner> raw{{0, 0}, {500, 400}, {std::nan(""), 3}, {999, 799}, {120, 650}};
+    const auto ideal = undistorter.undistortPoints(raw, model);
+    ASSERT_EQ(ideal.size(), raw.size());
+    EXPECT_FALSE(ideal[2]); // Non-finite input keeps its slot as nullopt.
+    for (const std::size_t i : {0U, 1U, 3U, 4U}) {
+        const auto single = OpenCvCalibrationUndistorter::undistortPoint(raw[i], model);
+        ASSERT_TRUE(single && ideal[i]);
+        EXPECT_NEAR(ideal[i]->u, single->u, 1e-9);
+        EXPECT_NEAR(ideal[i]->v, single->v, 1e-9);
+    }
+    std::vector<ImageCorner> finite;
+    for (const std::size_t i : {0U, 1U, 3U, 4U}) finite.push_back(*ideal[i]);
+    const auto back = undistorter.distortPoints(finite, model);
+    ASSERT_EQ(back.size(), finite.size());
+    for (std::size_t i = 0; i < finite.size(); ++i) {
+        const auto single = OpenCvCalibrationUndistorter::distortPoint(finite[i], model);
+        ASSERT_TRUE(single && back[i]);
+        EXPECT_NEAR(back[i]->u, single->u, 1e-9);
+        EXPECT_NEAR(back[i]->v, single->v, 1e-9);
+    }
+    // The moderate model round-trips at the image centre and corner.
+    EXPECT_NEAR(back[1]->u, 500, 1e-3);
+    EXPECT_NEAR(back[2]->v, 799, 0.5);
+
+    auto invalid = model;
+    invalid.distortion.clear();
+    const auto none = undistorter.undistortPoints(raw, invalid);
+    ASSERT_EQ(none.size(), raw.size());
+    for (const auto& point : none) EXPECT_FALSE(point);
+}
+} // namespace

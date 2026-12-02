@@ -9,6 +9,8 @@
 #include "calibration/QtWorkspaceProfileStore.hpp"
 #include "app/ObstacleEditorController.hpp"
 #include "app/PlanningMapController.hpp"
+#include "app/ObstacleDetectionController.hpp"
+#include "calibration/OpenCvCalibrationUndistorter.hpp"
 #include "world/QtObstacleMapStore.hpp"
 #include "app/VisionController.hpp"
 #include "tracking/MetricTracking.hpp"
@@ -270,9 +272,33 @@ int main(int argc, char* argv[])
     QObject::connect(&obstacles, &ObstacleEditorController::changed, &planningMaps,
                      [&planningMaps, &world] { planningMaps.update(world.obstacles()); });
     planningMaps.update(world.obstacles());
+    // Classical camera obstacle detection (#94), off unless configured. It
+    // publishes metric cell evidence only; nothing feeds WorldModel or the
+    // planning maps yet (#95), so manual-obstacle planning is unchanged.
+    auto detectionSettings = obstacleDetectionSettings(config.obstacleDetection, planningMaps.spec());
+    auto segmentationSettings = backgroundDifferenceSettings(config.obstacleDetection);
+    if (const auto error = validateObstacleDetectionSettings(detectionSettings); !error.empty()) {
+        appLog.warning("Obstacle detection settings rejected (" + error + "); using the provisional defaults");
+        detectionSettings = obstacleDetectionSettings(ObstacleDetectionConfig{}, planningMaps.spec());
+        detectionSettings.enabled = config.obstacleDetection.enabled;
+    }
+    if (const auto error = validateBackgroundDifferenceSettings(segmentationSettings); !error.empty()) {
+        appLog.warning("Obstacle segmentation settings rejected (" + error + "); using the provisional defaults");
+        segmentationSettings = backgroundDifferenceSettings(ObstacleDetectionConfig{});
+    }
+    ObstacleDetectionController obstacleDetection{
+        std::make_unique<BackgroundDifferenceDetector>(segmentationSettings),
+        std::make_shared<const OpenCvCalibrationUndistorter>(), detectionSettings};
+    obstacleDetection.setCalibration(workspace.profile());
+    QObject::connect(&workspace, &WorkspaceCalibrationController::profileChanged, &obstacleDetection, [&] {
+        obstacleDetection.setCalibration(workspace.profile());
+    });
+    QObject::connect(&vision, &VisionController::matchedFrameAvailable, &obstacleDetection,
+                     &ObstacleDetectionController::receiveMatched);
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
     window.bindVision(vision);
+    window.bindObstacleDetection(obstacleDetection);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
     window.bindWorkspaceCalibration(workspace);
@@ -291,7 +317,7 @@ int main(int argc, char* argv[])
     bool transportActive = false;
     const auto finishShutdown = [&] {
         if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()
-            && obstacles.isStopped() && planningMaps.isStopped()) application.quit();
+            && obstacles.isStopped() && planningMaps.isStopped() && obstacleDetection.isStopped()) application.quit();
     };
     QObject::connect(&controller, &DesktopController::cameraStatusChanged, &window,
                      [&](const QString&, bool active) {
@@ -311,6 +337,7 @@ int main(int argc, char* argv[])
         workspace.shutdown();
         obstacles.shutdown();
         planningMaps.shutdown();
+        obstacleDetection.shutdown();
         controller.shutdown();
         finishShutdown();
     });
@@ -320,6 +347,7 @@ int main(int argc, char* argv[])
     QObject::connect(&vision, &VisionController::stopped, &window, finishShutdown);
     QObject::connect(&obstacles, &ObstacleEditorController::stopped, &window, finishShutdown);
     QObject::connect(&planningMaps, &PlanningMapController::stopped, &window, finishShutdown);
+    QObject::connect(&obstacleDetection, &ObstacleDetectionController::stopped, &window, finishShutdown);
     QObject::connect(&simulationTimer, &QTimer::timeout, &window, [&] {
         const auto now = MonotonicClock::now();
         if (simulation) simulation->advanceTo(now);
@@ -330,6 +358,7 @@ int main(int argc, char* argv[])
         simulationTimer.stop();
         trackingDisplayTimer.stop();
         vision.shutdown();
+        obstacleDetection.shutdown();
         calibration.shutdown();
         workspace.shutdown();
         controller.shutdown();

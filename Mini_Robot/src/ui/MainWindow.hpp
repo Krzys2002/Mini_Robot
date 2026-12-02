@@ -20,6 +20,7 @@ class CameraSelectionController;
 class DesktopController;
 class LiveVisualController;
 class ObstacleEditorController;
+class ObstacleDetectionController;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -33,6 +34,9 @@ public:
     // obstacle-tool clicks on the calibrated preview to it.
     void bindVisualControl(LiveVisualController& control, VisionController& vision,
                            ObstacleEditorController* obstacles = nullptr);
+
+    // Adds the camera obstacle detection controls and diagnostics (#94).
+    void bindObstacleDetection(ObstacleDetectionController& detection);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);

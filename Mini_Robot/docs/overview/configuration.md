@@ -55,6 +55,16 @@ accepted. Every setting is optional.
 | `robot.id` | integer 0 to 4294967295 | `1` |
 | `robot_footprint.radius_m` | finite positive distance; the desktop also requires at most 0.5 m | `0.036` (provisional, [clearance](clearance.md#footprint)) |
 | `robot_footprint.safety_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
+| `obstacle_detection.enabled` | boolean | `false` (manual obstacles only; [obstacle detection](obstacle-detection.md)) |
+| `obstacle_detection.period_ms` | integer 1 to 10000 | `200` |
+| `obstacle_detection.luma_threshold` | finite positive 8-bit difference | `40` (provisional) |
+| `obstacle_detection.chroma_threshold` | finite positive 8-bit difference | `16` (provisional) |
+| `obstacle_detection.min_blob_pixels` | integer 1 to 4294967295 | `4` (provisional) |
+| `obstacle_detection.min_pixels_per_cell` | integer 1 to 4294967295 | `6` (provisional) |
+| `obstacle_detection.min_hit_pixels` | integer 1 to 4294967295 | `2` (provisional) |
+| `obstacle_detection.hit_fraction` | finite number in (0,1]; the desktop also requires it above `free_fraction` | `0.2` (provisional) |
+| `obstacle_detection.free_fraction` | finite number in [0,1) | `0.05` (provisional) |
+| `obstacle_detection.robot_mask_radius_m` | finite non-negative distance | `0.046` (provisional) |
 | `camera.resolution` | `auto` (device default) or `<width>x<height>`, each 1 to 8192 (for example `1280x720`) | `auto` |
 | `simulation.update_interval_ms` | integer 1 to 10000 | `100` |
 | `simulation.camera_frame_interval_ms` | integer 1 to 10000 | `33` |

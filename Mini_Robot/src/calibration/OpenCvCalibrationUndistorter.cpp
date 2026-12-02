@@ -54,6 +54,64 @@ std::optional<ImageCorner> OpenCvCalibrationUndistorter::distortPoint(ImageCorne
         return {};
     }
 }
+namespace {
+// Runs `map` over the finite input points only and scatters its output back;
+// non-finite inputs and outputs stay nullopt. An invalid model maps nothing.
+template <class Map>
+std::vector<std::optional<ImageCorner>> mapFinitePoints(const std::vector<ImageCorner>& points,
+    const IntrinsicCalibration& c, Map map)
+{
+    std::vector<std::optional<ImageCorner>> result(points.size());
+    if (!validateIntrinsicCalibration(c).empty()) return result;
+    std::vector<cv::Point2d> input;
+    std::vector<std::size_t> slots;
+    input.reserve(points.size());
+    slots.reserve(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        if (!std::isfinite(points[i].u) || !std::isfinite(points[i].v)) continue;
+        input.emplace_back(points[i].u, points[i].v);
+        slots.push_back(i);
+    }
+    if (input.empty()) return result;
+    try {
+        const cv::Mat k(3, 3, CV_64F, const_cast<double*>(c.cameraMatrix.data()));
+        const cv::Mat d(1, 5, CV_64F, const_cast<double*>(c.distortion.data()));
+        std::vector<cv::Point2d> output;
+        map(input, output, k, d);
+        if (output.size() != input.size()) return std::vector<std::optional<ImageCorner>>(points.size());
+        for (std::size_t i = 0; i < output.size(); ++i)
+            if (std::isfinite(output[i].x) && std::isfinite(output[i].y))
+                result[slots[i]] = ImageCorner{output[i].x, output[i].y};
+    } catch (const std::exception&) {
+        return std::vector<std::optional<ImageCorner>>(points.size());
+    }
+    return result;
+}
+} // namespace
+
+std::vector<std::optional<ImageCorner>> OpenCvCalibrationUndistorter::undistortPoints(
+    const std::vector<ImageCorner>& rawPoints, const IntrinsicCalibration& c) const
+{
+    return mapFinitePoints(rawPoints, c, [](const std::vector<cv::Point2d>& input, std::vector<cv::Point2d>& output,
+                                           const cv::Mat& k, const cv::Mat& d) {
+        cv::undistortPoints(input, output, k, d, cv::noArray(), k);
+    });
+}
+
+std::vector<std::optional<ImageCorner>> OpenCvCalibrationUndistorter::distortPoints(
+    const std::vector<ImageCorner>& undistortedPoints, const IntrinsicCalibration& c) const
+{
+    const double fx = c.cameraMatrix[0], fy = c.cameraMatrix[4], cx = c.cameraMatrix[2], cy = c.cameraMatrix[5];
+    return mapFinitePoints(undistortedPoints, c, [fx, fy, cx, cy](const std::vector<cv::Point2d>& input,
+                                                 std::vector<cv::Point2d>& output, const cv::Mat& k, const cv::Mat& d) {
+        // Same model as distortPoint: ideal pixel -> z=1 ray -> Brown-Conrady and K.
+        std::vector<cv::Point3d> rays;
+        rays.reserve(input.size());
+        for (const auto& point : input) rays.emplace_back((point.x - cx) / fx, (point.y - cy) / fy, 1.0);
+        cv::projectPoints(rays, cv::Vec3d{0.0, 0.0, 0.0}, cv::Vec3d{0.0, 0.0, 0.0}, k, d, output);
+    });
+}
+
 UndistortedPreviewOutcome OpenCvCalibrationUndistorter::undistort(const Frame& frame,
     const IntrinsicCalibration& c)
 {

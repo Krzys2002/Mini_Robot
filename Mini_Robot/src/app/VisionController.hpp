@@ -53,6 +53,12 @@ signals:
     // Owner-thread measurement boundary; null invalidates previous batches.
     void metricObservationsAvailable(const QString& sourceId, MetricObservationBatchPtr batch);
     void previewAvailable(const QString& sourceId, VisionDebugFramePtr preview);
+    // Owner-thread delivery of the exact raw frame each published batch was
+    // measured on, with that batch after its final placement/missing-robot
+    // updates (null without a metric converter). Emitted for every processed
+    // frame whether or not debug previews are enabled. A null frame and batch
+    // invalidate earlier pairs (input change or shutdown).
+    void matchedFrameAvailable(const QString& sourceId, FramePtr frame, MetricObservationBatchPtr batch);
     void descriptionChanged(const QString& description);
     void stopped();
     void referenceObservationsAvailable(ReferenceFramePtr frame);
