@@ -60,6 +60,7 @@
 - [Supervisory control service](supervisory-control.md): replaceable policy, timed cycles, safety gates and opt-in Qt scheduler.
 - [Goal-point controller](goal-point-controller.md): bounded forward-only point/pose feedback, deterministic arrival and simulated convergence.
 - [Live visual control](live-visual-control.md): metric feedback, selected robot/target, motion arbitration, per-run JSONL exports and physical acceptance ownership.
+- [Clearance and collision queries](clearance.md): robot footprint, conservative clearance field, inflated grid and the shared collision checker (#91).
 - [World module](modules/world.md): robot registry, tabletop frame, metric bounds and workspace-calibration model.
 - [WorldModel behavior](world-model.md): registration, poses and snapshots.
 - [Robot tracking](robot-tracking.md): measurement age, loss and reappearance.
