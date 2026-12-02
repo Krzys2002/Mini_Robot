@@ -322,6 +322,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/DesktopController.cpp
         app/CameraSelectionController.hpp
         app/CameraSelectionController.cpp
+        app/ObstacleEditorController.hpp
+        app/ObstacleEditorController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC

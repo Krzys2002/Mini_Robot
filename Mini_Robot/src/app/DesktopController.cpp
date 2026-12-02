@@ -623,6 +623,7 @@ void DesktopController::setWorkspaceBounds(std::optional<WorkspaceBounds> bounds
     workspaceRevision_.clear();
     world_.setWorkspaceBounds(bounds);
     if (initialized_) publishWorld();
+    emit workspaceFrameChanged();
 }
 
 void DesktopController::setWorkspaceCalibration(const std::optional<WorkspaceCalibrationProfile>& profile)
@@ -651,6 +652,7 @@ void DesktopController::setWorkspaceCalibration(const std::optional<WorkspaceCal
         : QStringLiteral(" · tabletop tag centre only (no height/mount correction)");
     world_.setWorkspaceFrame(profile->bounds, profile->frameId);
     if (initialized_) publishWorld();
+    emit workspaceFrameChanged();
 }
 
 void DesktopController::publishWorld()

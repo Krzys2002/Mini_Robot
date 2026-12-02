@@ -117,6 +117,8 @@ signals:
     void telemetryDescriptionChanged(const QString& description);
     void worldDescriptionChanged(const QString& description);
     void workspaceDescriptionChanged(const QString& description);
+    // After every workspace bounds/frame change, once WorldModel holds the final state.
+    void workspaceFrameChanged();
     void robotSessionsStopped(); // All managed sessions drained during shutdown.
     void errorOccurred(const QString& message);
 
