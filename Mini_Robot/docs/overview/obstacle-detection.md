@@ -122,7 +122,10 @@ Cells whose box can touch a disc of `robot_mask_radius_m` around a robot
 measured **in the same frame's batch** are `Masked`: they carry no evidence
 either way, so a robot never becomes a static obstacle and its cells are never
 certified free. The pairing is exact: a batch whose sequence or capture time
-differs from the frame is rejected and counted.
+differs from the frame is rejected and counted. The batch is the one
+`VisionController` publishes, before the tracker's localization quality gates,
+so a robot whose measurement the tracker later rejects is still masked (the
+conservative choice).
 
 This is the approximate ground-disc fallback. A tall robot seen obliquely can
 project beyond the disc, and a robot whose tag is missed in a frame is not
@@ -136,8 +139,10 @@ most one pending pair, which a newer pair replaces; pairs closer than
 `period_ms` to the last accepted frame are skipped. The AprilTag worker is never
 blocked and no backlog forms.
 
-Changing the source, the image size, the calibration or the enable switch, or a
-stopped camera, starts a new input generation: the pending pair is dropped, the
+**Capture empty table** applies to the next frame of the bound source, so it is
+ignored until the camera delivers frames; after a pixel-to-cell map failure it
+retries the map once. Changing the source, the image size, the calibration or
+the enable switch, or a stopped camera, starts a new input generation: the pending pair is dropped, the
 result of a running job is discarded, the background must be captured again and
 a null observation is published.
 
@@ -181,7 +186,9 @@ the planning grid, so evidence and planning maps share one layout.
   with stride padding, chroma versus soft shadows, the workspace-only median
   gain, speckle rejection that keeps thin structures; overhead raw-pixel
   alignment, oblique H-only horizon and perspective support, v4 and H-only
-  agreement, fold-back; the two-pixel cable at 20 % cell overlap registering as
+  agreement for an oblique and an overhead camera, fold-back; a rendered
+  obstacle at a known world rectangle, overhead and oblique, detected end to end
+  in exactly its cells with a matching contour; the two-pixel cable at 20 % cell overlap registering as
   `Hit`; evidence thresholds and injected suppression masks.
 - `micro_robot_calibration_tests` (`core`): the tabletop projector.
 - `micro_robot_calibration_detector_tests`: OpenCV batch remapping matches the
