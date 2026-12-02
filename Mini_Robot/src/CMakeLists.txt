@@ -160,6 +160,8 @@ add_library(micro_robot_world STATIC
     world/Obstacle.cpp
     world/ObstacleMapFile.hpp
     world/ObstacleMapFile.cpp
+    world/ObstacleDraft.hpp
+    world/ObstacleDraft.cpp
     world/RobotState.hpp
     world/TrackingState.hpp
     world/WorldSnapshot.hpp
