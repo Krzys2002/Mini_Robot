@@ -68,9 +68,10 @@ storage can extend private state and the detached snapshot.
 
 ## Obstacles
 
-Static obstacles are operator-authored world-frame polygons (#89, task 89a). They
-are domain values only: saving/loading (89b), operator editing and overlays
-(89c), occupancy rasterization (#90) and camera detection (#94) are separate work.
+Static obstacles are operator-authored world-frame polygons (#89, tasks 89a and
+89b). This covers the domain model and explicit save/load; operator editing and
+overlays (89c), occupancy rasterization (#90) and camera detection (#94) are
+separate work.
 
 **Geometry.** `ObstaclePolygon::validate(vertices, bounds)` is the only way to
 obtain a polygon. It checks, in this order and reporting the first failure as an
@@ -115,8 +116,57 @@ on every obstacle change and every frame-binding change, including installing
 the first frame, and is never reset, so consumers can skip rebuilding when it is
 unchanged.
 
+### Save and load
+
+An `ObstacleMap` is the unit of explicit save/load: frame ID, signed bounds, the
+ID allocator position (`nextObstacleId`) and the obstacles. Source:
+[ObstacleMapFile.hpp](../../src/world/ObstacleMapFile.hpp).
+
+- `WorldModel::obstacleMap()` exports the current map (absent without a frame).
+- `WorldModel::loadObstacles(map)` returns `ObstacleLoadResult`. It requires an
+  installed frame (`NoWorkspaceFrame`) with the same frame ID and bounds
+  (`WrongFrame`) and a valid map (`InvalidMap`, with an error). On success it
+  replaces every obstacle, keeps loaded IDs, advances the allocator to at least
+  `nextObstacleId` (never backwards) and advances the revision. Any rejection
+  changes nothing.
+- `validateObstacleMap(map)` requires a nonempty frame ID, at most
+  `kMaxObstacles` obstacles, nonzero IDs matching their keys, polygons valid and
+  already canonical for the map bounds, and `nextObstacleId` above every ID.
+
+The Qt-free codec writes strict, classic-locale text with `max_digits10` doubles,
+so coordinates round-trip exactly and re-serialization is byte-identical:
+
+```text
+micro_robot_obstacles 1
+frame "<quoted frame ID>"
+dimensions <width m> <height m>
+minimum <min x m> <min y m>
+next_id <allocator position>
+count <number of obstacles>
+obstacle <id> <vertex count> <x1> <y1> <x2> <y2> ...
+```
+
+`parseObstacleMap()` is all-or-nothing. It rejects files over
+`MaximumObstacleMapBytes` (4 MiB, enough for the largest allowed map), unknown
+versions, signed or non-decimal integers, non-finite numbers, counts above the
+limits (before reading records), missing, extra or trailing records, duplicate
+or zero IDs, and any invalid polygon. Clockwise polygons are normalized.
+
+`QtObstacleMapStore` (`micro_robot_obstacle_store`, desktop builds only)
+implements `IObstacleMapStore`, patterned on the workspace profile store. Each
+frame has one `<sha256(frame ID)>.obstacles` file, so frame IDs never become path
+components. `load(frameId, bounds)` returns `Missing` when no file exists and
+`Rejected` for unreadable, oversized or invalid content, another frame ID, or
+different bounds. `save(map)` validates first and writes atomically with
+`QSaveFile` (no direct-write fallback), so a failed save keeps the previous file.
+Wiring these into explicit operator actions belongs to the editor (89c).
+
 [World tests](../../tests/world/WorldModelTest.cpp) verify insert/update/query,
 rejection, independent robot ordering, snapshots, and the ownership contract.
 [Obstacle tests](../../tests/world/ObstacleTest.cpp) cover every geometry rule,
 winding normalization, unchanged state after rejection, ID stability, capacity,
 detached snapshots and frame rebinding.
+[Obstacle map tests](../../tests/world/ObstacleMapFileTest.cpp) cover exact round
+trips, the size limit, every rejection class and model load, and the
+[Qt store tests](../../tests/world/QtObstacleMapStoreTest.cpp) cover recreation,
+frame/bounds binding, failed saves and corrupt files.
