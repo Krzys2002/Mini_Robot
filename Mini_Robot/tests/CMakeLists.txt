@@ -96,6 +96,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         world/QtObstacleMapStoreTest.cpp
         ui/ObstacleEditorTest.cpp
         ui/PlanningMapControllerTest.cpp
+        ui/ObstacleDetectionControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
