@@ -97,9 +97,30 @@ TEST(CellLabelMapTest, ObliqueHomographyOnlyMapLeavesTheSkyAndThinFarCellsUnlabe
     EXPECT_GT(near, 20 * far);
 }
 
-TEST(CellLabelMapTest, ElevatedAndHomographyOnlyMappingsAgreeOnTheTabletop)
+// The elevated fixture's camera, but looking straight down from 0.9 m: v4
+// extrinsics with a matching analytic z = 0 homography and surveyed references.
+WorkspaceCalibrationProfile overheadElevatedProfile()
 {
-    const auto elevated = test::elevatedProfile();
+    constexpr double height = 0.9, focal = 1100, cu = 960, cv = 540, surface = 0.008;
+    auto p = test::elevatedProfile(surface);
+    p.homography = WorkspaceHomography{{height, 0, -cu * height, 0, -height, cv * height, 0, 0, focal}};
+    auto& e = *p.localization;
+    e.tabletopBinding = tabletopProfileBinding(p);
+    e.worldToCamera = {1, 0, 0, 0, -1, 0, 0, 0, -1};
+    e.translationMeters = {0, 0, height};
+    e.survey.references.clear();
+    for (bool check : {false, true})
+        for (double x : (check ? std::array{-.3, .3} : std::array{-.45, .45}))
+            for (double y : (check ? std::array{-.15, .15} : std::array{-.22, .22})) {
+                const double z = height - surface;
+                e.survey.references.push_back({{cu + focal * x / z, cv - focal * y / z}, {Meters{x}, Meters{y}}, check});
+            }
+    return p;
+}
+
+void expectElevatedAgreesWithHomography(const WorkspaceCalibrationProfile& elevated)
+{
+    ASSERT_TRUE(validateWorkspaceCalibrationProfile(elevated).empty()) << validateWorkspaceCalibrationProfile(elevated);
     auto homographyOnly = elevated;
     homographyOnly.localization.reset();
     homographyOnly.references.reset();
@@ -123,6 +144,24 @@ TEST(CellLabelMapTest, ElevatedAndHomographyOnlyMappingsAgreeOnTheTabletop)
     ASSERT_TRUE(pixel);
     EXPECT_EQ(v4.label(static_cast<std::uint32_t>(std::lround(pixel->u)), static_cast<std::uint32_t>(std::lround(pixel->v))),
               cellOf(layout, 0.12, 0.08));
+}
+
+TEST(CellLabelMapTest, ObliqueElevatedAndHomographyOnlyMappingsAgreeOnTheTabletop)
+{
+    expectElevatedAgreesWithHomography(test::elevatedProfile());
+}
+
+TEST(CellLabelMapTest, OverheadElevatedAndHomographyOnlyMappingsAgreeOnTheTabletop)
+{
+    const auto profile = overheadElevatedProfile();
+    expectElevatedAgreesWithHomography(profile);
+    // Straight down: equal cells have (almost) equal pixel support everywhere.
+    const auto layout = test::gridLayout(profile.bounds, kCoarseCellMeters);
+    const test::PinholePointUndistorter lens;
+    const auto map = buildMap(profile, layout, lens);
+    const auto centre = map.pixelsPerCell()[cellOf(layout, 0.025, 0.025)];
+    const auto corner = map.pixelsPerCell()[cellOf(layout, -0.475, -0.225)];
+    EXPECT_NEAR(static_cast<double>(corner), static_cast<double>(centre), 0.05 * centre);
 }
 
 TEST(CellLabelMapTest, RejectsFoldBackPixelsAndAdaptersWithoutBatchSupport)
