@@ -55,7 +55,6 @@ void expectDefaults(const ApplicationConfig& config)
     EXPECT_EQ(detection.minHitPixels, expected.minHitPixels);
     EXPECT_DOUBLE_EQ(detection.hitFraction, expected.hitFraction);
     EXPECT_DOUBLE_EQ(detection.freeFraction, expected.freeFraction);
-    EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, expected.robotMaskRadiusMeters);
     EXPECT_DOUBLE_EQ(detection.robotMaskMarginMeters, expected.robotMaskMarginMeters);
     EXPECT_EQ(detection.maxMaskPoseSkew, expected.maxMaskPoseSkew);
     EXPECT_DOUBLE_EQ(detection.maxMaskMotionGrowthMeters, expected.maxMaskMotionGrowthMeters);
@@ -677,7 +676,6 @@ TEST(ConfigObstacleDetectionTest, DefaultsAreOffAndMatchTheDetectorDefaults)
     const ObstacleDetectionConfig config;
     EXPECT_FALSE(config.enabled);
     EXPECT_EQ(config.period, 200ms);
-    EXPECT_DOUBLE_EQ(config.robotMaskRadiusMeters, 0.046);
     EXPECT_DOUBLE_EQ(config.robotMaskMarginMeters, 0.010);
     EXPECT_EQ(config.maxMaskPoseSkew, 250ms);
     EXPECT_DOUBLE_EQ(config.maxMaskMotionGrowthMeters, 0.050);
@@ -706,7 +704,6 @@ TEST(ConfigObstacleDetectionTest, ReadsEveryKey)
         "min_hit_pixels = 3\n"
         "hit_fraction = 1\n"
         "free_fraction = 0\n"
-        "robot_mask_radius_m = 0\n"
         "robot_mask_margin_m = 0.02\n"
         "max_mask_pose_skew_ms = 0\n"
         "max_mask_motion_growth_m = 0\n"
@@ -723,7 +720,6 @@ TEST(ConfigObstacleDetectionTest, ReadsEveryKey)
     EXPECT_EQ(detection.minHitPixels, 3U);
     EXPECT_DOUBLE_EQ(detection.hitFraction, 1.0);
     EXPECT_DOUBLE_EQ(detection.freeFraction, 0.0);
-    EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, 0.0);
     EXPECT_DOUBLE_EQ(detection.robotMaskMarginMeters, 0.02);
     EXPECT_EQ(detection.maxMaskPoseSkew, 0ms);
     EXPECT_DOUBLE_EQ(detection.maxMaskMotionGrowthMeters, 0.0);
@@ -737,7 +733,7 @@ TEST(ConfigObstacleDetectionTest, RejectsOutOfRangeValues)
         {"luma_threshold", "0"},    {"chroma_threshold", "-1"},  {"min_blob_pixels", "0"},
         {"min_pixels_per_cell", "-3"}, {"min_hit_pixels", "1.5"}, {"hit_fraction", "0"},
         {"hit_fraction", "1.01"},   {"free_fraction", "1"},      {"free_fraction", "-0.1"},
-        {"robot_mask_radius_m", "-0.01"}, {"luma_threshold", "nan"},
+        {"luma_threshold", "nan"},
         {"robot_mask_margin_m", "-0.001"}, {"max_mask_pose_skew_ms", "-1"}, {"max_mask_pose_skew_ms", "10001"},
         {"max_mask_motion_growth_m", "inf"}, {"lost_robot_hold_ms", "600001"}, {"lost_robot_hold_ms", "2.5"},
     };

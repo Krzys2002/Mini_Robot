@@ -265,9 +265,6 @@ const std::array settings{
             return true;
         },
         [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.freeFraction); }},
-    Setting{"obstacle_detection.robot_mask_radius_m", "a finite non-negative distance",
-        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.robotMaskRadiusMeters); },
-        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.robotMaskRadiusMeters); }},
     Setting{"obstacle_detection.robot_mask_margin_m", "a finite non-negative distance",
         [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.robotMaskMarginMeters); },
         [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.robotMaskMarginMeters); }},

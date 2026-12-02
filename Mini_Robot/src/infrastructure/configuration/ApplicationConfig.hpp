@@ -113,9 +113,6 @@ inline constexpr std::uint32_t kDefaultObstacleMinPixelsPerCell = 6;
 inline constexpr std::uint32_t kDefaultObstacleMinHitPixels = 2;
 inline constexpr double kDefaultObstacleHitFraction = 0.20;
 inline constexpr double kDefaultObstacleFreeFraction = 0.05;
-// Robot footprint radius plus margin: cells this close to a robot measured in
-// the same frame are masked (approximate ground disc; #320 refines it).
-inline constexpr double kDefaultObstacleRobotMaskRadiusMeters = kDefaultRobotRadiusMeters + kDefaultRobotSafetyMarginMeters;
 // PROVISIONAL robot masking (#320): table-plane margin beyond the localization
 // uncertainty, fallback limits for a missed tag, and the lost-robot mask hold.
 inline constexpr double kDefaultObstacleRobotMaskMarginMeters = 0.010;
@@ -136,7 +133,6 @@ struct ObstacleDetectionConfig {
     std::uint32_t minHitPixels{kDefaultObstacleMinHitPixels};
     double hitFraction{kDefaultObstacleHitFraction};
     double freeFraction{kDefaultObstacleFreeFraction};
-    double robotMaskRadiusMeters{kDefaultObstacleRobotMaskRadiusMeters};
     // Robot masks (#320): extra dilation, the largest skew between a missed tag's
     // frame and its fallback pose, the cap on fallback motion growth, and how
     // long a lost robot may still be masked.

@@ -68,7 +68,6 @@ accepted. Every setting is optional.
 | `obstacle_detection.min_hit_pixels` | integer 1 to 4294967295 | `2` (provisional) |
 | `obstacle_detection.hit_fraction` | finite number in (0,1]; the desktop also requires it above `free_fraction` | `0.2` (provisional) |
 | `obstacle_detection.free_fraction` | finite number in [0,1) | `0.05` (provisional) |
-| `obstacle_detection.robot_mask_radius_m` | finite non-negative distance | `0.046` (provisional) |
 | `obstacle_detection.robot_mask_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
 | `obstacle_detection.max_mask_pose_skew_ms` | integer 0 to 10000 | `250` (provisional) |
 | `obstacle_detection.max_mask_motion_growth_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional) |
