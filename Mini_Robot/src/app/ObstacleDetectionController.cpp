@@ -197,10 +197,13 @@ void ObstacleDetectionController::receiveMatched(const QString& sourceId, FrameP
 
 void ObstacleDetectionController::requestBackgroundCapture()
 {
-    if (shuttingDown_ || !settings_.enabled || !profile_) return;
+    // A request needs a bound source: the next frame of that source is captured.
+    if (shuttingDown_ || !settings_.enabled || !profile_ || sourceId_.isEmpty()) return;
     if (diagnostics_.background == BackgroundState::CapturePending) return;
     diagnostics_.background = BackgroundState::CapturePending;
     captureInFlight_ = false;
+    // An explicit request retries a failed pixel-to-cell map once.
+    labelFailure_ = false;
     problem_.clear();
     describe();
     emit changed();
