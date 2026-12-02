@@ -17,6 +17,23 @@ void WorkspaceCalibrationController::localizationInputsChanged() {
     }
     publish(QStringLiteral("Localization draft invalidated. Active calibration is unchanged until explicit Activate."));
 }
+QString WorkspaceCalibrationController::stageCameraSurvey(ExtrinsicSurvey survey)
+{
+    if (shuttingDown_ || busy_ || !draft_ || !draft_->homography)
+        return QStringLiteral("A tabletop draft and an idle calibration worker are required.");
+    if (const auto error = validateExtrinsicSurvey(survey, draft_->intrinsics); !error.empty())
+        return QString::fromStdString(error);
+
+    cameraSurvey_ = std::make_shared<const ExtrinsicSurvey>(std::move(survey));
+    if (draft_->localization) lastLocalizationDraft_ = std::move(draft_->localization);
+    draft_->localization.reset();
+    draft_->references.reset();
+    latestReferenceFrame_.reset();
+    pendingReferenceRevision_.clear();
+    localizationValidationRequired_ = false;
+    publish(QStringLiteral("Camera survey applied to the tabletop draft. Continue to Robot calibration to estimate geometry."));
+    return {};
+}
 void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput input) {
     if (shuttingDown_ || busy_ || !draft_ || !draft_->homography || !extrinsicsSolver_) {
         publish(QStringLiteral("Load/calculate a tabletop draft and wait for the worker before estimating camera geometry."));
@@ -69,6 +86,7 @@ void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput i
                 return;
             }
             draft_->localization=std::move(outcome.calibration);
+            cameraSurvey_ = std::make_shared<const ExtrinsicSurvey>(draft_->localization->survey);
             localizationValidationRequired_=false;
             if (draft_->references && pendingReferenceRevision_ == draft_->localization->revision) {
                 draft_->references->validatedLocalizationRevision = draft_->localization->revision;

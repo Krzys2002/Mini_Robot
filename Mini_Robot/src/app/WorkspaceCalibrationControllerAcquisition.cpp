@@ -41,6 +41,7 @@ void WorkspaceCalibrationController::renewDraftAcquisition()
     draft_->acquisitionId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
     draftAcquisition_.reset();
     // Robot and reference geometry bind to the old immutable acquisition.
+    cameraSurvey_.reset();
     draft_->localization.reset();
     draft_->references.reset();
     latestReferenceFrame_.reset();

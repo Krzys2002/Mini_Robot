@@ -23,13 +23,14 @@ public:
     [[nodiscard]] bool hasPendingEdit() const;
     // Append unique image/world pairs as a batch. Return zero if the batch won't fit or an entry is open.
     std::size_t appendPoints(const std::vector<ExtrinsicReference>& points, double surfaceHeightMeters);
+    void setPoints(std::vector<ExtrinsicReference> points);
 
 signals:
     void edited();
 
 private:
     [[nodiscard]] QStringList entrySnapshot() const;
-    void resetEntry();
+    void resetEntry(bool focusEntry = true);
     void refreshActions();
     void refreshList();
     void commitPoint();

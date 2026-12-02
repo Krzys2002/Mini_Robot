@@ -67,8 +67,11 @@ points. It does not establish a safe extrapolation region or permission to contr
 6. Select **Calculate** and review fit and held-out RMS/maximum errors in metres.
    Compare errors to the experiment's accuracy requirement. Four exact
    correspondences can fit closely even when measurements are wrong, and an
-   absent Check set is reported separately. Select **Accept and next** to
-   install the reviewed transform and open **Robot**.
+   absent Check set is reported separately. Optionally open **Camera survey for
+   Robot calibration**, enter the measured survey, and select **Apply camera
+   survey**. Robot calibration opens with these values filled in. The survey
+   stays in this session until a Robot estimate is validated and saved.
+   Select **Accept and next** to install the reviewed transform and open **Robot**.
 7. **Save to app library** stores the draft atomically. To reuse a library
    transform, enter its identity in **Workspace** and select **Load from app
    library**. For a named file, choose **Save profile as…** in Tabletop or

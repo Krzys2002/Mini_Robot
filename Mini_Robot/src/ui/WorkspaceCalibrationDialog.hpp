@@ -11,6 +11,7 @@ class QTableWidget;
 class QTreeView;
 class QLabel;
 class QPushButton;
+class QGroupBox;
 
 namespace micro_robot {
 class WorkspaceImageEditor;
@@ -19,6 +20,7 @@ class WorkspaceReferenceModel;
 class WorkspaceBoardPanel;
 class WorkspaceDiagnosticsDialog;
 class WorkspaceDistanceDialog;
+class CameraSurveyEditor;
 
 class WorkspaceCalibrationDialog final : public QDialog {
     Q_OBJECT
@@ -31,8 +33,10 @@ public:
 #endif
     explicit WorkspaceCalibrationDialog(WorkspaceCalibrationController& controller,
                                         QWidget* parent = nullptr);
+    void reject() override;
 
 private:
+    [[nodiscard]] bool confirmSurveyDiscard();
     [[nodiscard]] bool hasGeometryDraft() const;
     void syncFields();
     void refresh();
@@ -66,6 +70,8 @@ private:
     QTreeView* points_{};
     WorkspaceReferenceModel* referenceModel_{};
     WorkspaceBoardPanel* board_{};
+    QGroupBox* cameraSurveyGroup_{};
+    CameraSurveyEditor* cameraSurvey_{};
     QPointer<WorkspaceDiagnosticsDialog> diagnosticsDialog_;
     QPointer<WorkspaceDistanceDialog> distanceDialog_;
     QPushButton* distance_{};

@@ -75,6 +75,7 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
     auto* robotPage = new QScrollArea(tabs);
     robotPage->setWidgetResizable(true);
     const auto& initial = controller.draftProfile();
+    const auto cameraSurvey = controller.cameraSurvey();
     auto* mounts = new RobotMountEditor(initial && initial->localization ? initial->localization->mounts : std::vector<RobotMount>{}, robotPage);
     robotPage->setWidget(mounts);
     const int robotTab = tabs->addTab(robotPage, QStringLiteral("Robot geometry"));
@@ -120,8 +121,8 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
 
     auto* referenceGroup = new QGroupBox(QStringLiteral("Survey reference points"), surveyBody);
     auto* referenceLayout = new QVBoxLayout(referenceGroup);
-    auto* references = new SurveyPointEditor(initial && initial->localization
-        ? initial->localization->survey.references : std::vector<ExtrinsicReference>{}, referenceGroup);
+    auto* references = new SurveyPointEditor(cameraSurvey
+        ? cameraSurvey->references : std::vector<ExtrinsicReference>{}, referenceGroup);
     auto* importTabletop = new QPushButton(QStringLiteral("Import tabletop points…"), referenceGroup);
     importTabletop->setObjectName(QStringLiteral("importTabletopSurveyPoints"));
     importTabletop->setAutoDefault(false);
@@ -217,8 +218,8 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
     auto* next = button("Accept and next", "robotCalibrationNext");
     for (auto* action : {save, saveFile, next}) action->setVisible(guided);
 
-    if (initial && initial->localization) {
-        const auto& survey = initial->localization->survey;
+    if (cameraSurvey) {
+        const auto& survey = *cameraSurvey;
         CalibrationForm::setValue(surface, survey.surfaceHeightMeters);
         CalibrationForm::setValue(board, survey.boardThicknessMeters);
         CalibrationForm::setValue(backing, survey.backingThicknessMeters);

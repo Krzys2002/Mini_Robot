@@ -38,6 +38,9 @@ public:
     void setExtrinsicsSolver(std::unique_ptr<IExtrinsicsSolver> solver);
     // GUI-thread draft operations; active geometry changes only on explicit Activate.
     void localizationInputsChanged();
+    [[nodiscard]] std::shared_ptr<const ExtrinsicSurvey> cameraSurvey() const { return cameraSurvey_; }
+    // Survey inputs stay in the tabletop draft until a Robot solve validates them.
+    [[nodiscard]] QString stageCameraSurvey(ExtrinsicSurvey survey);
     void calculateLocalization(ExtrinsicSolveInput input);
     void configureReferences(ReferenceConfiguration configuration);
     void receiveReferenceFrame(ReferenceFramePtr frame);
@@ -152,6 +155,7 @@ private:
     std::shared_ptr<IWorkspaceHomographySolver> solver_;
     std::shared_ptr<IExtrinsicsSolver> extrinsicsSolver_;
     std::optional<ElevatedLocalization> lastLocalizationDraft_;
+    std::shared_ptr<const ExtrinsicSurvey> cameraSurvey_;
     ReferenceFramePtr latestReferenceFrame_;
     std::string pendingReferenceRevision_;
     bool localizationValidationRequired_{}; // Retained retry geometry is not an activatable/savable result.

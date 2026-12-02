@@ -51,6 +51,7 @@ void WorkspaceCalibrationController::invalidate(bool clearFrame)
     latestReferenceFrame_.reset(); pendingReferenceRevision_.clear(); localizationValidationRequired_=false;
     ++generation_;
     draft_.reset();
+    cameraSurvey_.reset();
     if (clearFrame) {
         lastLocalizationDraft_.reset();
         ++referencesRevision_;
@@ -344,6 +345,7 @@ void WorkspaceCalibrationController::calculate()
     const auto acquisition = acquisitionSnapshot(input.profile);
     const auto generation = ++generation_;
     draft_.reset();
+    cameraSurvey_.reset();
     localizationValidationRequired_=false;
     busy_ = true;
     publish(QStringLiteral("Calculating image-to-world homography…"));
@@ -572,6 +574,8 @@ void WorkspaceCalibrationController::load(const QString& file)
                         ++referencesRevision_;
                         draft_ = std::move(result.profile);
                         lastLocalizationDraft_ = draft_->localization;
+                        if (draft_->localization)
+                            cameraSurvey_ = std::make_shared<const ExtrinsicSurvey>(draft_->localization->survey);
                         workspaceId_ = QString::fromStdString(draft_->workspaceId);
                         bounds_ = draft_->bounds;
                         frameId_ = draft_->frameId;

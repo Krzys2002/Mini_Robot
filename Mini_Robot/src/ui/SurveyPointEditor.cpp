@@ -189,7 +189,14 @@ QStringList SurveyPointEditor::snapshot() const
     return values;
 }
 
-void SurveyPointEditor::resetEntry()
+void SurveyPointEditor::setPoints(std::vector<ExtrinsicReference> points)
+{
+    points_ = std::move(points);
+    refreshList();
+    resetEntry(false);
+}
+
+void SurveyPointEditor::resetEntry(bool focusEntry)
 {
     {
         const QSignalBlocker role(role_), u(u_), v(v_), x(x_), y(y_), z(z_);
@@ -204,7 +211,7 @@ void SurveyPointEditor::resetEntry()
     entryBaseline_ = entrySnapshot();
     error_->hide();
     refreshActions();
-    role_->setFocus();
+    if (focusEntry) role_->setFocus();
     emit edited();
 }
 

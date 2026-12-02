@@ -343,6 +343,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/ReferenceRegistryEditor.hpp ui/ReferenceRegistryEditor.cpp
         ui/RobotMountEditor.hpp ui/RobotMountEditor.cpp
         ui/SurveyPointEditor.hpp ui/SurveyPointEditor.cpp
+        ui/CameraSurveyEditor.hpp ui/CameraSurveyEditor.cpp
         ui/ElevatedLocalizationDialog.cpp
         ui/ElevatedLocalizationDialog.hpp
         ui/WorkspaceCalibrationDialog.cpp

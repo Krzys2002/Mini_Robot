@@ -1,5 +1,6 @@
 #include "ui/WorkspaceCalibrationDialog.hpp"
 #include "ui/CalibrationForm.hpp"
+#include "ui/CameraSurveyEditor.hpp"
 #include "ui/ProfileFileDialog.hpp"
 #include "ui/CalibrationImageView.hpp"
 #include "ui/WorkspaceDiagnosticsDialog.hpp"
@@ -12,6 +13,7 @@
 #include <QScrollBar>
 #include <QMessageBox>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QKeyEvent>
 #include <QTreeView>
 #include <QComboBox>
@@ -157,6 +159,17 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     connect(points_->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &WorkspaceCalibrationDialog::refreshReferenceRemoval);
     layout->addWidget(referenceTools_);
+    cameraSurveyGroup_ = new QGroupBox(QStringLiteral("Camera survey for Robot calibration"), body);
+    cameraSurveyGroup_->setObjectName(QStringLiteral("workspaceCameraSurveyGroup"));
+    cameraSurveyGroup_->setCheckable(true);
+    cameraSurveyGroup_->setChecked(false);
+    auto* surveyLayout = new QVBoxLayout(cameraSurveyGroup_);
+    cameraSurvey_ = new CameraSurveyEditor(controller_, cameraSurveyGroup_);
+    surveyLayout->addWidget(cameraSurvey_);
+    cameraSurvey_->hide();
+    cameraSurveyGroup_->hide();
+    connect(cameraSurveyGroup_, &QGroupBox::toggled, cameraSurvey_, &QWidget::setVisible);
+    layout->addWidget(cameraSurveyGroup_);
     message_ = new QLabel(this); message_->setObjectName("workspaceMessage");
     message_->setTextFormat(Qt::PlainText); message_->setWordWrap(true);
     connect(referenceModel_, &WorkspaceReferenceModel::editRejected, message_, &QLabel::setText);
@@ -279,7 +292,8 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
                     : QStringLiteral("Accepting this profile also activates its Robot calibration.");
             }
             if (!warning.isEmpty() && !confirmCalibrationLoss(this, "Accept tabletop calibration", warning)) return;
-            if (controller_.canActivate()) {
+            if (confirmSurveyDiscard() && controller_.canActivate()) {
+                cameraSurvey_->discardEdits();
                 controller_.activate();
                 accept();
             }
@@ -301,7 +315,7 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     });
     connect(calculate_,&QPushButton::clicked,this,[this] {
         if (controller_.draftProfile() &&
-            !confirmCalibrationLoss(this, "Recalculate transform", "This replaces the current draft transform and any attached robot or reference calibration.")) return;
+            !confirmCalibrationLoss(this, "Recalculate transform", "This replaces the current draft transform, camera survey, and any attached robot or reference calibration.")) return;
         controller_.calculate();
     });
     connect(verify_,&QPushButton::clicked,&controller_,&WorkspaceCalibrationController::verify);
@@ -336,6 +350,20 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     for (auto* action : findChildren<QPushButton*>()) action->setAutoDefault(false);
     refresh();
 }
+bool WorkspaceCalibrationDialog::confirmSurveyDiscard()
+{
+    return !cameraSurvey_->hasPendingEdits()
+        || confirmCalibrationLoss(this, "Discard camera survey edits?",
+            "Apply the edits to keep them in this calibration session. Continuing discards unapplied edits.");
+}
+
+void WorkspaceCalibrationDialog::reject()
+{
+    if (!confirmSurveyDiscard()) return;
+    cameraSurvey_->discardEdits();
+    QDialog::reject();
+}
+
 void WorkspaceCalibrationDialog::setStage(Stage stage)
 {
     stage_ = stage;
@@ -353,6 +381,7 @@ void WorkspaceCalibrationDialog::setStage(Stage stage)
     points_->setVisible(!workspace);
     board_->setVisible(!workspace);
     referenceTools_->setVisible(!workspace);
+    cameraSurveyGroup_->setVisible(tabletop);
     localization_->hide();
     surveyedReferences_->hide();
     calculate_->setVisible(!workspace);
