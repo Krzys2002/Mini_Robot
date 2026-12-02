@@ -1,5 +1,6 @@
 #pragma once
 
+#include "world/ObstacleMapFile.hpp"
 #include "world/WorldSnapshot.hpp"
 
 #include <cstddef>
@@ -29,6 +30,20 @@ struct ObstacleEditResult {
     std::optional<ObstacleGeometryError> geometryError; // Set for InvalidGeometry.
 
     [[nodiscard]] explicit operator bool() const noexcept { return status == ObstacleEditStatus::Applied; }
+};
+
+enum class ObstacleLoadStatus {
+    Applied,
+    NoWorkspaceFrame, // No installed frame to bind the loaded map to.
+    WrongFrame,       // Map frame ID or bounds differ from the installed frame.
+    InvalidMap,       // validateObstacleMap() failed; see error.
+};
+
+struct ObstacleLoadResult {
+    ObstacleLoadStatus status;
+    std::string error; // Empty when Applied.
+
+    [[nodiscard]] explicit operator bool() const noexcept { return status == ObstacleLoadStatus::Applied; }
 };
 
 // One authoritative registry, used on its owning thread. No background work,
@@ -96,6 +111,13 @@ public:
     [[nodiscard]] std::size_t obstacleCount() const noexcept { return obstacles_.size(); }
     [[nodiscard]] std::uint64_t obstacleRevision() const noexcept { return obstacleRevision_; }
     [[nodiscard]] ObstacleSet obstacles() const;
+
+    // Explicit save/load (owner thread). obstacleMap() is absent without a frame.
+    // loadObstacles() replaces every obstacle at once or, on any failure, nothing.
+    // Loaded IDs are kept and the allocator advances to at least the map's
+    // nextObstacleId (never backwards), so later adds cannot collide with them.
+    [[nodiscard]] std::optional<ObstacleMap> obstacleMap() const;
+    [[nodiscard]] ObstacleLoadResult loadObstacles(const ObstacleMap& map);
 
 private:
     [[nodiscard]] std::optional<ObstacleFrame> obstacleFrame() const;
