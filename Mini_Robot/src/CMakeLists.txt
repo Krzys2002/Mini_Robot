@@ -179,6 +179,7 @@ add_library(micro_robot_world STATIC
     world/ObstacleContours.hpp
     world/ObstacleContours.cpp
     world/DetectedOccupancy.hpp
+    world/RobotBody.hpp
     world/OccupancyGrid.hpp
     world/OccupancyGrid.cpp
     world/OccupancyMap.hpp
@@ -213,7 +214,9 @@ micro_robot_platform_boundary(micro_robot_tracking)
 
 # Exact temporal filter for sensor-neutral obstacle evidence (#95 95a): integer
 # hysteresis per cell; owner-thread, Qt- and OpenCV-free, no world-model writes.
-add_library(micro_robot_obstacle_tracking STATIC tracking/ObstacleTracker.hpp tracking/ObstacleTracker.cpp)
+add_library(micro_robot_obstacle_tracking STATIC
+    tracking/ObstacleTracker.hpp tracking/ObstacleTracker.cpp
+    tracking/RobotMasking.hpp tracking/RobotMasking.cpp)
 target_link_libraries(micro_robot_obstacle_tracking PUBLIC micro_robot_world micro_robot_obstacle_detection)
 micro_robot_target_defaults(micro_robot_obstacle_tracking)
 micro_robot_platform_boundary(micro_robot_obstacle_tracking)
