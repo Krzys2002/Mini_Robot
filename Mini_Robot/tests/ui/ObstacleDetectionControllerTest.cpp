@@ -420,10 +420,23 @@ TEST(ObstacleDetectionControllerTest, ReportsMissingCalibrationAndBatchSupport)
     ObstacleDetectionController legacy{std::move(scripted), std::make_shared<const test::LegacyUndistorter>(),
                                        enabledSettings()};
     legacy.setCalibration(overheadProfile());
+    // Before a frame binds the source a capture request is ignored.
+    legacy.requestBackgroundCapture();
+    EXPECT_EQ(legacy.diagnostics().background, BackgroundState::None);
     legacy.receiveMatched(QStringLiteral("camera-a"), frameAt(1, 1s), {});
     legacy.requestBackgroundCapture();
     legacy.receiveMatched(QStringLiteral("camera-a"), frameAt(2, 2s), {});
     ASSERT_TRUE(until([&] { return legacy.status().contains(QStringLiteral("pixel-to-cell")); }));
+    EXPECT_EQ(detector->captures, 0);
+    EXPECT_EQ(legacy.diagnostics().background, BackgroundState::None);
+    // A new request retries the map once instead of waiting forever.
+    legacy.requestBackgroundCapture();
+    EXPECT_EQ(legacy.diagnostics().background, BackgroundState::CapturePending);
+    legacy.receiveMatched(QStringLiteral("camera-a"), frameAt(3, 3s), {});
+    ASSERT_TRUE(until([&] {
+        return legacy.diagnostics().background == BackgroundState::None
+            && legacy.status().contains(QStringLiteral("pixel-to-cell"));
+    }));
     EXPECT_EQ(detector->captures, 0);
     legacy.shutdown();
     ASSERT_TRUE(until([&] { return legacy.isStopped(); }));
