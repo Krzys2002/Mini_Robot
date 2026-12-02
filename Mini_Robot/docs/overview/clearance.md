@@ -1,12 +1,18 @@
 # Clearance and collision queries
 
-Source: [ClearanceField.hpp](../../src/planning/ClearanceField.hpp) and
-[CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp) (Qt-free, in
-`micro_robot_planning`). #91 task 91a turns a blocked-cell layer on an
+Source: [ClearanceField.hpp](../../src/planning/ClearanceField.hpp),
+[CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp) and
+[PlanningMap.hpp](../../src/planning/PlanningMap.hpp) (Qt-free, in
+`micro_robot_planning`), plus
+[PlanningMapController.hpp](../../src/app/PlanningMapController.hpp) (Qt Core,
+in `micro_robot_desktop_controller`).
+
+#91 task 91a turns a blocked-cell layer on an
 [occupancy-grid layout](world-model.md#occupancy-grid) into a conservative
-clearance field and one shared collision rule for robot-centre geometry. A\*
-(#92) and post-processing (#93) are separate issues. Nothing here plans a path or
-drives a robot.
+clearance field and one shared collision rule for robot-centre geometry. Task
+91b composes immutable [planning maps](#planning-map-publication) from the world
+model on a map-build worker. A\* (#92) and post-processing (#93) are separate
+issues. Nothing here plans a path or drives a robot.
 
 ## Footprint
 
@@ -22,7 +28,11 @@ A robot centre is admissible when its clearance is at least
 | Radius finite, positive and at most `kMaxRobotRadiusMeters` (0.5 m) | `InvalidRadius` |
 | Margin finite, non-negative and at most `kMaxSafetyMarginMeters` (0.5 m) | `InvalidSafetyMargin` |
 
-The footprint values themselves are not measured yet (#238). The disc must
+The desktop reads the footprint from `[robot_footprint]` `radius_m` and
+`safety_margin_m` ([configuration](configuration.md)). The provisional
+defaults, 36 mm and 10 mm, come from the case bounding box (about 50 × 51 mm),
+not from a measured robot. The footprint values themselves are not measured yet
+(#238). The disc must
 contain the whole chassis, so a measured footprint must also account for the
 rotation centre.
 
@@ -136,6 +146,56 @@ is never reported as clear.
 Any robot-centre polyline whose segments `segment` accepts keeps the configured
 clearance at every point. That is how a #92 path will be validated.
 
+## Planning map publication
+
+`PlanningMap::build(obstacles, spec)` composes one frame's raster views into an
+immutable map, published as `shared_ptr<const PlanningMap>`:
+
+- `occupancy()` is the original grid: the 90b `OccupancyMap` with manual and
+  boundary provenance. Detected obstacles (#94/#95) will add their own
+  provenance and Unknown cells to this raster.
+- `blocked()` marks every non-Free cell, so Unknown cells will block too.
+- `clearance()` is the one `ClearanceField` built from `blocked()`.
+- `inflated(footprint)` is the configuration-space grid for any footprint, and
+  `checker(footprint, discs)` returns the shared collision rule, which keeps the
+  field alive.
+
+Build errors are `OccupancyMap`'s (`NoObstacleFrame`, `InvalidLayout`,
+`ObstacleOutsideBounds`).
+
+`PlanningMapKey` (frame ID, bounds, obstacle revision, grid spec) is everything
+the cells depend on. Robot poses, tracking and an identical obstacle change
+(which `WorldModel` applies without advancing the revision) leave the key alone.
+Footprints are not in the key, because the field serves every footprint.
+
+**Map-build worker.** `PlanningMapController` runs on the owner thread and builds
+on its own `QThread`, independent of any planner. It holds the grid spec
+(`kDefaultGridCellSizeMeters`) and the configured footprint.
+
+- `update(obstacleSet)` takes a value copy of `WorldModel::obstacles()` and never
+  touches the model. The desktop calls it whenever the obstacle editor reports a
+  frame sync or an applied edit.
+- **Same key:** metadata only. The current map stays published and nothing is
+  rebuilt.
+- **New key:** `current()` becomes null at once, so nothing keeps using geometry
+  that no longer matches the world, until the new map arrives.
+- **No frame:** the map is dropped.
+- **Coalescing:** one build runs and at most one pending build waits; a newer key
+  replaces the pending one. A result whose key was superseded while it ran is
+  discarded (`discardedBuilds()`), never published.
+- The worker also derives the inflated grid for the configured footprint
+  (`currentInflated()`) and counts blocked and inflated cells. `status()` reports
+  dimensions, cell size, those counts, the footprint and the obstacle revision,
+  or why the map is unavailable. A failed key is not retried until the key
+  changes.
+- `shutdown()` drops the queued build and any in-flight result. The worker
+  finishes the running build and then stops (`stopped()`, `isStopped()`). The
+  desktop includes it in the shutdown sequence.
+
+Nothing consumes the published map yet; A\* (#92) will. The desktop does not
+draw the inflated grid. The obstacle editor's debug layer still shows the raw
+draft raster.
+
 ## Tests
 
 [Clearance field tests](../../tests/planning/ClearanceFieldTest.cpp) cover:
@@ -166,6 +226,28 @@ clearance at every point. That is how a #92 path will be validated.
 - the margin counted once for discs;
 - exact arc points for straight, circular and reversing motion;
 - both arc endpoints and the half-spacing bound.
+
+[Planning map tests](../../tests/planning/PlanningMapTest.cpp) cover:
+
+- the original grid equal to the 90b raster;
+- blocked cells, field and inflated grid derived exactly from it;
+- the checker sharing and keeping the field alive;
+- every build error;
+- keys ignoring robot state and identical edits but following geometry, frame
+  and spec.
+
+[Map-build worker tests](../../tests/ui/PlanningMapControllerTest.cpp) use a gated
+builder, so builds are held and released deterministically, without sleeps.
+They cover:
+
+- publication matching a direct build;
+- metadata-only updates without rebuilds or signals;
+- immediate invalidation on new geometry;
+- a burst coalescing to the newest revision with the superseded build discarded;
+- frame loss with a build in flight;
+- shutdown with a running and a queued build, publishing nothing;
+- explicit, non-retried failures;
+- invalid footprints.
 
 Deliberate mutations caught by these tests:
 

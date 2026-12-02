@@ -30,6 +30,8 @@ void expectDefaults(const ApplicationConfig& config)
     EXPECT_EQ(config.logging.filePath, defaults.logging.filePath);
     EXPECT_EQ(config.logging.controlRunDirectory, defaults.logging.controlRunDirectory);
     EXPECT_EQ(config.robot.id, defaults.robot.id);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.radiusMeters, defaults.robotFootprint.radiusMeters);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.safetyMarginMeters, defaults.robotFootprint.safetyMarginMeters);
     EXPECT_EQ(config.camera.capture.resolution, defaults.camera.capture.resolution);
     EXPECT_EQ(config.simulation.updateInterval, defaults.simulation.updateInterval);
     EXPECT_EQ(config.simulation.cameraFrameInterval, defaults.simulation.cameraFrameInterval);
@@ -54,6 +56,8 @@ TEST(ConfigDefaultsTest, MatchCurrentApplicationBehavior)
     EXPECT_TRUE(config.logging.fileEnabled);
     EXPECT_TRUE(config.logging.filePath.empty());
     EXPECT_EQ(config.robot.id, RobotId{1});
+    EXPECT_DOUBLE_EQ(config.robotFootprint.radiusMeters, 0.036);
+    EXPECT_DOUBLE_EQ(config.robotFootprint.safetyMarginMeters, 0.010);
     EXPECT_FALSE(config.camera.capture.resolution);
     EXPECT_EQ(config.simulation.updateInterval, 100ms);
     EXPECT_EQ(config.simulation.cameraFrameInterval, 33ms);
@@ -77,6 +81,9 @@ TEST(ConfigParseTest, ReadsEverySetting)
         "control_run_directory = /tmp/robot exports\n"
         "[robot]\n"
         "id = 42\n"
+        "[robot_footprint]\n"
+        "radius_m = 0.03\n"
+        "safety_margin_m = 0\n"
         "[camera]\n"
         "resolution = 1280x720\n"
         "[simulation]\n"
@@ -91,6 +98,8 @@ TEST(ConfigParseTest, ReadsEverySetting)
     EXPECT_EQ(result.config.logging.filePath, "/tmp/robot logs/run.log");
     EXPECT_EQ(result.config.logging.controlRunDirectory, "/tmp/robot exports");
     EXPECT_EQ(result.config.robot.id, RobotId{42});
+    EXPECT_DOUBLE_EQ(result.config.robotFootprint.radiusMeters, 0.03);
+    EXPECT_DOUBLE_EQ(result.config.robotFootprint.safetyMarginMeters, 0.0);
     EXPECT_EQ(result.config.camera.capture.resolution, (CameraResolution{1280, 720}));
     EXPECT_EQ(result.config.simulation.updateInterval, 20ms);
     EXPECT_EQ(result.config.simulation.cameraFrameInterval, 50ms);
@@ -575,6 +584,20 @@ TEST(ConfigLoaderTest, VisualControlTuningIsConfigurableAndRelationshipsAreValid
             std::string{"[visual_control]\nposition_gain_per_s="} + value, "test.ini");
         EXPECT_FALSE(invalid.diagnostics.empty());
         EXPECT_DOUBLE_EQ(invalid.config.visualControl.positionGainPerSecond, 1.0);
+    }
+}
+
+TEST(ConfigLoaderTest, RobotFootprintRejectsInvalidDistances)
+{
+    for (const auto value : {"0", "-0.01", "nan", "inf", "0.03junk"}) {
+        const auto invalid = micro_robot::parseConfig(std::string{"[robot_footprint]\nradius_m = "} + value, "test.ini");
+        EXPECT_FALSE(invalid.diagnostics.empty()) << value;
+        EXPECT_DOUBLE_EQ(invalid.config.robotFootprint.radiusMeters, 0.036);
+    }
+    for (const auto value : {"-0.001", "nan", "-inf", "junk"}) {
+        const auto invalid = micro_robot::parseConfig(std::string{"[robot_footprint]\nsafety_margin_m = "} + value, "test.ini");
+        EXPECT_FALSE(invalid.diagnostics.empty()) << value;
+        EXPECT_DOUBLE_EQ(invalid.config.robotFootprint.safetyMarginMeters, 0.010);
     }
 }
 
