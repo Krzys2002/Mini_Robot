@@ -92,6 +92,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         main.cpp
         calibration/QtCalibrationProfileStoreTest.cpp
         calibration/QtWorkspaceProfileStoreTest.cpp
+        world/QtObstacleMapStoreTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
@@ -114,7 +115,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     micro_robot_target_defaults(micro_robot_calibration_audit)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     target_link_libraries(micro_robot_tests PRIVATE
-        micro_robot_ui micro_robot_simulation micro_robot_camera_discovery micro_robot_calibration_profiles GTest::gtest Qt6::Test
+        micro_robot_ui micro_robot_simulation micro_robot_camera_discovery micro_robot_calibration_profiles micro_robot_obstacle_store
+        GTest::gtest Qt6::Test
     )
     if(TARGET micro_robot_camera_v4l2)
         target_sources(micro_robot_tests PRIVATE camera/V4l2CameraTest.cpp)
@@ -226,7 +228,8 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/vision/RobotObservationLabels.cmake")
 
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
-    world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp)
+    world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
+    world/ObstacleMapFileTest.cpp)
 target_link_libraries(micro_robot_world_tests PRIVATE
     micro_robot_world micro_robot_tracking micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_world_tests)

@@ -177,4 +177,25 @@ std::optional<Obstacle> WorldModel::obstacle(ObstacleId id) const
 
 ObstacleSet WorldModel::obstacles() const { return {obstacleFrame(), obstacleRevision_, obstacles_}; }
 
+std::optional<ObstacleMap> WorldModel::obstacleMap() const
+{
+    const auto frame = obstacleFrame();
+    if (!frame) return std::nullopt;
+    return ObstacleMap{frame->frameId, frame->bounds, nextObstacleId_, obstacles_};
+}
+
+ObstacleLoadResult WorldModel::loadObstacles(const ObstacleMap& map)
+{
+    const auto frame = obstacleFrame();
+    if (!frame) return {ObstacleLoadStatus::NoWorkspaceFrame, "No workspace frame is installed."};
+    if (map.frameId != frame->frameId || !(map.bounds == frame->bounds))
+        return {ObstacleLoadStatus::WrongFrame, "Obstacle map belongs to another workspace frame or extent."};
+    if (auto error = validateObstacleMap(map); !error.empty())
+        return {ObstacleLoadStatus::InvalidMap, std::move(error)};
+    obstacles_ = map.obstacles;
+    nextObstacleId_ = std::max(nextObstacleId_, map.nextObstacleId);
+    ++obstacleRevision_;
+    return {ObstacleLoadStatus::Applied, {}};
+}
+
 } // namespace micro_robot
