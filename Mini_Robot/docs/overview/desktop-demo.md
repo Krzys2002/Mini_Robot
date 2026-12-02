@@ -55,8 +55,10 @@ for identifiers, replacement rules, logging, and manual checks.
    in the top-down view or, with the tool active, on the calibrated preview.
    **Select**, **Redraw selected** and **Delete selected** edit existing
    obstacles; **Save map**/**Load map** are explicit. **Tool off** returns
-   preview clicks to targets and paths. See
-   [operator editing](world-model.md#operator-editing).
+   preview clicks to targets and paths. **Grid 5 mm**/**Grid 10 mm** tints
+   the cells the draft occupies in the top-down view, by provenance (debug only).
+   See [operator editing](world-model.md#operator-editing) and the
+   [occupancy grid](world-model.md#occupancy-grid).
 8. Closing the last window requests backend shutdown and keeps the event loop
    running until camera stop and simulated transport disconnect complete, then
    stops the timer and destroys objects in dependency-safe order.
