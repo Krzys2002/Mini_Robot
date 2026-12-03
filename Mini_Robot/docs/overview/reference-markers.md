@@ -9,9 +9,16 @@ monitoring reliability and camera-loaded throughput remain unverified.
 
 ## Commission a registry
 
-Start with a compatible, measured height-aware draft and per-robot mounts. In
-Workspace calibration open **Surveyed references / drift monitoring…**. Paste
-one measured marker per line using decimal points:
+Accept Robot calibration with measured per-robot mounts, then open **Reference
+calibration**. In **Marker geometry**, choose **Add marker** and select Fit,
+Check, or Monitor. Enter the measured dimensions, survey details, and four
+world X/Y corner pairs. Use **Edit selected** or **Remove selected** to update
+the list. Set the detection limits and record shared survey limitations in
+**Monitoring policy**.
+
+For existing survey records, **Import survey rows** accepts one measured marker
+per line in the following format. Use decimal points. Confirming the import
+replaces the entries in the editor.
 
 ```
 Fit|Check|Monitor id height_m black_edge_m standard_uncertainty_m independent_0_or_1 "installation_revision" "survey_revision" "method/evidence_ID" x0_m y0_m x1_m y1_m x2_m y2_m x3_m y3_m
@@ -68,8 +75,11 @@ row per registry member, including **Included**, **Missing/occluded**,
 Raw and once-undistorted native pixels remain reviewable. No preview coordinates,
 image resizing, stale placement inference, or extra image queue is used.
 
-Use **Fit latest references**, review the result, then explicitly **Activate**
-and **Save** in Workspace calibration. Acquisition must be from the last two
+Use **Fit latest references** and inspect the fit and detection evidence in
+**Review**. Use **Save to library** or **Save as…** to store the reviewed profile,
+then choose **Accept and finish** to activate it. When opening the editor from
+Workspace calibration, use the Workspace window's **Activate** and **Save**
+actions. Acquisition must be from the last two
 seconds, the exact K/distortion/resolution/camera and current world/registry
 revision. Edits and source changes fence late observations and solver results.
 The frozen commissioning snapshot records source calibration revision and input
@@ -156,7 +166,7 @@ v3 tabletop/v4 localization semantics. Older software cannot read v5: retain
 old profiles and sidecars for rollback.
 
 Capacity is 32 references (128 detected corners) with a bounded 128 KiB runtime
-profile. Oversized imports fail atomically; pasted rows are not truncated. V3
+profile. The editor rejects an oversized import and keeps the existing list. V3
 manual/chessboard acquisition sidecars remain immutable and separate. Exact
 legacy tabletop binding comparisons strip both derived localization and reference
 extensions, preserving old records byte-for-byte. Changing K/resolution/frame/H

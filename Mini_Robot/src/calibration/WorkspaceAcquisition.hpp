@@ -55,6 +55,10 @@ struct WorkspaceAcquisitionLoadOutcome {
 struct WorkspaceBoardGeneration { std::vector<WorkspaceCorrespondence> points; std::string error; };
 [[nodiscard]] WorkspaceBoardGeneration generateWorkspaceBoard(const WorkspaceBoardPlacement& placement, std::optional<WorkspaceBounds> bounds = {});
 [[nodiscard]] std::string validateWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record);
+// Uses a validated record's native undistorted pixels and measured corner surface height.
+// Check candidates require separate Check-only detections and an absolute measured anchor.
+// The operator must confirm survey independence and unchanged camera placement before use.
+[[nodiscard]] std::vector<ExtrinsicReference> tabletopSurveyCandidates(const WorkspaceAcquisitionRecord& record);
 // Canonical strict format, no raster storage. Caller must retain physical evidence separately.
 [[nodiscard]] std::string serializeWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record);
 [[nodiscard]] WorkspaceAcquisitionLoadOutcome parseWorkspaceAcquisition(std::string_view text);

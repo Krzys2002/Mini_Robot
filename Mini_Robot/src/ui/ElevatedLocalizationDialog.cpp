@@ -1,103 +1,240 @@
 #include "ui/ElevatedLocalizationDialog.hpp"
+#include "ui/CalibrationForm.hpp"
+#include "ui/ProfileFileDialog.hpp"
+#include "ui/RobotMountEditor.hpp"
+
 #include <QCheckBox>
-#include <QDoubleSpinBox>
-#include <QFormLayout>
 #include <QLabel>
-#include <QLineEdit>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTabWidget>
 #include <QUuid>
 #include <QVBoxLayout>
-#include <iomanip>
-#include <limits>
-#include <locale>
-#include <sstream>
+
+#include <algorithm>
 
 namespace micro_robot {
-ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationController& controller,QWidget* parent):QDialog(parent) {
-    setWindowTitle("Elevated tag / axle-body localization"); resize(800,740);
-    auto* outer=new QVBoxLayout(this); auto* scroll=new QScrollArea(this); scroll->setWidgetResizable(true);
-    auto* body=new QWidget(scroll); auto* layout=new QVBoxLayout(body); scroll->setWidget(body); outer->addWidget(scroll);
-    auto* help=new QLabel("Load or calculate the tabletop draft first. Supply measured references in that exact signed world frame. "
-        "Pixels must be undistorted native-K coordinates from the matching camera/resolution. World +Z points above the table. "
-        "Fit and independently surveyed Check points must cover both axes; Check rows are held out. "
-        "A planar fit alone does not validate physical accuracy. Unknown geometry produces no corrected body pose.",body);
-    help->setWordWrap(true); layout->addWidget(help);
-    auto* form=new QFormLayout; layout->addLayout(form);
-    auto spin=[&](const char* name,const char* label,double value,double maximum) {
-        auto* w=new QDoubleSpinBox(body); w->setObjectName(name); w->setDecimals(6); w->setRange(0,maximum); w->setValue(value); form->addRow(label,w); return w;
-    };
-    // These bounds are presentation capacity, not claims about measured hardware.
-    auto* surface=spin("referenceSurfaceHeight","Measured corner-surface z (m)",0,MaximumSurveyEntryMeters);
-    auto* board=spin("referenceBoardThickness","Measured board thickness (m)",0,MaximumSurveyEntryMeters);
-    auto* backing=spin("referenceBackingThickness","Measured backing thickness (m)",0,MaximumSurveyEntryMeters);
-    auto* pixelLimit=spin("extrinsicPixelLimit","Maximum reference reprojection error (px)",DefaultExtrinsicPixelLimit,MaximumSurveyPixelLimit);
-    auto* axisLimit=spin("extrinsicAxisLimit","Maximum held-out error on each axis (m)",DefaultExtrinsicAxisLimitMeters,MaximumSurveyEntryMeters);
-    auto* method=new QLineEdit(body); method->setObjectName("extrinsicSurveyMethod"); method->setMaxLength(static_cast<int>(MaximumGeometryNoteBytes));
-    form->addRow("Survey method / independent evidence ID",method);
-    auto* refsLabel=new QLabel("References: one row per point, Fit or Check, then u_px v_px x_m y_m (maximum 256). "
-        "Surface z above applies to all rows, including board/backing. Do not import a mixed-height survey.",body);
-    refsLabel->setWordWrap(true); layout->addWidget(refsLabel);
-    auto* references=new QPlainTextEdit(body); references->setObjectName("extrinsicReferences");
-    references->setPlaceholderText("Fit  u_px v_px x_m y_m\nCheck u_px v_px x_m y_m"); layout->addWidget(references);
-    auto* mountsLabel=new QLabel("Mounts: RobotId height_m body_forward_m body_left_m body_heading_rad \"mount_revision\" \"measurement_method\". "
-        "Offsets go from tag centre to axle/body centre in tag-heading axes (+forward, +left). Identity mapping stays separate. "
-        "All tag corners, tag centre and body centre must lie in the workspace; this does not check body footprint or control clearance.",body);
-    mountsLabel->setWordWrap(true); layout->addWidget(mountsLabel);
-    auto* mounts=new QPlainTextEdit(body); mounts->setObjectName("robotMounts");
-    mounts->setPlaceholderText("0 0.050 0.000 0.000 0.000 \"mount-A\" \"measured with calipers\""); layout->addWidget(mounts);
-    auto* confirmed=new QCheckBox("I measured the surface/thicknesses and mounts, and surveyed Check points independently.",body);
-    confirmed->setObjectName("surveyMeasurementsConfirmed"); layout->addWidget(confirmed);
-    auto* status=new QLabel(controller.message(),body); status->setWordWrap(true); status->setTextFormat(Qt::PlainText); layout->addWidget(status);
-    auto* actions=new QHBoxLayout; outer->addLayout(actions);
-    auto* calculate=new QPushButton("Estimate and validate draft",this); calculate->setObjectName("estimateExtrinsics"); actions->addWidget(calculate);
-    auto* close=new QPushButton("Close",this); actions->addWidget(close);
-    if (controller.draftProfile() && controller.draftProfile()->localization) {
-        const auto& e=*controller.draftProfile()->localization; const auto& s=e.survey;
-        surface->setValue(s.surfaceHeightMeters); board->setValue(s.boardThicknessMeters); backing->setValue(s.backingThicknessMeters);
-        pixelLimit->setValue(s.maximumReprojectionPixels); axisLimit->setValue(s.maximumCheckAxisMeters); method->setText(QString::fromStdString(s.measurementMethod));
-        std::ostringstream points,mountText; points.imbue(std::locale::classic()); mountText.imbue(std::locale::classic());
-        points<<std::setprecision(std::numeric_limits<double>::max_digits10); mountText<<std::setprecision(std::numeric_limits<double>::max_digits10);
-        for (const auto& p:s.references) points<<(p.check?"Check":"Fit")<<' '<<p.image.u<<' '<<p.image.v<<' '<<p.world.x.value<<' '<<p.world.y.value<<'\n';
-        for (const auto& m:e.mounts) mountText<<m.robotId.value()<<' '<<m.tagHeightMeters<<' '<<m.bodyForwardMeters<<' '<<m.bodyLeftMeters<<' '<<m.bodyHeadingOffsetRadians
-            <<' '<<std::quoted(m.revision)<<' '<<std::quoted(m.measurementMethod)<<'\n';
-        references->setPlainText(QString::fromStdString(points.str())); mounts->setPlainText(QString::fromStdString(mountText.str()));
+namespace {
+QString reviewText(const ElevatedLocalization& geometry)
+{
+    const auto& references = geometry.survey.references;
+    const auto checks = std::count_if(references.begin(), references.end(), [](const auto& point) { return point.check; });
+    QString summary = QStringLiteral("%1 fit points and %2 independent check points passed the configured limits.")
+        .arg(references.size() - static_cast<std::size_t>(checks)).arg(checks);
+    constexpr double MillimetersPerMeter = 1000;
+    for (const auto& mount : geometry.mounts) {
+        summary += QStringLiteral("\n\nRobot %1 · tag height %2 mm").arg(mount.robotId.value())
+            .arg(mount.tagHeightMeters * MillimetersPerMeter);
+        if (mount.cornerGeometry) {
+            const auto& g = *mount.cornerGeometry;
+            summary += QStringLiteral("\nLength %1 mm · width %2 mm\nTracked point from rear-left (%3, %4) mm")
+                .arg(g.lengthMeters * MillimetersPerMeter).arg(g.widthMeters * MillimetersPerMeter)
+                .arg(g.centerXMeters.value_or(g.lengthMeters / 2) * MillimetersPerMeter)
+                .arg(g.centerYMeters.value_or(g.widthMeters / 2) * MillimetersPerMeter);
+        } else {
+            summary += QStringLiteral("\nUses the previously saved tag-to-body offsets.");
+        }
     }
-    auto edited=[&controller,confirmed] { confirmed->setChecked(false); controller.localizationInputsChanged(); };
-    for (auto* w:{surface,board,backing,pixelLimit,axisLimit}) connect(w,&QDoubleSpinBox::valueChanged,this,edited);
-    connect(method,&QLineEdit::textChanged,this,edited);
-    connect(references,&QPlainTextEdit::textChanged,this,edited); connect(mounts,&QPlainTextEdit::textChanged,this,edited);
-    connect(close,&QPushButton::clicked,this,&QDialog::close);
-    auto refresh=[&controller,status,calculate] {
-        status->setText(controller.message()); calculate->setEnabled(!controller.busy() && controller.draftProfile() && controller.draftProfile()->homography.has_value());
+    return summary;
+}
+
+struct RobotCalibrationInputState {
+    QStringList baseline, submitted;
+    std::string pendingRevision, shownReviewRevision;
+    bool dirty{};
+};
+
+} // namespace
+
+ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationController& controller, QWidget* parent, bool guided)
+    : QDialog(parent)
+{
+    setWindowTitle(QStringLiteral("Robot calibration"));
+    resize(860, 800);
+    auto* outer = new QVBoxLayout(this);
+    auto* intro = new QLabel(QStringLiteral("Measure each robot, then estimate and review its geometry using the camera survey from Tabletop."), this);
+    intro->setWordWrap(true);
+    outer->addWidget(intro);
+    auto* tabs = new QTabWidget(this);
+    tabs->setObjectName(QStringLiteral("robotCalibrationTabs"));
+    outer->addWidget(tabs, 1);
+
+    auto* robotPage = new QScrollArea(tabs);
+    robotPage->setWidgetResizable(true);
+    const auto& initial = controller.draftProfile();
+    auto* mounts = new RobotMountEditor(initial && initial->localization ? initial->localization->mounts : std::vector<RobotMount>{}, robotPage);
+    robotPage->setWidget(mounts);
+    const int robotTab = tabs->addTab(robotPage, QStringLiteral("Robot geometry"));
+
+    auto* reviewPage = new QScrollArea(tabs);
+    reviewPage->setWidgetResizable(true);
+    auto* reviewBody = new QWidget(reviewPage);
+    reviewPage->setWidget(reviewBody);
+    auto* reviewLayout = new QVBoxLayout(reviewBody);
+    auto* outdatedReview = new QLabel(QStringLiteral("This is the last validated result. Estimate again to review your edits."), reviewBody);
+    outdatedReview->setWordWrap(true);
+    outdatedReview->hide();
+    reviewLayout->addWidget(outdatedReview);
+    auto* review = new QLabel(QStringLiteral("Estimate a calibration to see the review."), reviewBody);
+    review->setObjectName(QStringLiteral("robotCalibrationReview"));
+    review->setTextFormat(Qt::PlainText);
+    review->setWordWrap(true);
+    reviewLayout->addWidget(review);
+    reviewLayout->addStretch();
+    const int reviewTab = tabs->addTab(reviewPage, QStringLiteral("Review"));
+
+    auto* confirmed = new QCheckBox("I measured the robot and tag placement.", this);
+    confirmed->setObjectName("robotMeasurementsConfirmed");
+    outer->addWidget(confirmed);
+    auto* status = new QLabel(this);
+    status->setObjectName("robotCalibrationStatus");
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    outer->addWidget(status);
+    auto* inputError = new QLabel(this);
+    inputError->setObjectName(QStringLiteral("robotCalibrationInputError"));
+    inputError->setTextFormat(Qt::PlainText);
+    inputError->setWordWrap(true);
+    inputError->hide();
+    outer->addWidget(inputError);
+    const auto showInputError = [inputError](const QString& error) {
+        inputError->setText(error);
+        inputError->setVisible(!error.isEmpty());
     };
-    connect(&controller,&WorkspaceCalibrationController::changed,this,refresh); refresh();
-    connect(calculate,&QPushButton::clicked,this,[=,&controller] {
-        if (!confirmed->isChecked()) { status->setText("Confirm independently measured geometry before estimating."); return; }
-        ExtrinsicSolveInput input; input.revision=QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
-        auto& s=input.survey; s.surfaceHeightMeters=surface->value(); s.boardThicknessMeters=board->value(); s.backingThicknessMeters=backing->value();
-        s.maximumReprojectionPixels=pixelLimit->value(); s.maximumCheckAxisMeters=axisLimit->value(); s.measurementMethod=method->text().toStdString();
-        std::istringstream points{references->toPlainText().toStdString()},mountText{mounts->toPlainText().toStdString()};
-        points.imbue(std::locale::classic()); mountText.imbue(std::locale::classic());
-        std::string line;
-        while (std::getline(points,line)) {
-            if (line.find_first_not_of(" \t\r")==std::string::npos) continue;
-            std::istringstream row{line}; row.imbue(std::locale::classic()); std::string role; ExtrinsicReference p;
-            if (!(row>>role>>p.image.u>>p.image.v>>p.world.x.value>>p.world.y.value) || (role!="Fit" && role!="Check")
-                || !(row>>std::ws).eof() || s.references.size()>=MaximumExtrinsicReferences) { status->setText("Invalid reference row or capacity exceeded. Use Fit/Check u v x y."); return; }
-            p.check=role=="Check"; s.references.push_back(p);
+
+    auto* actions = new QHBoxLayout;
+    outer->addLayout(actions);
+    auto button = [this, actions](const char* text, const char* name) {
+        auto* action = new QPushButton(QString::fromUtf8(text), this);
+        action->setObjectName(QString::fromLatin1(name));
+        action->setAutoDefault(false);
+        actions->addWidget(action);
+        return action;
+    };
+    auto* calculate = button("Estimate calibration", "estimateExtrinsics");
+    auto* save = button("Save to library", "robotCalibrationSave");
+    auto* saveFile = button("Save as…", "robotCalibrationSaveFile");
+    auto* close = button("Close", "robotCalibrationClose");
+    auto* next = button("Accept and next", "robotCalibrationNext");
+    for (auto* action : {save, saveFile, next}) action->setVisible(guided);
+
+    const auto snapshot = [mounts] { return mounts->snapshot(); };
+    const auto state = std::make_shared<RobotCalibrationInputState>();
+    state->baseline = snapshot();
+    hasPendingInput_ = [state] { return state->dirty; };
+    const auto canAccept = [&controller, state] {
+        const auto& draft = controller.draftProfile();
+        return !state->dirty && controller.canActivate() && draft->localization && !draft->localization->mounts.empty();
+    };
+    const auto updateActions = [&controller, state, tabs, calculate, next, save, saveFile, confirmed,
+                                outdatedReview, canAccept] {
+        tabs->setEnabled(!controller.busy());
+        confirmed->setEnabled(!controller.busy());
+        const auto& draft = controller.draftProfile();
+        calculate->setEnabled(!controller.busy() && draft && draft->homography && controller.cameraSurvey());
+        outdatedReview->setVisible(state->dirty && draft && draft->localization);
+        const bool ready = canAccept();
+        next->setEnabled(ready);
+        save->setEnabled(ready && controller.canSave());
+        saveFile->setEnabled(save->isEnabled());
+    };
+    const auto edited = [snapshot, confirmed, state, updateActions, showInputError] {
+        state->dirty = snapshot() != state->baseline;
+        confirmed->setChecked(false);
+        showInputError({});
+        updateActions();
+    };
+    connect(mounts, &RobotMountEditor::edited, this, edited);
+
+    const auto refresh = [&controller, state, updateActions, status, snapshot, tabs, review, reviewTab] {
+        const auto& draft = controller.draftProfile();
+        const auto* result = draft && draft->localization ? &*draft->localization : nullptr;
+        if (!controller.busy() && !state->pendingRevision.empty()) {
+            if (result && result->revision == state->pendingRevision) {
+                state->baseline = std::move(state->submitted);
+                tabs->setCurrentIndex(reviewTab);
+            }
+            state->pendingRevision.clear();
+            state->dirty = snapshot() != state->baseline;
         }
-        while (std::getline(mountText,line)) {
-            if (line.find_first_not_of(" \t\r")==std::string::npos) continue;
-            std::istringstream row{line}; row.imbue(std::locale::classic()); RobotMount m; std::uint64_t id;
-            auto quoted=[&](std::string& value) { row>>std::ws; return row.peek()=='"' && bool(row>>std::quoted(value)); };
-            if (!(row>>id>>m.tagHeightMeters>>m.bodyForwardMeters>>m.bodyLeftMeters>>m.bodyHeadingOffsetRadians)
-                || id>std::numeric_limits<std::uint32_t>::max() || !quoted(m.revision) || !quoted(m.measurementMethod)
-                || !(row>>std::ws).eof() || input.mounts.size()>=MaximumRobotMounts) { status->setText("Invalid mount row or capacity exceeded. Supply SI values, quoted revision and measurement method."); return; }
-            m.robotId=RobotId{static_cast<std::uint32_t>(id)}; input.mounts.push_back(std::move(m));
+        const auto revision = result ? result->revision : std::string{};
+        if (state->shownReviewRevision != revision) {
+            review->setText(result ? reviewText(*result) : QStringLiteral("Estimate a calibration to see the review."));
+            state->shownReviewRevision = revision;
         }
+        QString message;
+        if (!draft || !draft->homography) {
+            message = QStringLiteral("Accept tabletop calibration to estimate robot geometry.");
+        } else if (!controller.cameraSurvey()) {
+            message = QStringLiteral("Apply a camera survey in Tabletop before estimating robot geometry.");
+        } else if (controller.busy() || result || !state->submitted.isEmpty()) {
+            message = controller.message();
+        }
+        if (status->text() != message) status->setText(message);
+        status->setVisible(!message.isEmpty());
+        updateActions();
+    };
+    connect(&controller, &WorkspaceCalibrationController::changed, this, refresh);
+    refresh();
+
+    connect(close, &QPushButton::clicked, this, &ElevatedLocalizationDialog::reject);
+    connect(calculate, &QPushButton::clicked, this, [=, &controller, this] {
+        if (!confirmed->isChecked()) {
+            showInputError(QStringLiteral("Confirm your robot and tag measurements before estimating."));
+            return;
+        }
+        ExtrinsicSolveInput input;
+        const auto mountError = mounts->readMounts(input.mounts);
+        if (!mountError.isEmpty()) {
+            tabs->setCurrentIndex(robotTab);
+            showInputError(mountError);
+            return;
+        }
+        const auto survey = controller.cameraSurvey();
+        const auto& draft = controller.draftProfile();
+        if (!survey || !draft) return;
+        input.survey = *survey;
+        input.revision = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+
+        if ((draft->localization || draft->references)
+            && !confirmCalibrationLoss(this, "Replace robot calibration draft?",
+                "Estimating new robot geometry can replace the current draft and invalidate fitted surveyed references."))
+            return;
+        if (controller.cameraSurvey() != survey || controller.busy()) return;
+        state->pendingRevision = input.revision;
+        state->submitted = snapshot();
+        showInputError({});
         controller.calculateLocalization(std::move(input));
     });
+    connect(next, &QPushButton::clicked, this, [this, &controller, canAccept] {
+        if (!canAccept()) return;
+        const auto revision = controller.draftProfile()->localization->revision;
+        const auto& active = controller.profile();
+        if (active && active->localization && active->localization->revision != revision
+            && !confirmCalibrationLoss(this, "Replace active robot calibration?",
+                "Accepting this calibration replaces the active robot geometry."))
+            return;
+        if (!canAccept() || controller.draftProfile()->localization->revision != revision) return;
+        controller.activate();
+        accept();
+    });
+    connect(saveFile, &QPushButton::clicked, this, [this, &controller, canAccept] {
+        const auto file = chooseProfileFile(this, ProfileFileKind::Workspace, QFileDialog::AcceptSave);
+        if (!file.isEmpty() && canAccept()) controller.save(file);
+    });
+    connect(save, &QPushButton::clicked, this, [&controller, this, canAccept] {
+        if (canAccept() && controller.canSave()
+            && confirmCalibrationLoss(this, "Save calibration profile?",
+                "Saving replaces any stored calibration for this workspace and camera.")
+            && canAccept())
+            controller.save();
+    });
+}
+
+void ElevatedLocalizationDialog::reject()
+{
+    if (!hasPendingInput_ || !hasPendingInput_()
+        || confirmCalibrationLoss(this, "Discard robot calibration edits?", "Closing discards unsubmitted robot mount edits."))
+        QDialog::reject();
 }
 } // namespace micro_robot

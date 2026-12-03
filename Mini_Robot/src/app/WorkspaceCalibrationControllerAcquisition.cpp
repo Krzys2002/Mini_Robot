@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 
 namespace micro_robot {
 void WorkspaceCalibrationController::clearBoardReview()
@@ -32,9 +33,20 @@ void WorkspaceCalibrationController::synchronizeReferences()
         references_.push_back({nextReferenceId_++,fit_[i],false,boundaryConfirmed_ && i<WorkspaceCornerCount,{}});
     for (const auto& p:check_) references_.push_back({nextReferenceId_++,p,true,false,{}});
     ++referencesRevision_;
-    if (draft_ && boundaryConfirmed_) {
-        draft_->acquisitionId=QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(); draftAcquisition_.reset();
-    }
+    renewDraftAcquisition();
+}
+void WorkspaceCalibrationController::renewDraftAcquisition()
+{
+    if (!draft_ || !boundaryConfirmed_) return;
+    draft_->acquisitionId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+    draftAcquisition_.reset();
+    // Robot and reference geometry bind to the old immutable acquisition.
+    cameraSurvey_.reset();
+    draft_->localization.reset();
+    draft_->references.reset();
+    latestReferenceFrame_.reset();
+    pendingReferenceRevision_.clear();
+    localizationValidationRequired_ = false;
 }
 void WorkspaceCalibrationController::referencesEdited()
 {
@@ -43,11 +55,14 @@ void WorkspaceCalibrationController::referencesEdited()
     const bool sameFit=fit.size()==fit_.size() && std::equal(fit.begin(),fit.end(),fit_.begin(),[](const auto& a,const auto& b) {
         return a.image.u==b.image.u && a.image.v==b.image.v && a.world.x.value==b.world.x.value && a.world.y.value==b.world.y.value;
     });
-    ++generation_; ++referencesRevision_;
+    ++referencesRevision_;
     fit_=std::move(fit); check_=std::move(check);
-    if (!sameFit) { draft_.reset(); draftAcquisition_.reset(); }
-    else if (draft_ && boundaryConfirmed_) {
-        draft_->acquisitionId=QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString(); draftAcquisition_.reset();
+    if (!sameFit) {
+        invalidate(false);
+        draftAcquisition_.reset();
+    } else {
+        ++generation_;
+        renewDraftAcquisition();
     }
     // A reviewed detection can be used again only after reassessing conflicts.
     ++boardRevision_;
@@ -78,10 +93,23 @@ void WorkspaceCalibrationController::appendReference(std::optional<ImageCorner> 
 }
 void WorkspaceCalibrationController::removeReference(std::size_t index)
 {
-    if (shuttingDown_ || busy_ || index>=references_.size() || references_[index].boundary) return;
-    if (const auto source=references_[index].source)
-        for (auto& p:placements_) if (p.id==source->placementId) p.included[source->cornerIndex]=false;
-    references_.erase(references_.begin()+static_cast<std::ptrdiff_t>(index)); referencesEdited();
+    if (index < references_.size()) removeReferences({references_[index].id});
+}
+void WorkspaceCalibrationController::removeReferences(const std::vector<std::uint64_t>& ids)
+{
+    if (shuttingDown_ || busy_ || ids.empty()) return;
+    const std::unordered_set<std::uint64_t> selected(ids.begin(), ids.end());
+    const auto removed = std::erase_if(references_, [&](const WorkspaceReference& reference) {
+        if (reference.boundary || !selected.contains(reference.id)) return false;
+        if (reference.source) {
+            const auto source = *reference.source;
+            const auto placement = std::find_if(placements_.begin(), placements_.end(),
+                [source](const auto& candidate) { return candidate.id == source.placementId; });
+            if (placement != placements_.end()) placement->included[source.cornerIndex] = false;
+        }
+        return true;
+    });
+    if (removed != 0) referencesEdited();
 }
 void WorkspaceCalibrationController::detectBoard()
 {

@@ -38,6 +38,9 @@ public:
     void setExtrinsicsSolver(std::unique_ptr<IExtrinsicsSolver> solver);
     // GUI-thread draft operations; active geometry changes only on explicit Activate.
     void localizationInputsChanged();
+    [[nodiscard]] std::shared_ptr<const ExtrinsicSurvey> cameraSurvey() const { return cameraSurvey_; }
+    // Survey inputs stay in the tabletop draft until a Robot solve validates them.
+    [[nodiscard]] QString stageCameraSurvey(ExtrinsicSurvey survey);
     void calculateLocalization(ExtrinsicSolveInput input);
     void configureReferences(ReferenceConfiguration configuration);
     void receiveReferenceFrame(ReferenceFramePtr frame);
@@ -47,6 +50,7 @@ public:
     void editReference(std::size_t index, WorkspaceCorrespondence point, bool check);
     void appendReference(std::optional<ImageCorner> point = {});
     void removeReference(std::size_t index);
+    void removeReferences(const std::vector<std::uint64_t>& ids);
     [[nodiscard]] const auto& references() const { return references_; }
     [[nodiscard]] const auto& placements() const { return placements_; }
     [[nodiscard]] const auto& boardReview() const { return boardReview_; }
@@ -111,21 +115,26 @@ public:
 
     [[nodiscard]] bool canLoad() const
     {
-        return !shuttingDown_ && !busy_ && persistent_ && intrinsics_ && !workspaceId_.isEmpty();
+        return canLoadFile() && !workspaceId_.isEmpty();
+    }
+    [[nodiscard]] bool canLoadFile() const
+    {
+        return !shuttingDown_ && !busy_ && persistent_ && intrinsics_;
     }
 
     [[nodiscard]] bool isStopped() const;
 
 public slots:
     void freeze();
+    void freezeWorkspace();
     void freezeMeasurement();
     void freezeBoard();
     void detectBoard();
     void calculate();
     void verify();
     void activate();
-    void save();
-    void load();
+    void save(const QString& file = {});
+    void load(const QString& file = {});
     void shutdown();
 signals:
     void changed();
@@ -136,15 +145,17 @@ signals:
 private:
     void invalidate(bool clearFrame);
     void geometryChanged();
-    void freezeFrame(bool preserveReferences);
+    void freezeFrame(bool preserveReferences, bool resetGeometry = false);
     void synchronizeReferences();
     void referencesEdited();
+    void renewDraftAcquisition();
     void clearBoardReview();
     [[nodiscard]] std::shared_ptr<WorkspaceAcquisitionRecord> acquisitionSnapshot(const WorkspaceCalibrationProfile& profile) const;
     void publish(QString message);
     std::shared_ptr<IWorkspaceHomographySolver> solver_;
     std::shared_ptr<IExtrinsicsSolver> extrinsicsSolver_;
     std::optional<ElevatedLocalization> lastLocalizationDraft_;
+    std::shared_ptr<const ExtrinsicSurvey> cameraSurvey_;
     ReferenceFramePtr latestReferenceFrame_;
     std::string pendingReferenceRevision_;
     bool localizationValidationRequired_{}; // Retained retry geometry is not an activatable/savable result.
