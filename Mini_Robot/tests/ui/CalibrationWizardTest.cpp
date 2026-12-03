@@ -257,7 +257,21 @@ TEST(CalibrationWizardTest, RemovingSolvedViewKeepsOtherCapturesAndRequiresRecal
     ASSERT_TRUE(f.controller->canSaveProfile());
     EXPECT_TRUE(f.button("calibrationRemove")->isEnabled());
     const auto keptFrame = f.controller->session().views()[1].frame;
-    f.controller->removeView(0);
+    auto* views = f.wizard->findChild<QComboBox*>("calibrationViews");
+    ASSERT_NE(views, nullptr);
+    views->setCurrentIndex(0);
+    QTimer::singleShot(0, [] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(warning, nullptr);
+        EXPECT_TRUE(warning->text().contains("1 captured view"));
+        EXPECT_TRUE(warning->text().contains("dependent calibrations"));
+        warning->button(QMessageBox::Cancel)->click();
+    });
+    f.button("calibrationRemove")->click();
+    EXPECT_EQ(f.controller->session().views().size(), 4U);
+    ASSERT_TRUE(f.controller->profile());
+    answerCalibrationWarning();
+    f.button("calibrationRemove")->click();
     EXPECT_EQ(f.controller->session().state(), CalibrationCaptureState::Collecting);
     ASSERT_EQ(f.controller->session().views().size(), 3U);
     EXPECT_EQ(f.controller->session().views()[0].frame, keptFrame);
@@ -587,6 +601,35 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
     EXPECT_TRUE(survey->isVisible());
     EXPECT_FALSE(survey->findChild<QPushButton*>("applyCameraSurvey")->isEnabled());
     EXPECT_TRUE(survey->findChild<QLineEdit*>("extrinsicSurveyMethod")->isReadOnly());
+
+    const auto checkWidths = [preview, tabs](int width) {
+        preview->resize(width, 640);
+        for (int stage = 0; stage < tabs->count(); ++stage) {
+            tabs->setCurrentIndex(stage);
+            SCOPED_TRACE(tabs->tabText(stage).toStdString());
+            auto* page = tabs->currentWidget();
+            auto* sections = page->findChild<QTabWidget*>();
+            const int sectionCount = sections ? sections->count() : 1;
+            for (int section = 0; section < sectionCount; ++section) {
+                if (sections) {
+                    if (!sections->isTabVisible(section)) continue;
+                    sections->setCurrentIndex(section);
+                }
+                QApplication::processEvents();
+                SCOPED_TRACE(sections ? sections->tabText(section).toStdString() : "");
+                EXPECT_LE(preview->width(), width);
+                for (auto* scroll : page->findChildren<QScrollArea*>()) {
+                    if (scroll->isVisible()) EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+                }
+            }
+        }
+    };
+    checkWidths(940);
+    auto largeFont = preview->font();
+    largeFont.setPointSize(16);
+    preview->setFont(largeFont);
+    checkWidths(760);
+
     EXPECT_FALSE(fixture.controller->profile());
     EXPECT_TRUE(fixture.controller->session().views().empty());
     EXPECT_FALSE(workspace.draftProfile());

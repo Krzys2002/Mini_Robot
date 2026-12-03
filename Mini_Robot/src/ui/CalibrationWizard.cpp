@@ -18,6 +18,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <memory>
 #include <numbers>
 
 namespace micro_robot {
@@ -259,8 +260,17 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     connect(finish_, &QPushButton::clicked, &controller_, &CalibrationController::finish);
     connect(live, &QPushButton::clicked, &controller_, &CalibrationController::showLive);
     connect(remove_, &QPushButton::clicked, this, [this] {
-        if (confirmCalibrationLoss(this, "Remove capture", "This discards the selected view and clears the calculated review result."))
-            controller_.removeView(views_->currentIndex());
+        const auto row = static_cast<std::size_t>(views_->currentIndex());
+        const auto& session = controller_.session();
+        if (row >= session.views().size()) return;
+        const std::weak_ptr<const Frame> frame = session.views()[row].frame;
+        auto warning = QStringLiteral("This removes 1 captured view and clears its calculated review result.");
+        if (controller_.profile())
+            warning += QStringLiteral(" It also clears the current camera calibration and its dependent calibrations.");
+        if (!confirmCalibrationLoss(this, "Remove capture", warning)) return;
+        const auto selected = frame.lock();
+        if (selected && row < session.views().size() && session.views()[row].frame == selected)
+            controller_.removeView(static_cast<int>(row));
     });
     connect(views_, &QComboBox::activated, &controller_, &CalibrationController::reviewView);
     connect(close, &QPushButton::clicked, this, &CalibrationWizard::reject);

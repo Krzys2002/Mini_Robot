@@ -81,7 +81,8 @@ CameraSurveyEditor::CameraSurveyEditor(WorkspaceCalibrationController& controlle
                                MaximumSurveyPixelLimit, DefaultExtrinsicPixelLimit);
     axisLimit_ = form_->number(*limits, "extrinsicAxisLimit", "Maximum Check error per axis (m)", 0,
                               MaximumSurveyEntryMeters, DefaultExtrinsicAxisLimitMeters);
-    confirmed_ = new QCheckBox(QStringLiteral("I measured the reference surface and surveyed the Check points independently."), body_);
+    confirmed_ = new QCheckBox(QStringLiteral("I verified the surface and independent Check points"), body_);
+    confirmed_->setToolTip(QStringLiteral("Confirm that you measured the reference surface and surveyed the Check points independently."));
     confirmed_->setObjectName(QStringLiteral("surveyMeasurementsConfirmed"));
     fields->addWidget(confirmed_);
     error_ = new QLabel(body_);
