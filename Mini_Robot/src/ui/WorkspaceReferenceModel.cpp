@@ -67,6 +67,8 @@ QString WorkspaceReferenceModel::referenceChangeWarning(bool affectsFit) const
     const auto& draft = controller_.draftProfile();
     if (draft && affectsFit) changes.push_back(tr("This clears the draft tabletop transform."));
     if (draft && (affectsFit || controller_.boundaryConfirmed())) {
+        if (!affectsFit) changes.push_back(tr("This replaces the draft tabletop acquisition."));
+        changes.push_back(tr("This discards any camera survey edits tied to that acquisition."));
         if (draft->localization && draft->references)
             changes.push_back(tr("This clears the draft Robot and surveyed reference calibrations."));
         else if (draft->localization)

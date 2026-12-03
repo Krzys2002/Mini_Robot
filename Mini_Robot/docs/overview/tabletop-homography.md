@@ -67,10 +67,12 @@ points. It does not establish a safe extrapolation region or permission to contr
 6. Select **Calculate** and review fit and held-out RMS/maximum errors in metres.
    Compare errors to the experiment's accuracy requirement. Four exact
    correspondences can fit closely even when measurements are wrong, and an
-   absent Check set is reported separately. Optionally open **Camera survey for
-   Robot calibration**, enter the measured survey, and select **Apply camera
-   survey**. Robot calibration opens with these values filled in. The survey
-   stays in this session until a Robot estimate is validated and saved.
+   absent Check set is reported separately. For height-aware Robot calibration,
+   open the **Camera survey** tab. Import measured points from the tabletop acquisition
+   or enter Fit and independent Check points manually, then select **Apply
+   camera survey**. Robot calibration uses that survey for estimation. After
+   estimation, the camera result appears beside the points in Tabletop.
+   Loading a saved Robot profile restores both the survey and its result.
    Select **Accept and next** to install the reviewed transform and open **Robot**.
 7. **Save to app library** stores the draft atomically. To reuse a library
    transform, enter its identity in **Workspace** and select **Load from app
@@ -179,7 +181,7 @@ remain separate unverified platform checks; offscreen tests do not establish the
 
 The [workspace chessboard guide](workspace-chessboard.md) describes the shared
 9×6 inner-corner target, measured anchor/orientation and explicit ordering review.
-Use **Freeze next board frame** to keep the dataset between placements; the
+Use **Freeze board frame** to keep the dataset between placements; the
 original reset/recheck action clears its displayed references. Large reference
 tables use a model, worker validation/verification and consistent 4,096-point
 role limits. V3 profiles link immutable acquisition snapshots; preserve profile

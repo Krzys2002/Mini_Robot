@@ -22,6 +22,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTest>
 #include <QDir>
@@ -533,9 +534,11 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
     for (int index : {1, 2}) {
         tabs->setCurrentIndex(index);
         auto* page = tabs->currentWidget();
-        auto* image = page->findChild<WorkspaceImageView*>("workspaceImage");
+        auto* transform = page->findChild<QWidget*>("workspaceScroll");
+        ASSERT_NE(transform, nullptr);
+        auto* image = transform->findChild<WorkspaceImageView*>("workspaceImage");
         ASSERT_NE(image, nullptr);
-        auto* zoom = page->findChild<QPushButton*>("workspaceImageZoomIn");
+        auto* zoom = transform->findChild<QPushButton*>("workspaceImageZoomIn");
         ASSERT_NE(zoom, nullptr);
         ASSERT_TRUE(zoom->isEnabled());
         zoom->click();
@@ -544,7 +547,7 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
         EXPECT_EQ(image->corners.size(), index == 1 ? 1U : 0U);
         EXPECT_EQ(image->markers.size(), index == 2 ? 1U : 0U);
 
-        auto* fullScreen = page->findChild<QPushButton*>("workspaceImageFullScreen");
+        auto* fullScreen = transform->findChild<QPushButton*>("workspaceImageFullScreen");
         ASSERT_NE(fullScreen, nullptr);
         fullScreen->click();
         auto* editorWindow = page->findChild<QDialog*>("workspaceImageFullScreenWindow");
@@ -554,13 +557,36 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
         QTest::keyClick(editorWindow, Qt::Key_Escape);
         EXPECT_EQ(image->window(), preview);
 
-        auto* clear = page->findChild<QPushButton*>("workspaceImageSampleReset");
+        auto* clear = transform->findChild<QPushButton*>("workspaceImageSampleReset");
         ASSERT_NE(clear, nullptr);
+        QTimer::singleShot(0, [] {
+            auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(confirmation, nullptr);
+            EXPECT_TRUE(confirmation->text().contains("1 practice point"));
+            confirmation->button(QMessageBox::Ok)->click();
+        });
         clear->click();
         EXPECT_TRUE(image->corners.empty());
         EXPECT_TRUE(image->markers.empty());
     }
     EXPECT_TRUE(tabs->widget(1)->findChild<QLineEdit*>("workspaceWidth")->isReadOnly());
+    auto* workspaceTabs = tabs->widget(1)->findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(workspaceTabs, nullptr);
+    EXPECT_FALSE(workspaceTabs->isTabVisible(1));
+    auto* tabletopTabs = tabs->widget(2)->findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(tabletopTabs, nullptr);
+    ASSERT_TRUE(tabletopTabs->tabBar()->isVisible());
+    ASSERT_TRUE(tabletopTabs->isTabVisible(1));
+    EXPECT_EQ(tabletopTabs->tabText(1), "Chessboard capture");
+    ASSERT_TRUE(tabletopTabs->isTabVisible(2));
+    EXPECT_EQ(tabletopTabs->tabText(2), "Camera survey");
+    QTest::mouseClick(tabletopTabs->tabBar(), Qt::LeftButton, {}, tabletopTabs->tabBar()->tabRect(2).center());
+    ASSERT_EQ(tabletopTabs->currentIndex(), 2);
+    auto* survey = tabletopTabs->currentWidget()->findChild<QWidget*>("tabletopCameraSurvey");
+    ASSERT_NE(survey, nullptr);
+    EXPECT_TRUE(survey->isVisible());
+    EXPECT_FALSE(survey->findChild<QPushButton*>("applyCameraSurvey")->isEnabled());
+    EXPECT_TRUE(survey->findChild<QLineEdit*>("extrinsicSurveyMethod")->isReadOnly());
     EXPECT_FALSE(fixture.controller->profile());
     EXPECT_TRUE(fixture.controller->session().views().empty());
     EXPECT_FALSE(workspace.draftProfile());

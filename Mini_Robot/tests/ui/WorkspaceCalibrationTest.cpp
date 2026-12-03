@@ -1,5 +1,6 @@
 #include <QMessageBox>
 #include <QTimer>
+#include <QTabWidget>
 #include "../calibration/ObliqueWorkspaceFixtures.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
 #include <QTemporaryDir>
@@ -427,6 +428,7 @@ TEST(WorkspaceCalibrationUiTest, DialogAcquiresPairsReportsInvalidInputAndRender
     const QPointF start{(image->width()-fitted.width())/2,(image->height()-fitted.height())/2};
     const QPointF position = start + QPointF{500.5*fitted.width()/1000,400.5*fitted.height()/800};
     QMouseEvent event{QEvent::MouseButtonPress,position,position,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier};
+    answerWorkspaceWarning(QMessageBox::Ok, "replaces the draft tabletop acquisition");
     QApplication::sendEvent(image,&event);
     ASSERT_EQ(table->model()->rowCount(), 5);
     EXPECT_NEAR(table->model()->index(4,0).data().toString().toDouble(), 500, 1e-10);
@@ -699,11 +701,11 @@ TEST(WorkspaceCornerWorkflowTest, DialogPicksLabelledCornersAndMeasuredInteriorO
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QGroupBox>
 #include <QElapsedTimer>
 #include <iostream>
 #include <QTimer>
 #include <QScrollArea>
+#include <QScrollBar>
 
 namespace {
 class WorkspaceBoardDetector final : public ICalibrationDetector {
@@ -842,25 +844,32 @@ TEST(WorkspaceBoardAcquisitionUiTest, GroupsByDetectionAndRemovesPointsWithoutCh
     EXPECT_TRUE(f.controller.placements()[0].included[1]);
 
     const auto remainingFirst = model->index(4, 0);
+    const auto remainingSecond = model->index(5, 0);
     ASSERT_EQ(model->rowCount(remainingFirst), 53);
     tree->expand(remainingFirst);
+    tree->expand(remainingSecond);
     selection->select(model->index(0, 0, remainingFirst), selectRow);
     selection->select(remainingFirst, selectRow);
+    selection->select(model->index(0, 0, remainingSecond), selectRow);
     ASSERT_TRUE(remove->isEnabled());
-    answerWorkspaceWarning(QMessageBox::Ok, "53 calibration points");
+    EXPECT_TRUE(remove->text().contains("(54)"));
+    answerWorkspaceWarning(QMessageBox::Cancel, "54 calibration points");
+    remove->click();
+    ASSERT_EQ(f.controller.references().size(), 111U);
+    answerWorkspaceWarning(QMessageBox::Ok, "54 calibration points");
     remove->click(); // The selected child is already counted in the selected group.
-    ASSERT_EQ(f.controller.references().size(), 58U);
-    EXPECT_EQ(f.controller.checkPoints().size(), 54U);
+    ASSERT_EQ(f.controller.references().size(), 57U);
+    EXPECT_EQ(f.controller.checkPoints().size(), 53U);
     EXPECT_EQ(f.controller.fitPoints().size(), WorkspaceCornerCount);
     EXPECT_EQ(f.controller.placements()[0].detected.size(), 54U);
     EXPECT_EQ(f.controller.placements()[0].frameSequence, 1U);
     EXPECT_EQ(std::ranges::count(f.controller.placements()[0].included, true), 0);
-    EXPECT_EQ(std::ranges::count(f.controller.placements()[1].included, true), 54);
+    EXPECT_EQ(std::ranges::count(f.controller.placements()[1].included, true), 53);
     ASSERT_EQ(f.controller.activeAcquisition(), active);
     EXPECT_EQ(std::ranges::count(active->placements[0].included, true), 54);
     EXPECT_FALSE(f.controller.draftProfile());
     ASSERT_EQ(model->rowCount(), 5);
-    EXPECT_TRUE(model->index(4, 0).data().toString().contains("frame 2 · 54 points"));
+    EXPECT_TRUE(model->index(4, 0).data().toString().contains("frame 2 · 53 points"));
 
     f.controller.calculate();
     ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
@@ -900,12 +909,46 @@ TEST(WorkspaceBoardAcquisitionUiTest, CapacityRejectionIsAtomicAndCheckRoleRemai
     EXPECT_EQ(f.controller.fitPoints().size(),4096); EXPECT_EQ(f.controller.checkPoints().size(),54);
     EXPECT_EQ(f.controller.references().size(),4150);
 }
+TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths)
+{
+    Fixture f;
+    WorkspaceCalibrationDialog dialog{f.controller};
+    dialog.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* tabs = dialog.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    auto* scroll = dialog.findChild<QScrollArea*>("tabletopBoardScroll");
+    ASSERT_TRUE(tabs && scroll && scroll->widget());
+    tabs->setCurrentWidget(scroll);
+    dialog.show();
+
+    const auto fits = [scroll] {
+        QApplication::processEvents();
+        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+        EXPECT_EQ(scroll->widget()->width(), scroll->viewport()->width());
+    };
+    fits();
+    auto font = dialog.font();
+    font.setPointSize(16);
+    dialog.setFont(font);
+    dialog.resize(760, 640);
+    fits();
+}
+
 TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalIdentityConfirmation)
 {
     Fixture f; f.freeze(); f.boundary(); installBoardDetector(f);
     WorkspaceCalibrationDialog dialog{f.controller}; dialog.show(); QApplication::processEvents();
-    auto* panel=dialog.findChild<QGroupBox*>("workspaceBoardPanel"); ASSERT_NE(panel,nullptr); panel->setChecked(true);
-    dialog.findChild<QPushButton*>("workspaceBoardDetect")->click(); ASSERT_TRUE(QTest::qWaitFor([&]{return !f.controller.busy();}));
+    auto* panel = dialog.findChild<QWidget*>("workspaceBoardPanel");
+    ASSERT_NE(panel, nullptr);
+    dialog.findChild<QTabWidget*>("tabletopCalibrationTabs")->setCurrentIndex(1);
+    auto* detect = dialog.findChild<QPushButton*>("workspaceBoardDetect");
+    ASSERT_NE(detect, nullptr);
+    detect->click(); ASSERT_TRUE(QTest::qWaitFor([&]{return !f.controller.busy();}));
+    const auto detectionRevision = f.controller.boardRevision();
+    ASSERT_TRUE(f.controller.detectedBoard());
+    answerWorkspaceWarning(QMessageBox::Cancel, "replaces the current board detection");
+    detect->click();
+    EXPECT_EQ(f.controller.boardRevision(), detectionRevision);
+    EXPECT_TRUE(f.controller.detectedBoard());
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorX")->setText(QString::number(0.2));
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorY")->setText(QString::number(0.1));
     dialog.findChild<QLineEdit*>("workspaceBoardSpacing")->setText("0.025");
@@ -940,7 +983,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalI
     dialog.findChild<QCheckBox*>("workspaceBoardIdentityConfirmed")->setChecked(true); EXPECT_TRUE(import->isEnabled());
     const auto screenshot=qEnvironmentVariable("MICRO_ROBOT_WORKSPACE_BOARD_SCREENSHOT");
     if (!screenshot.isEmpty()) {
-        dialog.findChild<QScrollArea*>("workspaceScroll")->ensureWidgetVisible(dialog.findChild<QWidget*>("workspaceBoardZoom"));
+        dialog.findChild<QScrollArea*>("tabletopBoardScroll")->ensureWidgetVisible(dialog.findChild<QWidget*>("workspaceBoardZoom"));
         QApplication::processEvents();
         EXPECT_TRUE(dialog.grab().save(screenshot));
     }
@@ -1157,7 +1200,7 @@ TEST(WorkspaceInputUiTest, CentimeterBoardReviewStoresMetersAndKeepsUnknownMetad
     f.controller.detectBoard(); ASSERT_TRUE(QTest::qWaitFor([&]{return !f.controller.busy();}));
     ASSERT_TRUE(f.controller.detectedBoard());
     WorkspaceCalibrationDialog dialog(f.controller); dialog.show();
-    dialog.findChild<QGroupBox*>("workspaceBoardPanel")->setChecked(true);
+    dialog.findChild<QTabWidget*>("tabletopCalibrationTabs")->setCurrentIndex(1);
     changeWorkspaceUnit(dialog,1,QMessageBox::Yes);
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorX")->setText(QString::number(20));
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorY")->setText(QString::number(10));
@@ -1178,7 +1221,7 @@ TEST(WorkspaceInputUiTest, CentimeterBoardReviewStoresMetersAndKeepsUnknownMetad
     dialog.findChild<QCheckBox*>("workspaceBoardIdentityConfirmed")->setChecked(true);
     const auto screenshot=qEnvironmentVariable("MICRO_ROBOT_WORKSPACE_BOARD_UNITS_SCREENSHOT");
     if (!screenshot.isEmpty()) {
-        dialog.findChild<QScrollArea*>("workspaceScroll")->ensureWidgetVisible(dialog.findChild<QLineEdit*>("workspaceBoardSurfaceElevation"));
+        dialog.findChild<QScrollArea*>("tabletopBoardScroll")->ensureWidgetVisible(dialog.findChild<QLineEdit*>("workspaceBoardSurfaceElevation"));
         QApplication::processEvents(); EXPECT_TRUE(dialog.grab().save(screenshot));
     }
     const auto* review=&*f.controller.boardReview();
@@ -1304,7 +1347,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, ElevationThicknessAndMethodSurviveDialogAc
     controller.setAcquisitionDetector(std::make_unique<WorkspaceBoardDetector>());
     controller.detectBoard(); ASSERT_TRUE(QTest::qWaitFor([&]{return !controller.busy();}));
     WorkspaceCalibrationDialog dialog(controller); dialog.show(); QApplication::processEvents();
-    dialog.findChild<QGroupBox*>("workspaceBoardPanel")->setChecked(true);
+    dialog.findChild<QTabWidget*>("tabletopCalibrationTabs")->setCurrentIndex(1);
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorX")->setText(QString::number(0.2));
     dialog.findChild<QLineEdit*>("workspaceBoardAnchorY")->setText(QString::number(0.1));
     dialog.findChild<QLineEdit*>("workspaceBoardSpacing")->setText("0.025");
@@ -1317,6 +1360,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, ElevationThicknessAndMethodSurviveDialogAc
     ASSERT_TRUE(QTest::qWaitFor([&]{return !controller.busy();})); ASSERT_TRUE(controller.boardReview());
     dialog.findChild<QCheckBox*>("workspaceBoardIdentityConfirmed")->setChecked(true);
     dialog.findChild<QPushButton*>("workspaceBoardImport")->click(); ASSERT_EQ(controller.placements().size(),1);
+    dialog.findChild<QTabWidget*>("tabletopCalibrationTabs")->setCurrentIndex(0);
     dialog.findChild<QPushButton*>("workspaceCalculate")->click(); ASSERT_TRUE(QTest::qWaitFor([&]{return !controller.busy();}));
     ASSERT_TRUE(controller.draftProfile())<<controller.message().toStdString();
     answerWorkspaceWarning();

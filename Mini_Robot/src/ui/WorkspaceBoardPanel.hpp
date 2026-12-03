@@ -1,7 +1,7 @@
 #pragma once
 #include <limits>
 #include "app/WorkspaceCalibrationController.hpp"
-#include <QGroupBox>
+#include <QWidget>
 #include "ui/WorkspaceLengthUnit.hpp"
 #include <functional>
 class QComboBox; class QCheckBox; class QTableWidget;
@@ -10,7 +10,7 @@ namespace micro_robot {
 inline constexpr double WorkspaceBoardAnchorPickRadiusPixels=12;
 inline constexpr double WorkspaceBoardZoomMarginPixels=16;
 class CalibrationForm;
-class WorkspaceBoardPanel final : public QGroupBox {
+class WorkspaceBoardPanel final : public QWidget {
 public:
     WorkspaceBoardPanel(WorkspaceCalibrationController& controller,
                         std::function<std::optional<std::uint64_t>()> selectedReference,QWidget* parent=nullptr);
@@ -22,7 +22,7 @@ private:
     void refresh();
     void edited();
     void review();
-    bool confirmReplacingReview(const QString& title);
+    bool confirmReplacingReview(const QString& title, bool replaceDetection = false);
     WorkspaceCalibrationController& controller_;
     std::function<std::optional<std::uint64_t>()> selectedReference_;
     QWidget* settings_{};

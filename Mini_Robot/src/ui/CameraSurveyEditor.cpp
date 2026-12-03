@@ -13,6 +13,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <string_view>
 
 namespace micro_robot {
 namespace {
@@ -35,6 +36,12 @@ CameraSurveyEditor::CameraSurveyEditor(WorkspaceCalibrationController& controlle
     status_ = new QLabel(this);
     status_->setWordWrap(true);
     layout->addWidget(status_);
+    result_ = new QLabel(this);
+    result_->setObjectName(QStringLiteral("tabletopCameraSurveyResult"));
+    result_->setTextFormat(Qt::PlainText);
+    result_->setWordWrap(true);
+    result_->hide();
+    layout->addWidget(result_);
     body_ = new QWidget(this);
     layout->addWidget(body_);
     auto* fields = new QVBoxLayout(body_);
@@ -165,9 +172,31 @@ void CameraSurveyEditor::refresh()
     body_->setEnabled(hasTransform && !controller_.busy());
     const auto& acquisition = controller_.draftAcquisition();
     import_->setEnabled(hasTransform && acquisition && draft->acquisitionId == acquisition->id);
-    status_->setText(!hasTransform ? QStringLiteral("Calculate the tabletop transform to enter the camera survey.")
-        : shownSurvey_ ? QStringLiteral("The survey is ready for Robot calibration. A saved Robot calibration includes its survey.")
-        : QStringLiteral("Prepare the camera survey for the Robot stage. You can return here after accepting Tabletop."));
+    const auto* solved = draft && draft->localization ? &*draft->localization : nullptr;
+    const std::string_view revision = solved ? std::string_view{solved->revision} : std::string_view{};
+    if (shownResultRevision_ != revision) {
+        shownResultRevision_ = revision;
+        result_->setVisible(solved);
+        if (solved) {
+            const auto& survey = solved->survey;
+            const auto checks = std::count_if(survey.references.begin(), survey.references.end(),
+                [](const auto& reference) { return reference.check; });
+            auto text = QStringLiteral("Validated camera survey (last estimate): %1 Fit and %2 independent Check points. Limits: %3 px reprojection, %4 m per Check axis.")
+                .arg(survey.references.size() - static_cast<std::size_t>(checks)).arg(checks)
+                .arg(survey.maximumReprojectionPixels).arg(survey.maximumCheckAxisMeters);
+            if (const auto position = cameraWorldPosition(*solved))
+                text += QStringLiteral("\nCamera position in workspace (X, Y, Z): (%1, %2, %3) m.")
+                    .arg((*position)[0], 0, 'g', 6).arg((*position)[1], 0, 'g', 6).arg((*position)[2], 0, 'g', 6);
+            result_->setText(text);
+        } else {
+            result_->clear();
+        }
+    }
+    const auto status = !hasTransform ? QStringLiteral("Calculate the tabletop transform to enter the camera survey.")
+        : solved ? QStringLiteral("Review the points and validated camera result for this tabletop.")
+        : shownSurvey_ ? QStringLiteral("Survey applied. Estimate the calibration in Robot to validate it and save the result.")
+        : QStringLiteral("Import measured tabletop points or enter Fit and independent Check points manually, then apply the survey.");
+    if (status_->text() != status) status_->setText(status);
 }
 
 bool CameraSurveyEditor::applyEdits()
@@ -202,9 +231,11 @@ bool CameraSurveyEditor::applyEdits()
     }
     const auto binding = tabletopProfileBinding(*draft);
     const auto previousSurvey = controller_.cameraSurvey();
-    if ((draft->localization || draft->references) &&
+    if ((previousSurvey || draft->localization || draft->references) &&
         !confirmCalibrationLoss(this, "Replace camera survey?",
-            "Applying a new survey clears the draft Robot and surveyed reference calibrations."))
+            draft->localization || draft->references
+                ? QStringLiteral("This replaces the applied camera survey and clears any draft Robot and surveyed reference calibrations.")
+                : QStringLiteral("This replaces the previously applied camera survey.")))
         return false;
     if (!draft || tabletopProfileBinding(*draft) != binding || controller_.cameraSurvey() != previousSurvey)
         return false;

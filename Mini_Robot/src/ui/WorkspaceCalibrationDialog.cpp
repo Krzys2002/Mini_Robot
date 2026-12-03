@@ -13,7 +13,6 @@
 #include <QScrollBar>
 #include <QMessageBox>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QKeyEvent>
 #include <QTreeView>
 #include <QComboBox>
@@ -24,7 +23,9 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
+#include <QTabBar>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -60,9 +61,24 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     setWindowTitle("Tabletop homography calibration");
     resize(1000,900);
     auto* outer = new QVBoxLayout(this);
-    auto* scroll = new QScrollArea(this); scroll->setWidgetResizable(true);
+    tabletopTabs_ = new QTabWidget(this);
+    tabletopTabs_->setObjectName(QStringLiteral("tabletopCalibrationTabs"));
+    outer->addWidget(tabletopTabs_, 1);
+    auto* scroll = new QScrollArea(tabletopTabs_);
+    scroll->setWidgetResizable(true);
     auto* body = new QWidget(scroll); auto* layout = new QVBoxLayout(body);
-    scroll->setObjectName("workspaceScroll"); scroll->setWidget(body); outer->addWidget(scroll,1);
+    scroll->setObjectName("workspaceScroll");
+    scroll->setWidget(body);
+    tabletopTabs_->addTab(scroll, QStringLiteral("Tabletop transform"));
+    boardPage_ = new QScrollArea(tabletopTabs_);
+    boardPage_->setObjectName(QStringLiteral("tabletopBoardScroll"));
+    boardPage_->setWidgetResizable(true);
+    tabletopTabs_->addTab(boardPage_, QStringLiteral("Chessboard capture"));
+    cameraSurveyPage_ = new QScrollArea(tabletopTabs_);
+    cameraSurveyPage_->setWidgetResizable(true);
+    cameraSurvey_ = new CameraSurveyEditor(controller_, cameraSurveyPage_);
+    cameraSurveyPage_->setWidget(cameraSurvey_);
+    tabletopTabs_->addTab(cameraSurveyPage_, QStringLiteral("Camera survey"));
     instructions_ = new QLabel(
         "1. Freeze compatible undistorted pixels. Select physical C1 (base), C2 (+X neighbour), C3 (opposite), C4 (+Y neighbour).\n"
         "2. Enter measured edge lengths and origin offsets from C1 along +X/+Y. Review the labelled perimeter and Confirm boundary.\n"
@@ -127,7 +143,8 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     points_->setSelectionBehavior(QAbstractItemView::SelectRows);
     points_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     points_->setUniformRowHeights(true);
-    points_->setToolTip("Expand a board detection to inspect its points. Select a detection to remove all of its points.");
+    points_->setAccessibleName(QStringLiteral("Tabletop reference points"));
+    points_->setToolTip("Each imported chessboard has one group. Expand a group to select individual points, or select the group to remove all its points.");
     const auto spanGroupLabels = [this] {
         for (int row = 0; row < referenceModel_->rowCount(); ++row) {
             if (referenceModel_->hasChildren(referenceModel_->index(row, 0)))
@@ -138,7 +155,8 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     spanGroupLabels();
     board_ = new WorkspaceBoardPanel(controller_,[this] {
         return referenceModel_->referenceId(points_->currentIndex());
-    },this);
+    },boardPage_);
+    boardPage_->setWidget(board_);
     localization_ = new QPushButton("Elevated tag / axle-body geometry…", this);
     localization_->setObjectName("elevatedLocalization");
     layout->addWidget(localization_);
@@ -148,28 +166,19 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
     connect(localization_, &QPushButton::clicked, this, [this] {
         ElevatedLocalizationDialog dialog{controller_, this}; dialog.exec();
     });
-    layout->addWidget(board_); connect(board_,&QGroupBox::toggled,this,[this]{refresh();});
     points_->header()->setSectionResizeMode(QHeaderView::Stretch);
-    points_->setMaximumHeight(160); layout->addWidget(points_);
+    points_->setMinimumHeight(200);
     referenceTools_ = new QWidget(this);
     auto* rows = new QHBoxLayout(referenceTools_);
     rows->setContentsMargins(0,0,0,0);
+    rows->addWidget(new QLabel(QStringLiteral("Reference points"), referenceTools_));
+    rows->addStretch();
     add_ = button(rows,"workspaceAddPoint","Add reference");
     remove_ = button(rows,"workspaceRemovePoint","Remove selected points");
     connect(points_->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &WorkspaceCalibrationDialog::refreshReferenceRemoval);
     layout->addWidget(referenceTools_);
-    cameraSurveyGroup_ = new QGroupBox(QStringLiteral("Camera survey for Robot calibration"), body);
-    cameraSurveyGroup_->setObjectName(QStringLiteral("workspaceCameraSurveyGroup"));
-    cameraSurveyGroup_->setCheckable(true);
-    cameraSurveyGroup_->setChecked(false);
-    auto* surveyLayout = new QVBoxLayout(cameraSurveyGroup_);
-    cameraSurvey_ = new CameraSurveyEditor(controller_, cameraSurveyGroup_);
-    surveyLayout->addWidget(cameraSurvey_);
-    cameraSurvey_->hide();
-    cameraSurveyGroup_->hide();
-    connect(cameraSurveyGroup_, &QGroupBox::toggled, cameraSurvey_, &QWidget::setVisible);
-    layout->addWidget(cameraSurveyGroup_);
+    layout->addWidget(points_, 1);
     message_ = new QLabel(this); message_->setObjectName("workspaceMessage");
     message_->setTextFormat(Qt::PlainText); message_->setWordWrap(true);
     connect(referenceModel_, &WorkspaceReferenceModel::editRejected, message_, &QLabel::setText);
@@ -222,7 +231,7 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
                 && frame == controller_.frozenFrame() && revision == controller_.referencesRevision())
                 controller_.selectCorner(p,index);
         } else if (stage_ != Stage::Tabletop && !controller_.canAddReferences()) controller_.selectCorner(p);
-        else if (stage_ != Stage::Workspace && !board_->isChecked()) addPoint(p);
+        else if (stage_ != Stage::Workspace) addPoint(p);
     };
     for (auto* value : {width_,height_,originX_,originY_})
         connect(value,&QLineEdit::editingFinished,this,[this]{ configure(); });
@@ -272,7 +281,11 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
         }
     });
     const auto confirmBoundary = [this] {
-        if (inputError_.isEmpty() && !controller_.boundaryConfirmed()) controller_.confirmBoundary();
+        if (!inputError_.isEmpty() || controller_.boundaryConfirmed()) return;
+        const auto revision = controller_.referencesRevision();
+        if (hasGeometryDraft() && !confirmCalibrationLoss(this, tr("Replace tabletop boundary?"),
+            tr("Confirming this boundary replaces the draft transform, its references, and any linked survey."))) return;
+        if (revision == controller_.referencesRevision()) controller_.confirmBoundary();
     };
     connect(confirm_,&QPushButton::clicked,this,confirmBoundary);
     connect(next_,&QPushButton::clicked,this,[this, confirmBoundary] {
@@ -344,6 +357,7 @@ WorkspaceCalibrationDialog::WorkspaceCalibrationDialog(WorkspaceCalibrationContr
         controller_.load(file);
     });
     connect(close,&QPushButton::clicked,this,&QDialog::close);
+    connect(tabletopTabs_, &QTabWidget::currentChanged, this, &WorkspaceCalibrationDialog::refreshTransformActions);
     connect(&controller_,&WorkspaceCalibrationController::changed,this,&WorkspaceCalibrationDialog::refresh);
     { const QSignalBlocker block(identity_); identity_->setText(controller_.workspaceId()); }
     updateUnitLabels();
@@ -364,8 +378,20 @@ void WorkspaceCalibrationDialog::reject()
     QDialog::reject();
 }
 
+void WorkspaceCalibrationDialog::refreshTransformActions()
+{
+    const bool transform = tabletopTabs_->currentIndex() == 0;
+    freeze_->setVisible(transform);
+    calculate_->setVisible(transform && stage_ != Stage::Workspace);
+    verify_->setVisible(transform && stage_ != Stage::Workspace);
+    activate_->setVisible(transform && stage_ == Stage::Combined);
+    distance_->setVisible(transform);
+    diagnostics_->setVisible(transform);
+}
+
 void WorkspaceCalibrationDialog::setStage(Stage stage)
 {
+    if (stage != stage_) tabletopTabs_->setCurrentIndex(0);
     stage_ = stage;
     const bool tabletop = stage == Stage::Tabletop;
     const bool workspace = stage == Stage::Workspace;
@@ -379,20 +405,19 @@ void WorkspaceCalibrationDialog::setStage(Stage stage)
     confirm_->setVisible(!workspace);
     originPick_->setVisible(!tabletop);
     points_->setVisible(!workspace);
-    board_->setVisible(!workspace);
     referenceTools_->setVisible(!workspace);
-    cameraSurveyGroup_->setVisible(tabletop);
+    tabletopTabs_->setTabVisible(tabletopTabs_->indexOf(boardPage_), !workspace);
+    tabletopTabs_->setTabVisible(tabletopTabs_->indexOf(cameraSurveyPage_), !workspace);
+    tabletopTabs_->tabBar()->setVisible(!workspace);
     localization_->hide();
     surveyedReferences_->hide();
-    calculate_->setVisible(!workspace);
-    verify_->setVisible(!workspace);
     save_->setVisible(!workspace);
     saveFile_->setVisible(!workspace);
-    activate_->hide();
     load_->setVisible(workspace);
     loadFile_->setVisible(workspace);
     next_->setVisible(true);
     freeze_->setText(tabletop ? "Freeze reference image" : "Freeze workspace image");
+    refreshTransformActions();
     if (workspace) {
         findChild<QScrollArea*>("workspaceScroll")->verticalScrollBar()->setValue(0);
         originPick_->setChecked(false);
@@ -524,8 +549,9 @@ void WorkspaceCalibrationDialog::addPoint(std::optional<ImageCorner> point)
 }
 void WorkspaceCalibrationDialog::refreshReferenceRemoval()
 {
-    const auto selection = points_->selectionModel()->selectedRows();
-    remove_->setEnabled(!controller_.busy() && !referenceModel_->referencesToRemove(selection).ids.empty());
+    const auto count = referenceModel_->referencesToRemove(points_->selectionModel()->selectedRows()).ids.size();
+    remove_->setText(count == 0 ? tr("Remove selected points") : tr("Remove selected points (%1)").arg(count));
+    remove_->setEnabled(!controller_.busy() && count != 0);
 }
 void WorkspaceCalibrationDialog::removeSelectedReferences()
 {
@@ -576,6 +602,10 @@ void WorkspaceCalibrationDialog::showSampleFrame(FramePtr frame)
         image_->update();
     };
     editor_->addSampleReset([this] {
+        const auto count = image_->corners.size() + image_->markers.size();
+        if (count != 0 && !confirmCalibrationLoss(image_->window(), tr("Clear practice points?"),
+            count == 1 ? tr("This removes 1 practice point.") : tr("This removes %1 practice points.").arg(count)))
+            return;
         image_->corners.clear();
         image_->markers.clear();
         image_->update();
@@ -607,13 +637,7 @@ void WorkspaceCalibrationDialog::refresh()
     }
     restoreReferences();
     QString dimensions;
-    image_->corners = controller_.corners(); image_->origin.reset(); image_->board.clear();
-    if (board_->isChecked() && controller_.boardReview()) {
-        for (const auto& p:controller_.boardPoints()) image_->board.push_back(p.image);
-        image_->boardAnchor=controller_.boardReview()->anchorIndex;
-    } else if (board_->isChecked() && controller_.detectedBoard()) {
-        image_->board=controller_.detectedBoard()->detected; image_->boardAnchor=0;
-    }
+    image_->corners = controller_.corners(); image_->origin.reset();
     const auto bounds=controller_.draftBounds();
     if (bounds) {
         const auto& b=*bounds; const double scale=workspaceUnitsPerMeter(unit_);

@@ -11,7 +11,8 @@ class QTableWidget;
 class QTreeView;
 class QLabel;
 class QPushButton;
-class QGroupBox;
+class QScrollArea;
+class QTabWidget;
 
 namespace micro_robot {
 class WorkspaceImageEditor;
@@ -40,6 +41,7 @@ private:
     [[nodiscard]] bool hasGeometryDraft() const;
     void syncFields();
     void refresh();
+    void refreshTransformActions();
     void addPoint(std::optional<ImageCorner> point);
     void refreshReferenceRemoval();
     void removeSelectedReferences();
@@ -70,7 +72,9 @@ private:
     QTreeView* points_{};
     WorkspaceReferenceModel* referenceModel_{};
     WorkspaceBoardPanel* board_{};
-    QGroupBox* cameraSurveyGroup_{};
+    QTabWidget* tabletopTabs_{};
+    QScrollArea* boardPage_{};
+    QScrollArea* cameraSurveyPage_{};
     CameraSurveyEditor* cameraSurvey_{};
     QPointer<WorkspaceDiagnosticsDialog> diagnosticsDialog_;
     QPointer<WorkspaceDistanceDialog> distanceDialog_;

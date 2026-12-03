@@ -11,24 +11,11 @@ tracking, planning, RobotManager and transport. No controller is added.
 Keep the camera, lens settings, resolution and table fixed. Accept the camera,
 workspace and tabletop stages before opening **Robot calibration**.
 
-1. In **Robot geometry**, select the application Robot ID. Use **Add robot**
-   for another robot. The rear-left bottom corner is the measurement origin.
-   Point the robot's front along +X, measure +Y to its right, and measure +Z
-   above the tabletop. Enter X length, Y width and the Z height of the
-   AprilTag's surface in millimetres.
-2. Enter the tracking point's X and Y offsets from the corner. The tracking
-   point is usually the axle centre. Each blank coordinate uses half its
-   corresponding dimension. Enter the tag centre's X/Y offsets if it is
-   off-centre, and its angle counterclockwise from the robot's front if it
-   is rotated. Blank tag positions are centred along those axes. A blank
-   angle means the tag faces forward. Record the mounting revision and
-   measurement method. Saved legacy tag-to-body offsets can be retained or
-   replaced by entering the new corner measurements.
-3. In **Camera survey**, enter the reference surface height, board and backing
+1. In **Tabletop → Camera survey**, enter the reference surface height, board and backing
    thicknesses in metres, and the survey method or evidence ID. The reference
    surface height includes board, backing and any stand-off. A verified bare
    table uses zero height and zero thicknesses.
-4. In **Survey reference points**, choose **Fit** or **Check**, enter **U**
+2. In **Survey reference points**, choose **Fit** or **Check**, enter **U**
    and **V** in native pixels and **X** and **Y** in metres, then select
    **Add point**. Use pixels from the matching frozen undistorted image and
    physically measured X/Y in the stored tabletop coordinate frame. Leave
@@ -36,13 +23,31 @@ workspace and tabletop stages before opening **Robot calibration**.
    height in metres. Add at least four points of each type, spread across
    both axes. Check points are held out of estimation and candidate selection.
    Select a row to edit or remove it.
-5. Review the pixel and per-axis metric limits. Their defaults are 2 px and
-   0.005 m. Confirm the measurements and select **Estimate calibration**.
-   Estimation runs off the GUI thread and rejects inconsistent or ambiguous
-   geometry. Compare the **Review** tab against your measurements, then select
-   **Accept and next** to install the calibration or save a copy with **Save as…**.
-   Edits require a new validated estimate. Change the mounting revision after
-   remeasuring or moving the tag.
+   Review the validation limits (2 px and 0.005 m per axis by default),
+   confirm the survey measurements, and select **Apply camera survey** before
+   continuing to Robot.
+3. In **Robot geometry**, select the application Robot ID. Use **Add robot**
+   for another robot. The rear-left bottom corner is the measurement origin.
+   Point the robot's front along +X, measure +Y to its right, and measure +Z
+   above the tabletop. Enter X length, Y width and the Z height of the
+   AprilTag's surface in millimetres.
+4. Enter the tracking point's X and Y offsets from the corner. The tracking
+   point is usually the axle centre. Each blank coordinate uses half its
+   corresponding dimension. Enter the tag centre's X/Y offsets if it is
+   off-centre, and its angle counterclockwise from the robot's front if it
+   is rotated. Blank tag positions are centred along those axes. A blank
+   angle means the tag faces forward. Record the mounting revision and
+   measurement method. Saved legacy tag-to-body offsets can be retained or
+   replaced by entering the new corner measurements.
+5. Confirm the robot and tag measurements and select **Estimate calibration**.
+   Estimation uses the applied Tabletop survey, runs off the GUI thread, and
+   rejects inconsistent or ambiguous geometry. Compare the **Review** tab against
+   your measurements, then select **Accept and next** to install the calibration
+   or save a copy with **Save as…**. Change the mounting revision after remeasuring
+   or moving the tag.
+6. Reopen **Tabletop → Camera survey** to review the validated camera pose and
+   its points. Loading the saved Robot profile restores them there for review
+   or editing. Applying edits requires a new Robot estimate.
 
 Use **Import tabletop points** to reuse measurements from a Tabletop acquisition
 with a recorded corner surface height. The editor offers the lowest-index

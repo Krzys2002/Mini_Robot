@@ -17,7 +17,6 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QGroupBox>
 #include <QLabel>
 #include <QFile>
 #include <QDir>
@@ -166,6 +165,7 @@ TEST(ElevatedLocalizationUiTest, WorkerCreatesDraftThenExplicitActivationAndSave
 TEST(ElevatedLocalizationUiTest, TabletopSurveyCarriesIntoRobotStageWithoutChangingActiveGeometry)
 {
     LocalFixture f;
+    const auto tabletopOnly = f.store->stored;
     f.controller.calculateLocalization(f.input());
     ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
     ASSERT_TRUE(f.controller.draftProfile()->localization);
@@ -175,20 +175,25 @@ TEST(ElevatedLocalizationUiTest, TabletopSurveyCarriesIntoRobotStageWithoutChang
 
     WorkspaceCalibrationDialog tabletop(f.controller);
     tabletop.setStage(WorkspaceCalibrationDialog::Stage::Workspace);
-    auto* group = tabletop.findChild<QGroupBox*>("workspaceCameraSurveyGroup");
-    ASSERT_NE(group, nullptr);
-    EXPECT_TRUE(group->isHidden());
+    auto* surveyTabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    EXPECT_FALSE(surveyTabs->isTabVisible(2));
     tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
-    EXPECT_FALSE(group->isHidden());
-    group->setChecked(true);
+    EXPECT_TRUE(surveyTabs->isTabVisible(2));
+    surveyTabs->setCurrentIndex(2);
+    auto* group = surveyTabs->currentWidget();
     auto* method = group->findChild<QLineEdit*>("extrinsicSurveyMethod");
     auto* confirmed = group->findChild<QCheckBox*>("surveyMeasurementsConfirmed");
     auto* apply = group->findChild<QPushButton*>("applyCameraSurvey");
     auto* error = group->findChild<QLabel*>("cameraSurveyInputError");
-    ASSERT_TRUE(method && confirmed && apply && error);
+    auto* result = group->findChild<QLabel*>("tabletopCameraSurveyResult");
+    auto* tabletopPoints = group->findChild<SurveyPointEditor*>();
+    ASSERT_TRUE(method && confirmed && apply && error && result && tabletopPoints);
     const auto originalSurvey = f.controller.cameraSurvey();
     ASSERT_TRUE(originalSurvey);
     EXPECT_EQ(method->text().toStdString(), originalSurvey->measurementMethod);
+    EXPECT_TRUE(result->text().contains("Validated camera survey"));
+    const auto originalPoints = tabletopPoints->snapshot();
     EXPECT_FALSE(apply->isEnabled());
     method->setText("Rechecked with a square");
     apply->click();
@@ -211,19 +216,17 @@ TEST(ElevatedLocalizationUiTest, TabletopSurveyCarriesIntoRobotStageWithoutChang
     ASSERT_TRUE(f.controller.cameraSurvey());
     EXPECT_EQ(f.controller.cameraSurvey()->measurementMethod, "Rechecked with a square");
     EXPECT_FALSE(f.controller.draftProfile()->localization);
+    EXPECT_TRUE(result->isHidden());
     EXPECT_TRUE(f.controller.canActivate());
     EXPECT_FALSE(apply->isEnabled());
     ASSERT_TRUE(f.controller.profile()->localization);
     EXPECT_EQ(f.controller.profile()->localization->revision, activeRevision);
 
     ElevatedLocalizationDialog robot(f.controller, nullptr, true);
-    auto* robotMethod = robot.findChild<QLineEdit*>("extrinsicSurveyMethod");
-    auto* robotPoints = robot.findChild<SurveyPointEditor*>();
-    ASSERT_TRUE(robotMethod && robotPoints);
-    EXPECT_EQ(robotMethod->text(), method->text());
-    EXPECT_EQ(robotPoints->points().size(), originalSurvey->references.size());
+    EXPECT_EQ(robot.findChild<QLineEdit*>("extrinsicSurveyMethod"), nullptr);
+    EXPECT_EQ(robot.findChild<SurveyPointEditor*>(), nullptr);
     fillRobotGeometry(robot);
-    auto* robotConfirmation = robot.findChild<QCheckBox*>("surveyMeasurementsConfirmed");
+    auto* robotConfirmation = robot.findChild<QCheckBox*>("robotMeasurementsConfirmed");
     auto* estimate = robot.findChild<QPushButton*>("estimateExtrinsics");
     ASSERT_TRUE(robotConfirmation && estimate);
     robotConfirmation->setChecked(true);
@@ -232,10 +235,24 @@ TEST(ElevatedLocalizationUiTest, TabletopSurveyCarriesIntoRobotStageWithoutChang
     ASSERT_TRUE(f.controller.draftProfile()->localization) << f.controller.message().toStdString();
     EXPECT_EQ(f.controller.draftProfile()->localization->survey.measurementMethod, "Rechecked with a square");
 
+    f.controller.save();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.store->stored.localization);
+    f.controller.load();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.controller.cameraSurvey());
+    EXPECT_EQ(method->text(), "Rechecked with a square");
+    EXPECT_EQ(tabletopPoints->points().size(), originalSurvey->references.size());
+    EXPECT_EQ(tabletopPoints->snapshot(), originalPoints);
+    EXPECT_TRUE(result->text().contains("Camera position in workspace"));
+
+    f.store->stored = tabletopOnly;
     f.controller.load();
     ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
     EXPECT_FALSE(f.controller.cameraSurvey());
     EXPECT_TRUE(method->text().isEmpty());
+    EXPECT_TRUE(tabletopPoints->points().empty());
+    EXPECT_TRUE(result->isHidden());
 }
 
 TEST(CalibrationProfileChainTest, LoadsAllStagesAsOneBoundDraftAndPreservesActiveOnFailedReload)
@@ -425,43 +442,39 @@ TEST(ElevatedLocalizationUiTest, ImportsMeasuredTabletopPointsOnlyAfterConfirmat
 
     WorkspaceCalibrationDialog tabletop{f.controller};
     tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
-    auto* surveyGroup = tabletop.findChild<QGroupBox*>("workspaceCameraSurveyGroup");
-    ASSERT_NE(surveyGroup, nullptr);
-    surveyGroup->setChecked(true);
-    ElevatedLocalizationDialog robot{f.controller};
-
-    const auto checkImport = [](QWidget& dialog) {
-        auto* import = dialog.findChild<QPushButton*>("importTabletopSurveyPoints");
-        auto* editor = dialog.findChild<SurveyPointEditor*>();
-        ASSERT_TRUE(import && editor && import->isEnabled());
-        auto confirm = [&](QMessageBox::StandardButton response) {
-            QTimer::singleShot(0, [response] {
-                auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                ASSERT_NE(dialog, nullptr);
-                EXPECT_TRUE(dialog->text().contains("1 Fit and 1 Check"));
-                EXPECT_TRUE(dialog->text().contains("independently"));
-                dialog->button(response)->click();
-            });
-            import->click();
-        };
-        confirm(QMessageBox::Cancel);
-        EXPECT_TRUE(editor->points().empty());
-        confirm(QMessageBox::Yes);
-        ASSERT_EQ(editor->points().size(), 2U);
-        EXPECT_FALSE(editor->points()[0].check);
-        EXPECT_TRUE(editor->points()[1].check);
-        EXPECT_EQ(editor->points()[1].heightMeters, .005);
-        confirm(QMessageBox::Yes);
-        EXPECT_EQ(editor->points().size(), 2U);
-        auto* status = dialog.findChild<QLabel*>("tabletopSurveyImportStatus");
-        ASSERT_NE(status, nullptr);
-        EXPECT_TRUE(status->text().contains("No points added"));
-        editor->findChild<QComboBox*>("surveyPointRole")->setCurrentIndex(0);
+    auto* surveyTabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    surveyTabs->setCurrentIndex(2);
+    auto* surveyGroup = surveyTabs->currentWidget();
+    auto* import = surveyGroup->findChild<QPushButton*>("importTabletopSurveyPoints");
+    auto* editor = surveyGroup->findChild<SurveyPointEditor*>();
+    ASSERT_TRUE(import && editor && import->isEnabled());
+    auto confirm = [&](QMessageBox::StandardButton response) {
+        QTimer::singleShot(0, [response] {
+            auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(dialog, nullptr);
+            EXPECT_TRUE(dialog->text().contains("1 Fit and 1 Check"));
+            EXPECT_TRUE(dialog->text().contains("independently"));
+            dialog->button(response)->click();
+        });
         import->click();
-        EXPECT_TRUE(status->text().contains("current point entry"));
     };
-    checkImport(tabletop);
-    checkImport(robot);
+    confirm(QMessageBox::Cancel);
+    EXPECT_TRUE(editor->points().empty());
+    confirm(QMessageBox::Yes);
+    ASSERT_EQ(editor->points().size(), 2U);
+    EXPECT_FALSE(editor->points()[0].check);
+    EXPECT_TRUE(editor->points()[1].check);
+    EXPECT_EQ(editor->points()[1].heightMeters, .005);
+    confirm(QMessageBox::Yes);
+    EXPECT_EQ(editor->points().size(), 2U);
+    auto* status = surveyGroup->findChild<QLabel*>("tabletopSurveyImportStatus");
+    ASSERT_NE(status, nullptr);
+    EXPECT_TRUE(status->text().contains("No points added"));
+    editor->findChild<QComboBox*>("surveyPointRole")->setCurrentIndex(0);
+    import->click();
+    EXPECT_TRUE(status->text().contains("current point entry"));
+
 }
 
 TEST(ElevatedLocalizationUiTest, SurveyImportPreservesExistingPointsAndRejectsAnOversizeBatchAtomically)
@@ -491,18 +504,19 @@ TEST(ElevatedLocalizationUiTest, DraftEditAndCameraChangeFenceLateExtrinsicsWith
     auto k=f.store->stored.intrinsics; k.cameraMatrix[0]+=1; f.controller.setInput(k,true);
     EXPECT_FALSE(f.controller.profile()); EXPECT_FALSE(f.controller.draftProfile());
 }
-TEST(ElevatedLocalizationUiTest, SurveyPointListValidatesAndKeepsPendingEntriesOutOfEstimation)
+TEST(ElevatedLocalizationUiTest, SurveyPointListValidatesAndKeepsPendingEntriesOutOfAppliedSurvey)
 {
     LocalFixture f;
-    ElevatedLocalizationDialog dialog{f.controller};
+    WorkspaceCalibrationDialog dialog{f.controller};
+    dialog.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* surveyTabs = dialog.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    surveyTabs->setCurrentIndex(2);
     dialog.show();
     QApplication::processEvents();
-    auto* calculate = dialog.findChild<QPushButton*>("estimateExtrinsics");
-    ASSERT_NE(calculate, nullptr);
-    calculate->click();
-    EXPECT_EQ(f.solver->calls, 0);
+    auto* apply = dialog.findChild<QPushButton*>("applyCameraSurvey");
+    ASSERT_NE(apply, nullptr);
 
-    fillRobotGeometry(dialog);
     auto* role = dialog.findChild<QComboBox*>("surveyPointRole");
     auto* u = dialog.findChild<QLineEdit*>("surveyPointU");
     auto* add = dialog.findChild<QPushButton*>("surveyPointAdd");
@@ -517,9 +531,9 @@ TEST(ElevatedLocalizationUiTest, SurveyPointListValidatesAndKeepsPendingEntriesO
     EXPECT_TRUE(dialog.findChild<QLabel*>("surveyPointError")->text().contains("U (px)"));
 
     enterSurveyPoint(dialog, {{135.5, 221}, {Meters{-0.2}, Meters{0.1}}, false});
-    calculate->click();
-    EXPECT_EQ(f.solver->calls, 0);
-    EXPECT_TRUE(dialog.findChild<QLabel*>("robotCalibrationInputError")->text().contains("current survey point"));
+    apply->click();
+    EXPECT_FALSE(f.controller.cameraSurvey());
+    EXPECT_TRUE(dialog.findChild<QLabel*>("cameraSurveyInputError")->text().contains("current survey point"));
     add->click();
     enterSurveyPoint(dialog, {{520, 415}, {Meters{0.17}, Meters{-0.1}}, true, 0.012});
     add->click();
@@ -561,23 +575,28 @@ TEST(ElevatedLocalizationUiTest, SurveyPointListLoadsEditsAndRemovesRowsAtCapaci
     EXPECT_EQ(editor.points().front().heightMeters, 0.016);
     EXPECT_FALSE(editor.hasPendingEdit());
 
-    list->selectRow(0);
+    list->selectionModel()->select(list->model()->index(0, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    list->selectionModel()->select(list->model()->index(2, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
     QTimer::singleShot(0, [] {
         auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
         ASSERT_NE(warning, nullptr);
+        EXPECT_TRUE(warning->text().contains("2 survey points"));
         warning->button(QMessageBox::Ok)->click();
     });
     editor.findChild<QPushButton*>("surveyPointRemove")->click();
-    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences - 1);
+    ASSERT_EQ(editor.points().size(), MaximumExtrinsicReferences - 2);
     EXPECT_TRUE(role->isEnabled());
 }
 TEST(ElevatedLocalizationUiTest, GuidedFieldsValidateOnExitAndClosingConfirmsDiscard)
 {
     LocalFixture f;
-    ElevatedLocalizationDialog dialog{f.controller, nullptr, true};
+    WorkspaceCalibrationDialog dialog{f.controller};
+    dialog.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* surveyTabs = dialog.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    surveyTabs->setCurrentIndex(2);
     dialog.show();
     QApplication::processEvents();
-    dialog.findChild<QTabWidget*>("robotCalibrationTabs")->setCurrentIndex(1);
     auto* surface = dialog.findChild<QLineEdit*>("referenceSurfaceHeight");
     auto* method = dialog.findChild<QLineEdit*>("extrinsicSurveyMethod");
     ASSERT_TRUE(surface && method);
@@ -612,27 +631,40 @@ TEST(ElevatedLocalizationUiTest, GuidedNextAcceptsReviewedGeometryAndBlocksUnsub
     ASSERT_FALSE(f.controller.profile()->localization);
     ElevatedLocalizationDialog dialog{f.controller, nullptr, true};
     auto* next = dialog.findChild<QPushButton*>("robotCalibrationNext");
-    auto* method = dialog.findChild<QLineEdit*>("extrinsicSurveyMethod");
-    ASSERT_TRUE(next && method);
+    auto* estimate = dialog.findChild<QPushButton*>("estimateExtrinsics");
+    auto* method = dialog.findChild<QLineEdit*>("robotMountMethod");
+    ASSERT_TRUE(next && estimate && method);
     EXPECT_FALSE(next->isEnabled());
-    const auto input = f.input();
-    const auto& survey = input.survey;
-    dialog.findChild<QLineEdit*>("referenceSurfaceHeight")->setText(QString::number(survey.surfaceHeightMeters));
-    dialog.findChild<QLineEdit*>("referenceBoardThickness")->setText(QString::number(survey.boardThicknessMeters));
-    dialog.findChild<QLineEdit*>("referenceBackingThickness")->setText(QString::number(survey.backingThicknessMeters));
-    method->setText(QString::fromStdString(survey.measurementMethod));
+    EXPECT_FALSE(estimate->isEnabled());
+
+    WorkspaceCalibrationDialog tabletop{f.controller};
+    tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* surveyTabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    surveyTabs->setCurrentIndex(2);
+    auto* group = surveyTabs->currentWidget();
+    const auto survey = f.input().survey;
+    CalibrationForm::setValue(group->findChild<QLineEdit*>("referenceSurfaceHeight"), survey.surfaceHeightMeters);
+    CalibrationForm::setValue(group->findChild<QLineEdit*>("referenceBoardThickness"), survey.boardThicknessMeters);
+    CalibrationForm::setValue(group->findChild<QLineEdit*>("referenceBackingThickness"), survey.backingThicknessMeters);
+    group->findChild<QLineEdit*>("extrinsicSurveyMethod")->setText(QString::fromStdString(survey.measurementMethod));
+    auto* add = group->findChild<QPushButton*>("surveyPointAdd");
+    ASSERT_NE(add, nullptr);
+    for (const auto& point : survey.references) {
+        enterSurveyPoint(*group, point);
+        add->click();
+    }
+    EXPECT_EQ(group->findChild<QTableWidget*>("surveyPointList")->rowCount(), static_cast<int>(survey.references.size()));
+    group->findChild<QCheckBox*>("surveyMeasurementsConfirmed")->setChecked(true);
+    group->findChild<QPushButton*>("applyCameraSurvey")->click();
+    ASSERT_TRUE(f.controller.cameraSurvey());
+    ASSERT_TRUE(estimate->isEnabled());
+
     fillRobotGeometry(dialog);
     EXPECT_TRUE(dialog.findChild<QLineEdit*>("robotMountCenterX")->text().isEmpty());
     EXPECT_TRUE(dialog.findChild<QLineEdit*>("robotMountCenterY")->text().isEmpty());
-    auto* add = dialog.findChild<QPushButton*>("surveyPointAdd");
-    ASSERT_NE(add, nullptr);
-    for (const auto& point : survey.references) {
-        enterSurveyPoint(dialog, point);
-        add->click();
-    }
-    EXPECT_EQ(dialog.findChild<QTableWidget*>("surveyPointList")->rowCount(), static_cast<int>(survey.references.size()));
-    dialog.findChild<QCheckBox*>("surveyMeasurementsConfirmed")->setChecked(true);
-    dialog.findChild<QPushButton*>("estimateExtrinsics")->click();
+    dialog.findChild<QCheckBox*>("robotMeasurementsConfirmed")->setChecked(true);
+    estimate->click();
     ASSERT_TRUE(QTest::qWaitFor([&]{ return next->isEnabled(); })) << f.controller.message().toStdString();
     ASSERT_TRUE(f.controller.draftProfile()->localization);
     const auto& mount = f.controller.draftProfile()->localization->mounts.front();
@@ -645,7 +677,7 @@ TEST(ElevatedLocalizationUiTest, GuidedNextAcceptsReviewedGeometryAndBlocksUnsub
     EXPECT_NEAR(mount.bodyForwardMeters, -0.01, 1e-12);
     EXPECT_NEAR(mount.bodyLeftMeters, -0.005, 1e-12);
     EXPECT_DOUBLE_EQ(mount.bodyHeadingOffsetRadians, -std::numbers::pi / 2);
-    EXPECT_EQ(dialog.findChild<QTabWidget*>("robotCalibrationTabs")->currentIndex(), 2);
+    EXPECT_EQ(dialog.findChild<QTabWidget*>("robotCalibrationTabs")->currentIndex(), 1);
     EXPECT_TRUE(dialog.findChild<QLabel*>("robotCalibrationReview")->text().contains("(60, 40)"));
     const auto revision = f.controller.draftProfile()->localization->revision;
     const auto loadedMethod = method->text();

@@ -6,6 +6,7 @@
 #include <QWidget>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 class QCheckBox;
 class QLabel;
@@ -33,6 +34,7 @@ private:
     WorkspaceCalibrationController& controller_;
     std::shared_ptr<const ExtrinsicSurvey> shownSurvey_;
     std::string shownBinding_;
+    std::string shownResultRevision_;
     std::uint64_t shownReferencesRevision_{};
     QStringList baseline_;
     QWidget* body_{};
@@ -40,7 +42,7 @@ private:
     SurveyPointEditor* points_{};
     QLineEdit *surface_{}, *board_{}, *backing_{}, *method_{}, *pixelLimit_{}, *axisLimit_{};
     QCheckBox* confirmed_{};
-    QLabel *error_{}, *status_{}, *importStatus_{};
+    QLabel *error_{}, *status_{}, *result_{}, *importStatus_{};
     QPushButton *apply_{}, *import_{};
 };
 } // namespace micro_robot

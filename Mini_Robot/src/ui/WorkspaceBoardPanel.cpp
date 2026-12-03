@@ -114,21 +114,24 @@ private:
 } // namespace
 WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& controller,
     std::function<std::optional<std::uint64_t>()> selectedReference,QWidget* parent)
-    : QGroupBox("Tabletop chessboard acquisition",parent),controller_(controller),selectedReference_(std::move(selectedReference))
+    : QWidget(parent),controller_(controller),selectedReference_(std::move(selectedReference))
 {
-    setObjectName("workspaceBoardPanel"); setCheckable(true); setChecked(false);
-    auto* layout=new QVBoxLayout(this); auto* body=new QWidget(this); auto* content=new QVBoxLayout(body); layout->addWidget(body);
-    body->setVisible(false); connect(this,&QGroupBox::toggled,body,&QWidget::setVisible);
-    auto* help=new QLabel("Keep the 9×6 inner-corner / nominal 25 mm target FLAT on the table. Keep camera/table fixed between placements. Record corner-surface elevation and board/backing thickness below, or leave explicitly unknown; these metadata do not compensate H. "
-        "Enter the measured spacing. Every placement needs a measured anchor and explicit +columns/+rows orientation. Detector ordering does not identify a physical corner. "
-        "Review index labels, reversals and exclusions; manual corrections remain possible after import.",body);
+    setObjectName("workspaceBoardPanel");
+    auto* content = new QVBoxLayout(this);
+    auto* help = new QLabel(QStringLiteral("Keep the 9×6 inner-corner board flat and the camera and table fixed. "
+        "For each placement, measure the corner spacing, anchor position and orientation."), this);
     help->setWordWrap(true); content->addWidget(help);
     auto* actions=new QHBoxLayout;
-    auto button=[&](const char* name,const char* text) { auto* b=new QPushButton(text,body); b->setObjectName(name); actions->addWidget(b); return b; };
-    freeze_=button("workspaceBoardFreeze","Freeze next board frame");
-    detect_=button("workspaceBoardDetect","Detect exact frozen frame");
-    review_=button("workspaceBoardReview","Review measured geometry"); content->addLayout(actions);
-    settings_=new QWidget(body); auto* grid=new QGridLayout(settings_);
+    auto button=[&](const char* name,const char* text) { auto* b=new QPushButton(text,this); b->setObjectName(name); actions->addWidget(b); return b; };
+    freeze_=button("workspaceBoardFreeze","Freeze board frame");
+    detect_=button("workspaceBoardDetect","Detect board");
+    review_=button("workspaceBoardReview","Review geometry");
+    freeze_->setToolTip(QStringLiteral("Freeze the next board frame while keeping imported points."));
+    detect_->setToolTip(QStringLiteral("Detect corners in the current frozen frame."));
+    content->addLayout(actions);
+    settings_=new QWidget(this); auto* grid=new QGridLayout(settings_);
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
     fields_=new CalibrationForm(this);
     auto number=[&](const char* name,double lo,double hi,bool length,std::optional<double> fallback={}) {
         auto* field=new QLineEdit(settings_);
@@ -157,35 +160,39 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     spacing_=number("workspaceBoardSpacing",MinimumSpacingMeters,MaximumSpacingMeters,true);
     rowDirection_=new QComboBox(settings_); rowDirection_->setObjectName("workspaceBoardRowDirection");
     rowDirection_->addItems({"Choose +rows direction","+rows = +90° from +columns","+rows = -90° from +columns"});
-    auto labelled=[&](QWidget* input,const QString& name,int row,int column,bool length=false) {
+    auto labelled=[&](QWidget* input,const QString& name,int row,int column,bool length=false,int span=1) {
         auto* group=new QWidget(settings_); auto* box=new QVBoxLayout(group); box->setContentsMargins(0,0,0,0);
         auto* label=new QLabel(name,group); label->setBuddy(input);
         label->setWordWrap(true);
         if (length) label->setProperty("workspaceLengthLabel",name);
-        box->addWidget(label); box->addWidget(input); grid->addWidget(group,row,column);
+        box->addWidget(label); box->addWidget(input); grid->addWidget(group,row,column,1,span);
     };
     labelled(anchor_,"Anchor corner index · blank uses 0",0,0);
-    labelled(x_,"Anchor X / measured offset",0,1,true);
-    labelled(y_,"Anchor Y / measured offset",0,2,true);
-    labelled(angle_,"+columns angle from world +X (degrees) · blank uses 0",1,0);
-    labelled(rowDirection_,"Board row direction",1,1);
-    labelled(spacing_,"Measured corner spacing",1,2,true);
+    labelled(spacing_,"Measured corner spacing",0,1,true);
+    labelled(x_,"Anchor X / measured offset",1,0,true);
+    labelled(y_,"Anchor Y / measured offset",1,1,true);
+    labelled(angle_,"+columns angle from +X (°) · blank uses 0",2,0);
+    labelled(rowDirection_,"Board row direction",2,1);
     reverseColumns_=new QCheckBox("Reverse detector columns",settings_); reverseColumns_->setObjectName("workspaceBoardReverseColumns");
     reverseRows_=new QCheckBox("Reverse detector rows",settings_); reverseRows_->setObjectName("workspaceBoardReverseRows");
     relative_=new QCheckBox("Measured offset from reference",settings_); relative_->setObjectName("workspaceBoardRelative");
     reference_=new QPushButton("Use selected reference",settings_); reference_->setObjectName("workspaceBoardUseReference");
-    grid->addWidget(reverseColumns_,2,0); grid->addWidget(reverseRows_,2,1); grid->addWidget(relative_,2,2); grid->addWidget(reference_,3,2);
+    reference_->setToolTip(QStringLiteral("Select an individual reference in Tabletop transform first."));
+    grid->addWidget(reverseColumns_,3,0);
+    grid->addWidget(reverseRows_,3,1);
+    grid->addWidget(relative_,4,0);
+    grid->addWidget(reference_,4,1);
     note_=new QLineEdit(settings_);
     note_->setObjectName("workspaceBoardNote");
-    labelled(note_,"Measurement / setup note",3,0);
+    labelled(note_,"Measurement / setup note",5,0,false,2);
     content->addWidget(settings_);
-    details_=new QLabel(body); details_->setObjectName("workspaceBoardDetails"); details_->setWordWrap(true); content->addWidget(details_);
+    details_=new QLabel(this); details_->setObjectName("workspaceBoardDetails"); details_->setWordWrap(true); content->addWidget(details_);
     auto* zoom=new WorkspaceBoardZoom(controller_,[this]{return static_cast<std::size_t>(anchor_->text().toInt());},
-        [this](std::size_t index){anchor_->setText(QString::number(index));},body);
-    auto* zoomCaption = new QLabel(body);
+        [this](std::size_t index){anchor_->setText(QString::number(index));},this);
+    auto* zoomCaption = new QLabel(this);
     zoomCaption->setWordWrap(true);
     content->addWidget(zoomCaption);
-    content->addWidget(zoom->createControls(body, false));
+    content->addWidget(zoom->createControls(this, false));
     content->addWidget(zoom);
     const auto updateZoom = [this, zoom, zoomCaption] {
         zoom->refreshImage();
@@ -197,52 +204,57 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     updateZoom();
     connect(anchor_,&QLineEdit::editingFinished,zoom,[zoom]{zoom->update();});
     connect(anchor_,&QLineEdit::textChanged,zoom,[anchor=anchor_,zoom]{if (!anchor->hasFocus()) zoom->update();});
-    points_=new QTableWidget(0,7,body); points_->setObjectName("workspaceBoardPoints");
+    points_=new QTableWidget(0,7,this); points_->setObjectName("workspaceBoardPoints");
     points_->setHorizontalHeaderLabels({"Index","u px","v px","x m","y m","Include","Review status"});
     points_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); points_->setMaximumHeight(200); content->addWidget(points_);
-    identity_=new QCheckBox("I confirm physical anchor identity, +columns/+rows arrows, ordering and inclusion mask",body);
+    identity_=new QCheckBox("I verified the anchor, axes, ordering and included corners",this);
     identity_->setObjectName("workspaceBoardIdentityConfirmed"); content->addWidget(identity_);
     auto* footer=new QHBoxLayout;
-    check_=new QCheckBox("Check-only placement (measure independently; never fitted)",body); check_->setObjectName("workspaceBoardCheck"); footer->addWidget(check_);
-    import_=new QPushButton("Import reviewed placement",body); import_->setObjectName("workspaceBoardImport"); footer->addWidget(import_); content->addLayout(footer);
+    check_=new QCheckBox("Check-only placement",this);
+    check_->setObjectName("workspaceBoardCheck");
+    check_->setToolTip(QStringLiteral("Use independently measured points held out of the fit."));
+    footer->addWidget(check_);
+    footer->addStretch();
+    import_=new QPushButton("Import reviewed placement",this); import_->setObjectName("workspaceBoardImport"); footer->addWidget(import_); content->addLayout(footer);
     connect(freeze_,&QPushButton::clicked,this,[this] {
-        if (confirmReplacingReview("Freeze next board frame?")) controller_.freezeBoard();
+        if (confirmReplacingReview("Freeze next board frame?", true)) controller_.freezeBoard();
     });
     connect(detect_,&QPushButton::clicked,this,[this] {
-        if (confirmReplacingReview("Detect board again?")) controller_.detectBoard();
+        if (confirmReplacingReview("Detect board again?", true)) controller_.detectBoard();
     });
     connect(review_,&QPushButton::clicked,this,[this]{review();});
     connect(import_,&QPushButton::clicked,this,[this] {
         if (reviewDirty_) return;
+        const auto revision = controller_.referencesRevision();
+        const auto boardRevision = controller_.boardRevision();
         if (const auto& draft = controller_.draftProfile()) {
             auto warning = QStringLiteral("Importing this placement invalidates the current transform or Check verification.");
+            warning += QStringLiteral(" It discards any camera survey edits tied to the current tabletop acquisition.");
             if (draft->localization)
                 warning += QStringLiteral(" It also clears the linked Robot calibration draft.");
             if (draft->references)
                 warning += QStringLiteral(" It also clears the surveyed reference draft.");
             if (!confirmCalibrationLoss(this, "Change tabletop references?", warning)) return;
         }
+        if (revision != controller_.referencesRevision() || boardRevision != controller_.boardRevision()) return;
         controller_.importBoardPlacement(check_->isChecked(),identity_->isChecked());
     });
     for (auto* field:{x_,y_,angle_,spacing_,anchor_,note_})
         connect(field,&QLineEdit::textChanged,this,[this]{edited();});
     connect(rowDirection_,&QComboBox::currentIndexChanged,this,[this]{edited();});
     for (auto* box:{reverseColumns_,reverseRows_,relative_}) connect(box,&QCheckBox::toggled,this,[this]{edited();});
-    int metadataRow=4;
-    for (auto entry : {std::pair{&surface_, "Corner surface elevation above tabletop; blank = unknown"},
-                       std::pair{&boardThickness_, "Board thickness; blank = unknown"},
-                       std::pair{&backingThickness_, "Backing thickness; blank = unknown"},
-                       std::pair{&elevationMethod_, "Elevation measurement method/provenance"}}) {
-        *entry.first=new QLineEdit(settings_);
-        (*entry.first)->setObjectName(entry.first==&surface_ ? "workspaceBoardSurfaceElevation" :
-            entry.first==&boardThickness_ ? "workspaceBoardThickness" :
-            entry.first==&backingThickness_ ? "workspaceBoardBackingThickness" : "workspaceBoardElevationMethod");
-        auto* label=new QLabel(entry.second,settings_); label->setBuddy(*entry.first);
-        if (entry.first!=&elevationMethod_) label->setProperty("workspaceLengthLabel",QString::fromUtf8(entry.second));
-        grid->addWidget(label,metadataRow,0);
-        grid->addWidget(*entry.first,metadataRow++,1);
-        connect(*entry.first,&QLineEdit::textChanged,this,[this]{edited();});
-    }
+    const auto metadata = [&](const char* name, const QString& label, int row, int column, bool length) {
+        auto* field = new QLineEdit(settings_);
+        field->setObjectName(QString::fromLatin1(name));
+        if (length) field->setPlaceholderText(QStringLiteral("Blank = unknown"));
+        labelled(field, label, row, column, length);
+        connect(field, &QLineEdit::textChanged, this, [this] { edited(); });
+        return field;
+    };
+    surface_ = metadata("workspaceBoardSurfaceElevation", "Corner height above tabletop", 6, 0, true);
+    elevationMethod_ = metadata("workspaceBoardElevationMethod", "Elevation measurement method", 6, 1, false);
+    boardThickness_ = metadata("workspaceBoardThickness", "Board thickness", 7, 0, true);
+    backingThickness_ = metadata("workspaceBoardBackingThickness", "Backing thickness", 7, 1, true);
     for (auto* field:{note_, elevationMethod_}) fields_->watch(field,[field]{return field->text();},[field] {
         return field->text().toUtf8().size() <= static_cast<qsizetype>(MaximumWorkspacePlacementNoteBytes) ? QString{}
             : QStringLiteral("Measurement note exceeds the supported length.");
@@ -288,10 +300,17 @@ void WorkspaceBoardPanel::edited()
     refresh();
     if (controller_.boardReview()) details_->setText("Review measured geometry again before importing the changed placement.");
 }
-bool WorkspaceBoardPanel::confirmReplacingReview(const QString& title)
+bool WorkspaceBoardPanel::confirmReplacingReview(const QString& title, bool replaceDetection)
 {
-    return !controller_.boardReview() || confirmCalibrationLoss(this,title,
-        "This action discards the pending board review and its inclusion choices.");
+    const auto revision = controller_.boardRevision();
+    if (replaceDetection && controller_.detectedBoard()) {
+        return confirmCalibrationLoss(this, title,
+            "This replaces the current board detection and discards any pending review and inclusion choices.")
+            && revision == controller_.boardRevision();
+    }
+    return !controller_.boardReview() || (confirmCalibrationLoss(this, title,
+        "This action discards the pending board review and its inclusion choices.")
+        && revision == controller_.boardRevision());
 }
 void WorkspaceBoardPanel::review()
 {

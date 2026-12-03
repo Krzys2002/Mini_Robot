@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace micro_robot {
 namespace {
@@ -101,7 +102,7 @@ SurveyPointEditor::SurveyPointEditor(std::vector<ExtrinsicReference> points, QWi
     list_->setHorizontalHeaderLabels({"Type", "U (px)", "V (px)", "X (m)", "Y (m)", "Z (m)"});
     list_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     list_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    list_->setSelectionMode(QAbstractItemView::SingleSelection);
+    list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     list_->setMinimumHeight(145);
     layout->addWidget(list_);
@@ -128,7 +129,9 @@ SurveyPointEditor::SurveyPointEditor(std::vector<ExtrinsicReference> points, QWi
         resetEntry();
     });
     connect(edit_, &QPushButton::clicked, this, [this] {
-        editingRow_ = list_->currentRow();
+        const auto selected = list_->selectionModel()->selectedRows();
+        if (selected.size() != 1) return;
+        editingRow_ = selected.front().row();
         const auto columns = pointColumns(points_[static_cast<std::size_t>(editingRow_)]);
         {
             const QSignalBlocker role(role_), u(u_), v(v_), x(x_), y(y_), z(z_);
@@ -144,9 +147,17 @@ SurveyPointEditor::SurveyPointEditor(std::vector<ExtrinsicReference> points, QWi
         u_->setFocus();
     });
     connect(remove_, &QPushButton::clicked, this, [this] {
-        const int row = list_->currentRow();
-        if (row < 0 || !confirmCalibrationLoss(this, "Remove survey point?", "Remove the selected point from the survey?")) return;
-        points_.erase(points_.begin() + row);
+        const auto selected = list_->selectionModel()->selectedRows();
+        if (selected.isEmpty()) return;
+        std::vector<int> rows;
+        rows.reserve(selected.size());
+        for (const auto& index : selected) rows.push_back(index.row());
+        std::ranges::sort(rows, std::greater{});
+        const auto before = snapshot();
+        const auto text = rows.size() == 1 ? tr("This removes 1 survey point.")
+            : tr("This removes %1 survey points.").arg(rows.size());
+        if (!confirmCalibrationLoss(this, tr("Remove survey points?"), text) || snapshot() != before) return;
+        for (const int row : rows) points_.erase(points_.begin() + row);
         refreshList();
         emit edited();
     });
@@ -225,9 +236,10 @@ void SurveyPointEditor::refreshActions()
     commit_->setEnabled(started && (editing || points_.size() < MaximumExtrinsicReferences));
     role_->setEnabled(editing || points_.size() < MaximumExtrinsicReferences);
     clear_->setEnabled(editing || pending);
-    const bool canChangeSelection = !editing && !pending && list_->currentRow() >= 0;
-    edit_->setEnabled(canChangeSelection);
-    remove_->setEnabled(canChangeSelection);
+    const auto selected = list_->selectionModel()->selectedRows().size();
+    const bool canChangeSelection = !editing && !pending;
+    edit_->setEnabled(canChangeSelection && selected == 1);
+    remove_->setEnabled(canChangeSelection && selected != 0);
 }
 
 void SurveyPointEditor::refreshList()
