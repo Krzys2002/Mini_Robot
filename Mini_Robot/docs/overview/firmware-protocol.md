@@ -17,7 +17,8 @@ show that the bytes and rules are right. They do not show physical stopping.
 
 | Header | Contents |
 | --- | --- |
-| [`protocol/V1Wire.hpp`](../../firmware/codecell-c6/include/protocol/V1Wire.hpp) | Frozen v1 constants: types, exact lengths, offsets, flags, sentinels, result codes, bounded little-endian access |
+| [`protocol/V1Wire.hpp`](../../firmware/codecell-c6/include/protocol/V1Wire.hpp) | Frozen v1 constants: types, exact lengths, offsets, flags, sentinels, result codes; re-exports the shared little-endian access |
+| [`WireEncoding.hpp`](../../firmware/codecell-c6/include/WireEncoding.hpp) | Little-endian read/write and the representable velocity limit (32767), shared with the stored configuration record (#297); storage does not depend on the BLE codec |
 | [`protocol/V1Codec.hpp`](../../firmware/codecell-c6/include/protocol/V1Codec.hpp) | `decodeCommand()` (validation steps 1–4), Velocity validity/range checks, wire-to-SI conversion, Telemetry/CommandResult/Robot Info encoders |
 | [`protocol/V1Sequence.hpp`](../../firmware/codecell-c6/include/protocol/V1Sequence.hpp) | `isNewer()` serial comparison, per-session `lastAccepted` (`CommandSequenceState`) and the robot transmit counter |
 | [`protocol/V1CommandSession.hpp`](../../firmware/codecell-c6/include/protocol/V1CommandSession.hpp) | One session: a written frame becomes at most one authority call and exactly one CommandResult |
