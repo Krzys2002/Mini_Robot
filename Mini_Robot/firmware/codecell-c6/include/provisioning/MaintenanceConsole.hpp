@@ -52,7 +52,7 @@ inline constexpr std::size_t kMaintenanceLineMax = 96;
 inline constexpr std::string_view kFactoryResetConfirmation = "ERASE";
 
 enum class ConfigField : std::uint8_t {
-    RobotId,
+    RobotIdentifier,
     BoardProfile,
     Capabilities,
     DrivePolarity,
@@ -80,7 +80,7 @@ inline constexpr std::uint32_t kU16Max = 0xFFFFU;
 inline constexpr std::uint32_t kU32Max = 0xFFFFFFFFU;
 
 inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
-    {ConfigField::RobotId, "robot_id", kU32Max},
+    {ConfigField::RobotIdentifier, "robot_id", kU32Max},
     {ConfigField::BoardProfile, "board_profile", kU8Max},
     {ConfigField::Capabilities, "capabilities", kU8Max},
     {ConfigField::DrivePolarity, "drive_polarity", kU8Max},
@@ -97,7 +97,7 @@ inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
 [[nodiscard]] constexpr std::uint32_t fieldValue(const RobotConfig& c, ConfigField field) noexcept
 {
     switch (field) {
-    case ConfigField::RobotId: return c.robotId;
+    case ConfigField::RobotIdentifier: return c.robotId;
     case ConfigField::BoardProfile: return c.boardProfile;
     case ConfigField::Capabilities: return c.requiredCapabilities;
     case ConfigField::DrivePolarity: return c.drivePolarity;
@@ -120,7 +120,7 @@ constexpr void setFieldValue(RobotConfig& c, ConfigField field, std::uint32_t va
     const auto u8 = static_cast<std::uint8_t>(value);
     const auto u16 = static_cast<std::uint16_t>(value);
     switch (field) {
-    case ConfigField::RobotId: c.robotId = value; break;
+    case ConfigField::RobotIdentifier: c.robotId = value; break;
     case ConfigField::BoardProfile: c.boardProfile = u8; break;
     case ConfigField::Capabilities: c.requiredCapabilities = u8; break;
     case ConfigField::DrivePolarity: c.drivePolarity = u8; break;

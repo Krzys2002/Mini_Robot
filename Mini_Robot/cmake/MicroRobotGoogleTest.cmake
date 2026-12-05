@@ -15,4 +15,16 @@ if(NOT GTest_FOUND)
         INACTIVITY_TIMEOUT 15
     )
     FetchContent_MakeAvailable(googletest)
+    # Treat the fetched headers like an installed package's, so strict project
+    # diagnostics (#298) report project code rather than GoogleTest internals, and
+    # keep third-party sources out of CMAKE_COMPILE_WARNING_AS_ERROR (Clang 21 warns
+    # about a char8_t conversion in GoogleTest 1.17).
+    foreach(gtest_target IN ITEMS gtest gtest_main)
+        set_property(TARGET ${gtest_target} PROPERTY COMPILE_WARNING_AS_ERROR OFF)
+        get_target_property(gtest_includes ${gtest_target} INTERFACE_INCLUDE_DIRECTORIES)
+        if(gtest_includes)
+            set_property(TARGET ${gtest_target} APPEND PROPERTY
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES ${gtest_includes})
+        endif()
+    endforeach()
 endif()

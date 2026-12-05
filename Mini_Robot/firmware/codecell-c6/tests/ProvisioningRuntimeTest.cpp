@@ -101,7 +101,7 @@ TEST(ProvisioningRuntimeTest, MissingOrBadConfigurationNeverArmsOutputs)
              auto bytes = std::vector<std::uint8_t>(record.begin(), record.end());
              bytes[4] = 2;
              const auto crc = crc32(std::span<const std::uint8_t>{bytes}.first(bytes.size() - 4));
-             for (int i = 0; i < 4; ++i) bytes[bytes.size() - 4 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
+             for (std::size_t i = 0; i < 4; ++i) bytes[bytes.size() - 4 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
              s.put(Slot::A, bytes);
          }},
         {"invalid limits",

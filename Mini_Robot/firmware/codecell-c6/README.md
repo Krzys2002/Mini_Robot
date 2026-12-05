@@ -175,7 +175,23 @@ cmake --build build/firmware-host-c6 --parallel 3
 ctest --test-dir build/firmware-host-c6 --output-on-failure --no-tests=error
 ```
 
-`--no-tests=error` makes an empty test selection fail rather than pass. Offline
+`--no-tests=error` makes an empty test selection fail rather than pass.
+
+### Host warning policy
+
+The host test target builds with strict diagnostics (#298). GCC and Clang use
+`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion`. MSVC keeps
+`/W4`, which already reports the matching conversion (C4244, C4267), signedness
+(C4245, C4389) and shadowing (C4456 to C4459) warnings. Local builds only warn.
+The firmware workflow adds `-DCMAKE_COMPILE_WARNING_AS_ERROR=ON`, so a new
+warning fails CI; add it locally to reproduce that. A fetched GoogleTest is
+exempt from that setting and its headers are included as system headers,
+because Clang 21 warns about a `char8_t` conversion inside GoogleTest 1.17. Fix
+warnings in project code rather than suppressing them; the
+[baseline record](../../docs/testing/firmware-strict-warnings-298-record.md)
+lists what the stricter flags found and how each was fixed.
+
+Offline
 builds without an installed GoogleTest may set
 `-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/absolute/path/to/googletest`.
 The same pure tests are included in the desktop/core CTest suites (`core`
