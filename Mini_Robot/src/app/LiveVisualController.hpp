@@ -18,6 +18,10 @@ struct LiveVisualSettings {
     bool motionEnabled{}; // Composition root enables this only for simulation pending physical gates.
     ControlLoopConfig loop;
     GoalPointControllerConfig goal;
+    // Per axis, whether an unset operator limit follows the robot's advertised limit (#336).
+    // Start bounds the loop/goal caps by the selected robot's advertised limits either way.
+    bool followAdvertisedLinearLimit{};
+    bool followAdvertisedAngularLimit{};
     // Software bring-up settings, not physical commissioning or actuator limits.
     static LiveVisualSettings fromApplication(const ApplicationConfig& config);
 };
@@ -88,10 +92,12 @@ private:
     void finishExperimentRun(std::string_view reason);
     void publish();
     bool ready() const;
+    void applyVelocityLimits(); // Rebuilds policy/loop when the effective caps changed.
     DesktopController& desktop_;
     WorldModel& world_;
     RobotManager& robots_;
     LiveVisualSettings settings_;
+    VelocityLimits baseLimits_; // Caps from the settings, before any robot bound.
     GoalPointController policy_;
     Trace trace_;
     ControlTraceWriter* experimentWriter_{}; // Borrowed; must outlive this controller.

@@ -85,6 +85,10 @@ public:
     // nullopt: the transport has no security layer, or the robot has no session.
     [[nodiscard]] virtual std::optional<TransportSecurityStatus> securityStatus(RobotId) const { return std::nullopt; }
 
+    // Limits the robot advertised for the current Connected session (#336). nullopt when
+    // the robot is not Connected or the transport has no robot-advertised limits.
+    [[nodiscard]] virtual std::optional<RobotMotionLimits> motionLimits(RobotId) const { return std::nullopt; }
+
 
 };
 
