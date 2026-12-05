@@ -389,6 +389,7 @@ not given one consistent result across images, and the cause is not determined:
 | 2026-11-20 | `9f7c84106174ebd6` (`ee4e04b`) | FAIL: 47.75 s host-side gap during a 30 s pause (VirtualBox guest, passed-through adapter; [#309 record](../testing/firmware-functions-309-record.md)) |
 | 2026-11-23 | `60f36cd6df4fcc19` (#310) | No result: the run log ends when the pause starts, with no reason recorded. The next run, 2 min later, failed C3 (Telemetry Read not empty outside a session) |
 | 2026-11-25 | `dcfbf1b536ccd1b2` (#314 branch) | PASS: largest host-side gap 0.186 s (operator's local log, not committed) |
+| 2026-12-05 | `445660c5aed12fab` (this change) | PASS: 30.09 s pause; 301 frames; largest host-side gap 0.189 s; robot uptime advanced 100 ms across it; 261 host writes, slowest 7 ms; robot-retained worst gap since boot 100.4 ms; worst host tick latency 120 µs (VirtualBox guest, BlueZ, robot 9, 20 cycles; 73/74, see below) |
 
 - **What the 47.75 s means.** The gap is longer than the pause, and the script then sent a
   fixed 300 writes at 0.1 s spacing and measured only frames received before the loop ended.
@@ -406,8 +407,22 @@ not given one consistent result across images, and the cause is not determined:
     frames on both sides, and classifies it as `robot_did_not_publish` or
     `published_on_time_delivered_late`.
   - An aborted run now logs its exception.
-- **Still to run on a C6** (USB only, motors disconnected): C13 with this image, on the
-  VirtualBox guest and on a native Linux host, with the classification recorded.
+- **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
+  not reproduce. The robot published every frame on time throughout the pause, and the BLE
+  host never waited more than 120 µs for a tick, so this image showed no robot-side stall under
+  serial back-pressure. That supports the host-side explanation of the 2026-11-20 failure, but
+  it was not observed directly: the earlier stall has not been reproduced on any host.
+  The script labelled that run's largest gap `robot_did_not_publish`. This was a script
+  error: it compared the robot gap with half the host gap instead of with the silence
+  threshold. It is corrected; a gap below the threshold is now labelled `no_stall`.
+- **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
+  that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
+  lost bytes in the middle, including the RESOURCES line read after C13. The robot dropped
+  no lines itself (`log_dropped_lines=0`); T5 confirmed the expiry from Telemetry. The loss
+  sits between the USB-JTAG driver and the host. A plausible cause, not verified: the 1 ms TX
+  timeout lets the Arduino HWCDC driver mark the port disconnected and discard its queue
+  when the host polls late, as it may through VirtualBox USB passthrough. Serial-based checks
+  are flaky on this host until that is resolved.
 
 **NOT RUN.** These belong to #166 and #238:
 
