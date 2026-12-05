@@ -535,13 +535,23 @@ TEST_F(ConfigLoggingTest, LogsLoadErrorsOnlyOnce)
 TEST(ConfigLoaderTest, ManualSpeedLimitsAreConfigurableAndRejectInvalidValues)
 {
     const auto valid = micro_robot::parseConfig("[manual]\nmaximum_linear_m_per_s = 0.025\nmaximum_angular_rad_per_s = 0.4\n", "test.ini");
-    EXPECT_DOUBLE_EQ(valid.config.manual.maximumLinearMetersPerSecond, 0.025);
-    EXPECT_DOUBLE_EQ(valid.config.manual.maximumAngularRadiansPerSecond, 0.4);
+    EXPECT_EQ(valid.config.manual.maximumLinearMetersPerSecond, 0.025);
+    EXPECT_EQ(valid.config.manual.maximumAngularRadiansPerSecond, 0.4);
     for (const auto value : {"0", "-1", "nan", "inf", "1junk"}) {
         const auto invalid = micro_robot::parseConfig(std::string{"[manual]\nmaximum_linear_m_per_s = "} + value, "test.ini");
-        EXPECT_DOUBLE_EQ(invalid.config.manual.maximumLinearMetersPerSecond, 0.1);
-        EXPECT_FALSE(invalid.diagnostics.empty());
+        EXPECT_FALSE(invalid.config.manual.maximumLinearMetersPerSecond) << value;
+        ASSERT_FALSE(invalid.diagnostics.empty());
+        EXPECT_NE(invalid.diagnostics.back().message.find("keeping unset (robot-advertised)"), std::string::npos)
+            << invalid.diagnostics.back().message;
     }
+}
+
+TEST(ConfigLoaderTest, ManualSpeedLimitsDefaultToTheRobotAdvertisedLimits)
+{
+    // #336: without an operator value the connected robot's Robot Info limits apply.
+    const auto defaults = micro_robot::parseConfig("", "test.ini");
+    EXPECT_FALSE(defaults.config.manual.maximumLinearMetersPerSecond);
+    EXPECT_FALSE(defaults.config.manual.maximumAngularRadiansPerSecond);
 }
 
 TEST(ConfigLoaderTest, VisualControlTuningIsConfigurableAndRelationshipsAreValidated)

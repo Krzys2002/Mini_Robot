@@ -3,6 +3,7 @@
 #include "app/RobotManager.hpp"
 #include "calibration/WorkspaceCalibration.hpp"
 #include "camera/ICameraSource.hpp"
+#include "control/VelocityLimits.hpp"
 #include "infrastructure/configuration/ApplicationConfig.hpp"
 #include "infrastructure/logging/Logger.hpp"
 #include "transport/IRobotDiscovery.hpp"
@@ -74,6 +75,9 @@ public:
     void setRobotScanState(bool scanning);
     [[nodiscard]] RobotId selectedRobot() const noexcept { return robotId_; }
     [[nodiscard]] ManualControlConfig manualControlConfig() const noexcept { return manualConfig_; }
+    // Effective velocity ceilings for the selected robot's current session (#336): the
+    // configured limits bounded by the robot's advertised Robot Info limits.
+    [[nodiscard]] ResolvedVelocityLimits velocityLimits() const;
     [[nodiscard]] bool externalControlPermitted() const;
     void setExternalControlActive(bool active);
 
@@ -100,6 +104,8 @@ signals:
     void robotActionsChanged(bool canConnect, bool canDisconnect, bool canDrive,
                              bool canStop, bool canEmergencyStop);
     void manualStatusChanged(const QString& description);
+    // Effective manual ceilings changed with the selected robot's session (#336).
+    void velocityLimitsChanged(double maximumLinearMetersPerSecond, double maximumAngularRadiansPerSecond);
     void emergencyClearAvailable(bool available);
     void applicationStatusChanged(const QString& status);
     // Present is false when no source is selected; description names the source.
@@ -137,6 +143,7 @@ private:
     void receiveFrame(FramePtr frame);
     void receiveCameraState(CameraState state);
     void receiveConnectionState(RobotId id, ConnectionState state);
+    void publishVelocityLimits(RobotId id, ConnectionState state);
     void receiveTelemetry(const RobotTelemetry& telemetry);
     [[nodiscard]] double elapsedSeconds(Timestamp at) const;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/RobotId.hpp"
+#include "transport/TransportTypes.hpp"
 #include "transport/ble/BleWire.hpp"
 
 #include <chrono>
@@ -59,5 +60,7 @@ struct BleCharacteristicCapabilities {
     const std::array<BleCharacteristicCapabilities, ble_gatt::characteristicCount>& layout);
 [[nodiscard]] std::optional<RobotId> advertisedBleRobotId(const std::string& name);
 [[nodiscard]] BleInfoResult validateBleRobotInfo(std::span<const std::uint8_t> bytes, RobotId expected);
+// Domain view of validated Robot Info limits (#336): mm/s -> m/s, mrad/s -> rad/s.
+[[nodiscard]] RobotMotionLimits toRobotMotionLimits(const BleRobotInfo& info) noexcept;
 [[nodiscard]] const char* blePhaseName(BlePhase phase) noexcept;
 } // namespace micro_robot

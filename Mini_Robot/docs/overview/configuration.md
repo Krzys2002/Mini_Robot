@@ -55,8 +55,8 @@ accepted. Every setting is optional.
 | `simulation.update_interval_ms` | integer 1 to 10000 | `100` |
 | `simulation.camera_frame_interval_ms` | integer 1 to 10000 | `33` |
 | `simulation.telemetry_interval_ms` | integer 0 to 10000; `0` reports on every update | `0` |
-| `manual.maximum_linear_m_per_s` | finite positive speed | `0.1` |
-| `manual.maximum_angular_rad_per_s` | finite positive speed | `1.0` |
+| `manual.maximum_linear_m_per_s` | finite positive speed; lowered to the robot's advertised limit | unset: robot-advertised, else `0.1` |
+| `manual.maximum_angular_rad_per_s` | finite positive speed; lowered to the robot's advertised limit | unset: robot-advertised, else `1.0` |
 | `visual_control.position_gain_per_s` | finite positive gain | `1.0` |
 | `visual_control.bearing_gain_per_s` | finite positive gain above position gain | `3.0` |
 | `visual_control.final_heading_gain_per_s` | finite positive gain | `2.0` |
