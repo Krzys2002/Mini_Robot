@@ -325,8 +325,9 @@ def explain_largest_gap(times, frames):
 
     `frames` are the parsed Telemetry frames received at `times`. The robot stamps every frame
     with its uptime and the shared counter, so the frames on both sides of the gap show whether
-    the robot stopped publishing (its uptime advanced as far as the host clock did) or the frames
-    were published on time and reached the host late (uptime advanced by about one period)."""
+    the robot stopped publishing (its uptime advanced past the desktop silence threshold) or the
+    frames were published on time and reached the host late (uptime advanced by about one
+    period). A host gap below the threshold is not a stall on either side."""
     if len(times) < 2:
         return None
     index = max(range(1, len(times)), key=lambda i: times[i] - times[i - 1])
@@ -336,8 +337,10 @@ def explain_largest_gap(times, frames):
         out["robot_gap_ms"] = (after["uptime"] - before["uptime"]) & 0xFFFFFFFF
         out["seq_before"], out["seq_after"] = before["seq"], after["seq"]
         out["uptime_before_ms"], out["uptime_after_ms"] = before["uptime"], after["uptime"]
-        robot_s = out["robot_gap_ms"] / 1000.0
-        if robot_s >= out["host_gap_s"] / 2:
+        threshold_ms = SILENCE_PERIODS * TELEMETRY_PERIOD_MS
+        if out["host_gap_s"] * 1000 < threshold_ms:
+            out["side"] = "no_stall"
+        elif out["robot_gap_ms"] >= threshold_ms:
             out["side"] = "robot_did_not_publish"
         else:
             out["side"] = "published_on_time_delivered_late"
