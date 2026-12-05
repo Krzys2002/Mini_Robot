@@ -73,6 +73,15 @@ struct TransportSecurityStatus {
     bool bypassed{true};      // No authentication or payload protection was performed.
 };
 
+// Body velocity limits a robot advertises for its current session (#336), in SI units.
+// The robot rejects any velocity beyond them, so they bound every desktop command.
+// They are provisioned values, not measured actuator capability (#167).
+struct RobotMotionLimits {
+    double maximumLinearMetersPerSecond{};
+    double maximumAngularRadiansPerSecond{};
+    std::chrono::milliseconds maximumCommandValidity{};
+};
+
 struct TransportError {
     RobotId robotId;
     TransportOperation operation;

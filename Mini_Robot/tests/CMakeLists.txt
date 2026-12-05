@@ -151,7 +151,7 @@ target_link_libraries(micro_robot_robot_manager_tests PRIVATE
 micro_robot_target_defaults(micro_robot_robot_manager_tests)
 gtest_discover_tests(micro_robot_robot_manager_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
-add_executable(micro_robot_control_tests control/DifferentialDriveTest.cpp)
+add_executable(micro_robot_control_tests control/DifferentialDriveTest.cpp control/VelocityLimitsTest.cpp)
 target_link_libraries(micro_robot_control_tests PRIVATE micro_robot_control GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_control_tests)
 gtest_discover_tests(micro_robot_control_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
