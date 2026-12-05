@@ -30,7 +30,8 @@ TEST(RestrictedLabProfileTest, TheOnlyProfileIsRestrictedLabV1AndIsPrintedInDiag
     EXPECT_EQ(kSecurityProfile, SecurityProfile::RestrictedLabV1);
     EXPECT_EQ(kSecurityProfileId, "restricted-lab-v1");
     EXPECT_STREQ(toString(kSecurityProfile), "restricted-lab-v1");
-    const auto identity = diagnostics::identityLine({}).view();
+    const auto identityReport = diagnostics::identityLine({});  // The view below must not outlive it.
+    const auto identity = identityReport.view();
     EXPECT_NE(identity.find(" profile=restricted-lab-v1 "), std::string_view::npos) << identity;
     for (const std::string_view claim : {"authenticated=yes", "secure", "encrypted=yes", "profile=secure"})
         EXPECT_EQ(identity.find(claim), std::string_view::npos) << claim;
@@ -42,7 +43,8 @@ TEST(RestrictedLabProfileTest, RestrictedLabSecurityIsLabelledAndNeverReportedAs
     rig.makeReady();
     EXPECT_TRUE(rig.ble->status().securitySession);
     EXPECT_TRUE(rig.ble->status().securityBypassed);
-    const auto line = diagnostics::bleLine(rig.ble->status(), rig.ble->diagnostics()).view();
+    const auto report = diagnostics::bleLine(rig.ble->status(), rig.ble->diagnostics());
+    const auto line = report.view();
     EXPECT_NE(line.find("security=bypassed"), std::string_view::npos) << line;
     EXPECT_EQ(line.find("security=established"), std::string_view::npos) << line;
     const std::string_view warning{kRestrictedLabSecurityWarning};
