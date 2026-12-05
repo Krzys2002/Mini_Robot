@@ -263,7 +263,8 @@ TEST(ProtocolFuzzTest, RandomInputCannotOverreadCrashOrChangeMotionWhenRejected)
     std::uint64_t accepted = 0;
     std::uint64_t latches = 0;
     for (std::uint64_t i = 0; i < iterations; ++i) {
-        const std::uint32_t shape = random();
+        // std::mt19937 yields 32-bit values; its result_type may be wider.
+        const auto shape = static_cast<std::uint32_t>(random());
         std::vector<std::uint8_t> bytes;
         if (shape % 4 == 0) {
             bytes = vectors[random() % vectors.size()];  // Mutate a valid frame.

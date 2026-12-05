@@ -57,7 +57,7 @@ TEST(MaintenanceConsoleTest, AnUnsetFieldBlocksCommitEvenThoughZeroIsAValidRobot
     rig.send("maintenance");
     auto c = validConfig(0);
     for (const auto& info : kConfigFields)
-        if (info.field != ConfigField::RobotId)
+        if (info.field != ConfigField::RobotIdentifier)
             rig.send("set " + std::string{info.name} + " " + std::to_string(fieldValue(c, info.field)));
     rig.send("commit 0");
     EXPECT_EQ(rig.output.last(), "ERR draft incomplete: robot_id unset");

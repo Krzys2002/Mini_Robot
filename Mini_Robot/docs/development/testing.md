@@ -210,7 +210,9 @@ PlatformIO. The C6 build also runs the production image policy, which fails if
 Wi-Fi/AP/HTTP/OTA code is linked; its rule is tested with
 `python3 -m unittest discover -s .github/scripts/tests -p 'test_firmware_*.py'`.
 Run these when touching firmware contracts, pins or the firmware
-workflow. Codec changes also need the
+workflow. The host tests build with `-Wshadow -Wconversion -Wsign-conversion`
+on GCC and Clang (`/W4` on MSVC), and CI fails on any warning; see the
+[host warning policy](../../firmware/codecell-c6/README.md#host-warning-policy). Codec changes also need the
 [sanitizer and fuzz run](../../firmware/codecell-c6/README.md#host-sanitizers-and-fuzz-run). Physical upload, monitoring and recovery checks are tracked in
 [#240](https://github.com/Krzys2002/Mini_Robot/issues/240).
 

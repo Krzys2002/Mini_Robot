@@ -73,8 +73,8 @@ public:
         ++writes;
         if (failWrite || powerLost) return false;
         if (cutNow()) {
-            slots[index(slot)] = std::vector<std::uint8_t>(record.begin(),
-                                                           record.begin() + std::min(tornBytes, record.size()));
+            const auto torn = record.first(std::min(tornBytes, record.size()));
+            slots[index(slot)] = std::vector<std::uint8_t>(torn.begin(), torn.end());
             return false;
         }
         if (!dropWrites) slots[index(slot)] = std::vector<std::uint8_t>(record.begin(), record.end());
@@ -105,7 +105,8 @@ public:
         ++markerWrites;
         if (failWrite || powerLost) return false;
         if (cutNow()) {
-            marker = std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + std::min(tornBytes, bytes.size()));
+            const auto torn = bytes.first(std::min(tornBytes, bytes.size()));
+            marker = std::vector<std::uint8_t>(torn.begin(), torn.end());
             return false;
         }
         if (!dropWrites) marker = std::vector<std::uint8_t>(bytes.begin(), bytes.end());

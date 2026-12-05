@@ -397,7 +397,7 @@ TEST(TelemetryPublicationTest, WriteBurstThatStarvesTheTickKeepsTheB10Deviation)
         rig.clock.advance(kWriteSpacing);
         const auto before = rig.link.telemetryAttempts;
         rig.command(kOwner, headerFrame(MessageType::Stop, i));
-        ASSERT_EQ(parse(rig.link.notifications[rig.link.notifications.size() - (rig.link.telemetryAttempts - before) - 1]).code,
+        ASSERT_EQ(parse(rig.link.notifications[rig.link.notifications.size() - static_cast<std::size_t>(rig.link.telemetryAttempts - before) - 1]).code,
                   ResultCode::Accepted) << "the result is queued first";
         if (rig.link.telemetryAttempts != before) frames.push_back(rig.clock.time);
     }
