@@ -15,6 +15,7 @@
 // The header and the trailing CRC keep these positions in every schema version, so the
 // integrity and age of a record can be checked even when its payload is not understood.
 #include "TimingBudget.hpp"
+#include "WireEncoding.hpp"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -51,7 +52,7 @@ inline constexpr std::uint8_t kDefined = kLeftReversed | kRightReversed;
 // DriveCell `Drive(direction, power_percent)` full scale (#154 hardware profile).
 inline constexpr std::uint8_t kDriveOutputPercentFullScale = 100;
 // Robot Info maxLinear/maxAngular range (robot-protocol.md, Robot Info record).
-inline constexpr std::uint16_t kMaxAdvertisedVelocityRaw = 32767;
+inline constexpr std::uint16_t kMaxAdvertisedVelocityRaw = encoding::kMaxRepresentableVelocity;
 // Unit factors between the stored integers and SI values.
 inline constexpr double kMicrometresPerMetre = 1'000'000.0;
 inline constexpr double kMillimetresPerMetre = 1'000.0;
@@ -260,24 +261,10 @@ using RecordBytes = std::array<std::uint8_t, kRecordV1Bytes>;
 }
 
 namespace detail {
-constexpr void put16(std::span<std::uint8_t> out, std::size_t at, std::uint16_t value) noexcept
-{
-    out[at] = static_cast<std::uint8_t>(value);
-    out[at + 1] = static_cast<std::uint8_t>(value >> 8);
-}
-constexpr void put32(std::span<std::uint8_t> out, std::size_t at, std::uint32_t value) noexcept
-{
-    put16(out, at, static_cast<std::uint16_t>(value));
-    put16(out, at + 2, static_cast<std::uint16_t>(value >> 16));
-}
-[[nodiscard]] constexpr std::uint16_t get16(std::span<const std::uint8_t> in, std::size_t at) noexcept
-{
-    return static_cast<std::uint16_t>(in[at] | (in[at + 1] << 8));
-}
-[[nodiscard]] constexpr std::uint32_t get32(std::span<const std::uint8_t> in, std::size_t at) noexcept
-{
-    return get16(in, at) | (std::uint32_t{get16(in, at + 2)} << 16);
-}
+using encoding::readU16;
+using encoding::readU32;
+using encoding::writeU16;
+using encoding::writeU32;
 
 // Schema 1 payload offsets (absolute).
 inline constexpr std::size_t kVersionAt = 4;
@@ -305,22 +292,22 @@ static_assert(kChecksumV1At + kChecksumBytes == kRecordV1Bytes);
     using namespace detail;
     RecordBytes out{};
     for (std::size_t i = 0; i < kRecordMagic.size(); ++i) out[i] = kRecordMagic[i];
-    put16(out, kVersionAt, kSchemaVersion);
-    put16(out, kLengthAt, static_cast<std::uint16_t>(kRecordV1Bytes));
-    put32(out, kGenerationAt, generation);
-    put32(out, kRobotIdAt, config.robotId);
+    writeU16(out, kVersionAt, kSchemaVersion);
+    writeU16(out, kLengthAt, static_cast<std::uint16_t>(kRecordV1Bytes));
+    writeU32(out, kGenerationAt, generation);
+    writeU32(out, kRobotIdAt, config.robotId);
     out[kBoardAt] = config.boardProfile;
     out[kCapabilitiesAt] = config.requiredCapabilities;
     out[kPolarityAt] = config.drivePolarity;
     out[kDriveOutputAt] = config.maxDriveOutputPercent;
-    put32(out, kWheelDiameterAt, config.wheelDiameterMicrometres);
-    put32(out, kTrackWidthAt, config.trackWidthMicrometres);
-    put16(out, kWheelSpeedAt, config.maxWheelSpeedMillimetresPerSecond);
-    put16(out, kMaxLinearAt, config.maxLinearMillimetresPerSecond);
-    put16(out, kMaxAngularAt, config.maxAngularMilliradiansPerSecond);
-    put16(out, kValidityAt, config.maxCommandValidityMilliseconds);
-    put16(out, kTelemetryAt, config.telemetryPeriodMilliseconds);
-    put32(out, kChecksumV1At, crc32(std::span<const std::uint8_t>{out}.first(kChecksumV1At)));
+    writeU32(out, kWheelDiameterAt, config.wheelDiameterMicrometres);
+    writeU32(out, kTrackWidthAt, config.trackWidthMicrometres);
+    writeU16(out, kWheelSpeedAt, config.maxWheelSpeedMillimetresPerSecond);
+    writeU16(out, kMaxLinearAt, config.maxLinearMillimetresPerSecond);
+    writeU16(out, kMaxAngularAt, config.maxAngularMilliradiansPerSecond);
+    writeU16(out, kValidityAt, config.maxCommandValidityMilliseconds);
+    writeU16(out, kTelemetryAt, config.telemetryPeriodMilliseconds);
+    writeU32(out, kChecksumV1At, crc32(std::span<const std::uint8_t>{out}.first(kChecksumV1At)));
     return out;
 }
 
@@ -346,17 +333,17 @@ struct DecodedRecord {
             return result;
         }
     }
-    if (get16(bytes, kLengthAt) != bytes.size()) {
+    if (readU16(bytes, kLengthAt) != bytes.size()) {
         result.error = RecordError::LengthMismatch;
         return result;
     }
     const std::size_t checksumAt = bytes.size() - kChecksumBytes;
-    if (crc32(bytes.first(checksumAt)) != get32(bytes, checksumAt)) {
+    if (crc32(bytes.first(checksumAt)) != readU32(bytes, checksumAt)) {
         result.error = RecordError::ChecksumMismatch;
         return result;
     }
-    result.generation = get32(bytes, kGenerationAt);
-    if (get16(bytes, kVersionAt) != kSchemaVersion) {
+    result.generation = readU32(bytes, kGenerationAt);
+    if (readU16(bytes, kVersionAt) != kSchemaVersion) {
         result.error = RecordError::UnsupportedVersion;
         return result;
     }
@@ -365,18 +352,18 @@ struct DecodedRecord {
         return result;
     }
     RobotConfig& c = result.config;
-    c.robotId = get32(bytes, kRobotIdAt);
+    c.robotId = readU32(bytes, kRobotIdAt);
     c.boardProfile = bytes[kBoardAt];
     c.requiredCapabilities = bytes[kCapabilitiesAt];
     c.drivePolarity = bytes[kPolarityAt];
     c.maxDriveOutputPercent = bytes[kDriveOutputAt];
-    c.wheelDiameterMicrometres = get32(bytes, kWheelDiameterAt);
-    c.trackWidthMicrometres = get32(bytes, kTrackWidthAt);
-    c.maxWheelSpeedMillimetresPerSecond = get16(bytes, kWheelSpeedAt);
-    c.maxLinearMillimetresPerSecond = get16(bytes, kMaxLinearAt);
-    c.maxAngularMilliradiansPerSecond = get16(bytes, kMaxAngularAt);
-    c.maxCommandValidityMilliseconds = get16(bytes, kValidityAt);
-    c.telemetryPeriodMilliseconds = get16(bytes, kTelemetryAt);
+    c.wheelDiameterMicrometres = readU32(bytes, kWheelDiameterAt);
+    c.trackWidthMicrometres = readU32(bytes, kTrackWidthAt);
+    c.maxWheelSpeedMillimetresPerSecond = readU16(bytes, kWheelSpeedAt);
+    c.maxLinearMillimetresPerSecond = readU16(bytes, kMaxLinearAt);
+    c.maxAngularMilliradiansPerSecond = readU16(bytes, kMaxAngularAt);
+    c.maxCommandValidityMilliseconds = readU16(bytes, kValidityAt);
+    c.telemetryPeriodMilliseconds = readU16(bytes, kTelemetryAt);
     result.error = validate(c);
     return result;
 }

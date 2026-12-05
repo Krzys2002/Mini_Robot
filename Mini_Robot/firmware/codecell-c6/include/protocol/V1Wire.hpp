@@ -6,6 +6,7 @@
 // Byte access is bounded: every reader takes a std::span and an offset that the codec
 // has already checked against the exact frame length, so nothing reads outside the
 // buffer it was given.
+#include "WireEncoding.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -100,7 +101,7 @@ inline constexpr double kMilliUnitsPerUnit = 1000.0;
 inline constexpr std::int16_t kUnknownVelocity = std::numeric_limits<std::int16_t>::min();
 inline constexpr std::uint16_t kUnknownBattery = 0xFFFF;
 // Largest magnitude a Robot Info maximum (and so any accepted command) may have.
-inline constexpr std::uint16_t kMaxAdvertisedVelocity = 32767;
+inline constexpr std::uint16_t kMaxAdvertisedVelocity = encoding::kMaxRepresentableVelocity;
 
 // ---- Robot states (byte values of runtime::MotionState) -------------------------------
 inline constexpr std::uint8_t kStateIdle = 0;
@@ -137,37 +138,10 @@ enum class ResultCode : std::uint8_t {
     return "Unknown";
 }
 
-// ---- Little-endian byte access --------------------------------------------------------
-// Callers pass offsets already validated against the exact frame length.
-[[nodiscard]] constexpr std::uint16_t readU16(std::span<const std::uint8_t> bytes, std::size_t at) noexcept
-{
-    return static_cast<std::uint16_t>(bytes[at] | (static_cast<std::uint16_t>(bytes[at + 1]) << 8));
-}
-// Two's complement decoding without implementation-defined narrowing.
-[[nodiscard]] constexpr std::int16_t readI16(std::span<const std::uint8_t> bytes, std::size_t at) noexcept
-{
-    constexpr std::int32_t kModulus = 0x10000;
-    constexpr std::uint16_t kSignBit = 0x8000;
-    const std::uint16_t raw = readU16(bytes, at);
-    return static_cast<std::int16_t>(raw >= kSignBit ? static_cast<std::int32_t>(raw) - kModulus
-                                                     : static_cast<std::int32_t>(raw));
-}
-template <std::size_t N>
-constexpr void writeU16(std::array<std::uint8_t, N>& out, std::size_t at, std::uint16_t value) noexcept
-{
-    static_assert(N >= 2);
-    out[at] = static_cast<std::uint8_t>(value & 0xFFU);
-    out[at + 1] = static_cast<std::uint8_t>(value >> 8);
-}
-template <std::size_t N>
-constexpr void writeI16(std::array<std::uint8_t, N>& out, std::size_t at, std::int16_t value) noexcept
-{
-    writeU16(out, at, static_cast<std::uint16_t>(value));  // Modular conversion: well defined.
-}
-template <std::size_t N>
-constexpr void writeU32(std::array<std::uint8_t, N>& out, std::size_t at, std::uint32_t value) noexcept
-{
-    static_assert(N >= 4);
-    for (std::size_t i = 0; i < 4; ++i) out[at + i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xFFU);
-}
+// ---- Little-endian byte access (shared with the configuration record, #297) -----------
+using encoding::readI16;
+using encoding::readU16;
+using encoding::writeI16;
+using encoding::writeU16;
+using encoding::writeU32;
 } // namespace codecell::protocol::v1

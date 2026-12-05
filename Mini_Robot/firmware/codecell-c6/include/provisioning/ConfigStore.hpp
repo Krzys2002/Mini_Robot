@@ -39,6 +39,7 @@
 // Writes happen only through provision() and factoryReset(), which the maintenance
 // console calls with outputs disabled. Nothing on a command, telemetry or boot path
 // writes, so flash wear is bounded by deliberate maintenance actions.
+#include "WireEncoding.hpp"
 #include "provisioning/RobotConfigRecord.hpp"
 #include <array>
 #include <cstddef>
@@ -95,6 +96,8 @@ enum class MarkerKind : std::uint8_t { Provisioning = 1, FactoryReset = 2 };
 inline constexpr std::array<std::uint8_t, 4> kMarkerMagic{'M', 'R', 'T', 'X'};
 inline constexpr std::uint8_t kMarkerVersion = 1;
 inline constexpr std::size_t kMarkerBytes = 12;
+inline constexpr std::size_t kMarkerChecksumAt = 8;  // CRC-32 of the first 8 bytes, little-endian.
+static_assert(kMarkerChecksumAt + kChecksumBytes == kMarkerBytes);
 inline constexpr std::uint8_t kMarkerFallback = 1U << 0;
 using MarkerBytes = std::array<std::uint8_t, kMarkerBytes>;
 
@@ -114,8 +117,8 @@ struct Marker {
     const bool provisioning = marker.kind == MarkerKind::Provisioning;
     out[6] = provisioning ? static_cast<std::uint8_t>(marker.slot) : 0;
     out[7] = provisioning && marker.fallback ? kMarkerFallback : 0;
-    const auto crc = crc32(std::span<const std::uint8_t>{out}.first(8));
-    for (std::size_t i = 0; i < kChecksumBytes; ++i) out[8 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
+    const auto crc = crc32(std::span<const std::uint8_t>{out}.first(kMarkerChecksumAt));
+    encoding::writeU32(out, kMarkerChecksumAt, crc);
     return out;
 }
 
@@ -125,9 +128,7 @@ struct Marker {
     if (bytes.size() != kMarkerBytes) return std::nullopt;
     for (std::size_t i = 0; i < kMarkerMagic.size(); ++i)
         if (bytes[i] != kMarkerMagic[i]) return std::nullopt;
-    std::uint32_t stored = 0;
-    for (std::size_t i = 0; i < kChecksumBytes; ++i) stored |= static_cast<std::uint32_t>(bytes[8 + i]) << (8 * i);
-    if (stored != crc32(bytes.first(8))) return std::nullopt;
+    if (encoding::readU32(bytes, kMarkerChecksumAt) != crc32(bytes.first(kMarkerChecksumAt))) return std::nullopt;
     if (bytes[4] != kMarkerVersion) return std::nullopt;
     if (bytes[5] == static_cast<std::uint8_t>(MarkerKind::Provisioning) && bytes[6] <= 1
         && (bytes[7] & ~kMarkerFallback) == 0)
