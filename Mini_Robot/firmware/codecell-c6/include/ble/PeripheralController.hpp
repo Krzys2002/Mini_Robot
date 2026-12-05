@@ -396,6 +396,7 @@ public:
     [[nodiscard]] telemetry::TelemetryCounters telemetryCounters() const noexcept { return telemetry_.counters(); }
     // Reporter only (one caller): the spacing extremes since its previous call.
     [[nodiscard]] telemetry::TelemetryWindow takeTelemetryWindow() noexcept { return telemetry_.takeWindow(); }
+    [[nodiscard]] telemetry::TelemetryWorstGap telemetryWorstGap() const noexcept { return telemetry_.worstGap(); }
 
     [[nodiscard]] BleDiagnosticsSnapshot diagnostics() const noexcept
     {
@@ -483,7 +484,7 @@ private:
             return;
         }
         telemetry_.countFrame(reason);
-        if (lastFrameAt_) telemetry_.recordGap(now - *lastFrameAt_, reason, scheduler_.period());
+        if (lastFrameAt_) telemetry_.recordGap(now - *lastFrameAt_, reason, scheduler_.period(), now);
         lastFrameAt_ = now;
     }
 

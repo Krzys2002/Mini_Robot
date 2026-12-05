@@ -17,6 +17,7 @@
 #include "runtime/RuntimeTypes.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -140,6 +141,47 @@ inline constexpr std::size_t kLogBurstBytes = timing::kLogBytesPerSecondMax;
 // drained), so that a maintenance reply and a status-change line always find room: the
 // reporter waits, the console does not. Without a reading host the round simply stalls.
 inline constexpr std::size_t kReportBackpressureBytes = 0;
+
+// Serial back-pressure evidence (#315), kept until the next reset and reported once the host
+// reads again. A blocked pass found lines waiting and wrote none; a stall is a run of blocked
+// passes, measured from the start of its first pass to the end of its last. The longest drain
+// call shows whether the USB driver ever held loopTask inside a write or flush.
+struct SerialDrainStats {
+    std::uint32_t blockedPasses{0};
+    std::uint32_t stallWorstMs{0};
+    std::uint32_t drainWorstUs{0};
+};
+
+class SerialDrainMonitor {
+public:
+    // One drain call that ran from `start` to `end`, found `pending` lines and wrote `written` bytes.
+    void record(Instant start, Instant end, bool pending, std::size_t written) noexcept
+    {
+        stats_.drainWorstUs = std::max(stats_.drainWorstUs, saturatingU32(end - start));
+        if (!pending || written > 0) {
+            stallStart_.reset();
+            return;
+        }
+        ++stats_.blockedPasses;
+        if (!stallStart_) stallStart_ = start;
+        const auto stalled = std::chrono::duration_cast<std::chrono::milliseconds>(end - *stallStart_);
+        stats_.stallWorstMs = std::max(stats_.stallWorstMs, saturatingU32(stalled));
+    }
+
+    [[nodiscard]] const SerialDrainStats& stats() const noexcept { return stats_; }
+
+private:
+    template <typename Duration>
+    [[nodiscard]] static std::uint32_t saturatingU32(Duration value) noexcept
+    {
+        if (value.count() <= 0) return 0;
+        constexpr auto limit = static_cast<typename Duration::rep>(std::numeric_limits<std::uint32_t>::max());
+        return static_cast<std::uint32_t>(value.count() > limit ? limit : value.count());
+    }
+
+    SerialDrainStats stats_{};
+    std::optional<Instant> stallStart_{};
+};
 
 // One drain pass: at most two writes (the ring may wrap). Returns the bytes written.
 inline std::size_t drainLog(LogRing& ring, ByteBudget& budget, ILogSink& sink, Instant now) noexcept

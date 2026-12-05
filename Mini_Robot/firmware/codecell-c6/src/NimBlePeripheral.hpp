@@ -15,11 +15,15 @@
 // runs in nimble_host like every other callback. One event is pending at most (a flag here,
 // besides NimBLE's own "queued" mark), so ticks coalesce while the host is busy and add no
 // backlog. The post never comes from the host task itself (NimBLE's put waits for queue
-// space, which would deadlock there), nor from the supervisor or control task.
+// space, which would deadlock there), nor from the supervisor or control task. The time from
+// the post to its handling is kept as the host tick latency (#315), so a blocked or starved
+// nimble_host is visible in the TELEMETRY line even when nothing could be printed meanwhile.
+#include "FirmwareClock.hpp"
 #include "ble/GattProfile.hpp"
 #include "ble/PeripheralController.hpp"
 #include "protocol/V1Codec.hpp"
 #include "provisioning/RobotIdentity.hpp"
+#include "telemetry/TelemetryDiagnostics.hpp"
 #include <NimBLEDevice.h>
 #include <nimble/nimble_npl.h>
 #include <nimble/nimble_port.h>
@@ -28,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
+#include <optional>
 #include <span>
 
 static_assert(CONFIG_BT_NIMBLE_MAX_CONNECTIONS >= 1, "the peripheral needs at least the owner's connection");
@@ -69,11 +74,13 @@ public:
     // Initializes the host, registers the Robot Control service and sets the advertising data.
     // Runs once from setup(); all BLE heap is allocated here (B15). It does not advertise:
     // the controller starts that. False when any step failed; nothing is then advertised.
+    // `clock` times the host tick latency; it must outlive this object.
     [[nodiscard]] bool begin(provisioning::RobotId robotId, const protocol::v1::RobotInfoBytes& robotInfo,
-                             ble::PeripheralController& controller) noexcept
+                             ble::PeripheralController& controller, const IFirmwareClock& clock) noexcept
     {
         if (server_) return false;
         controller_ = &controller;
+        clock_ = &clock;
         const auto name = provisioning::advertisedName(robotId);
         if (!NimBLEDevice::init(name.data())) return false;
         // F6: stated explicitly rather than inherited. No bonding, so no bond keys reach flash
@@ -133,10 +140,14 @@ public:
             ticksCoalesced_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        tickLatency_.posted(clock_->nowMicroseconds());
         ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &tickEvent_);
     }
 
     [[nodiscard]] std::uint32_t ticksCoalesced() const noexcept { return ticksCoalesced_.load(std::memory_order_relaxed); }
+    // Reporter only (#315): host tick latency in the report window, then since boot.
+    [[nodiscard]] std::optional<std::uint32_t> takeHostTickWindowMaxUs() noexcept { return tickLatency_.takeWindowMax(); }
+    [[nodiscard]] std::optional<std::uint32_t> hostTickWorstUs() const noexcept { return tickLatency_.worst(); }
 
     // ---- ble::IPeripheralLink ----
     bool notifyCommandResult(ble::ConnectionHandle connection, std::span<const std::uint8_t> frame) noexcept override
@@ -204,11 +215,13 @@ private:
         return p;
     }
 
-    // Runs in nimble_host. The pending flag is cleared first, so a tick posted while this
-    // evaluation runs is queued again rather than lost.
+    // Runs in nimble_host. The latency is taken while the tick is still pending (no new post can
+    // overwrite its time yet); the pending flag is then cleared before the evaluation, so a tick
+    // posted while it runs is queued again rather than lost.
     static void onTickEvent(ble_npl_event* event)
     {
         auto* self = static_cast<NimBlePeripheral*>(ble_npl_event_get_arg(event));
+        self->tickLatency_.handled(self->clock_->nowMicroseconds());
         self->tickPending_.store(false, std::memory_order_release);
         self->controller_->onTelemetryTick();
     }
@@ -243,6 +256,7 @@ private:
     }
 
     ble::PeripheralController* controller_{nullptr};
+    const IFirmwareClock* clock_{nullptr};
     NimBLEServer* server_{nullptr};
     NimBLEAdvertising* advertising_{nullptr};
     DirectWriteCharacteristic* command_{nullptr};
@@ -253,5 +267,6 @@ private:
     std::atomic<bool> tickReady_{false};
     std::atomic<bool> tickPending_{false};
     std::atomic<std::uint32_t> ticksCoalesced_{0};
+    telemetry::HostTickLatency tickLatency_{};
 };
 } // namespace codecell::esp
