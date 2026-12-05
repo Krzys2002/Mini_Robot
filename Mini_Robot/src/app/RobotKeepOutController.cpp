@@ -1,4 +1,5 @@
 #include "app/RobotKeepOutController.hpp"
+#include "control/VelocityLimits.hpp"
 
 #include <QStringList>
 
@@ -28,8 +29,9 @@ RobotBodyModel robotBodyModel(const ApplicationConfig& config, bool* raised)
     const auto& footprint = config.robotFootprint;
     RobotBodyModel body{Meters{footprint.radiusMeters}, Meters{footprint.heightMeters},
                         Meters{footprint.localizationUncertaintyMeters}, footprint.maxSpeedMetersPerSecond};
-    const bool raise = body.maxSpeedMetersPerSecond < config.manual.maximumLinearMetersPerSecond;
-    if (raise) body.maxSpeedMetersPerSecond = config.manual.maximumLinearMetersPerSecond;
+    const double manualLimit = config.manual.maximumLinearMetersPerSecond.value_or(kFallbackMaximumLinearMetersPerSecond);
+    const bool raise = body.maxSpeedMetersPerSecond < manualLimit;
+    if (raise) body.maxSpeedMetersPerSecond = manualLimit;
     if (raised) *raised = raise;
     return body;
 }

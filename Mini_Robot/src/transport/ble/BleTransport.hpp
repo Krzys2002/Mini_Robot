@@ -39,6 +39,7 @@ public:
     [[nodiscard]] bool supportsEmergencyClear() const noexcept override { return true; }
     bool requestEmergencyClear(RobotId id, std::uint64_t request) override;
     [[nodiscard]] std::optional<TransportSecurityStatus> securityStatus(RobotId id) const override;
+    [[nodiscard]] std::optional<RobotMotionLimits> motionLimits(RobotId id) const override;
     void startDiscovery();
     void cancelDiscovery(); // Cancels robots still awaiting this scan, not active links.
     [[nodiscard]] bool discovering() const noexcept { return scanning_; }
