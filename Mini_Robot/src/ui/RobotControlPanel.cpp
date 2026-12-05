@@ -13,6 +13,10 @@
 #include <QStandardItemModel>
 
 namespace micro_robot {
+namespace {
+// Spin box arrow steps between zero and the speed ceiling.
+constexpr double kSpeedStepsPerRange = 10.0;
+} // namespace
 RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* parent)
     : QWidget(parent), controller_(controller)
 {
@@ -41,20 +45,20 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     status->setObjectName(QStringLiteral("manualStatus"));
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
-    const auto config = controller.manualControlConfig();
+    const auto limits = controller.velocityLimits().limits();
     auto speed = [this](const char* name, double limit, const QString& unit) {
         auto* value = new QDoubleSpinBox(this);
         value->setObjectName(QString::fromLatin1(name));
         value->setDecimals(3);
         value->setRange(0, limit);
-        value->setSingleStep(limit / 10);
+        value->setSingleStep(limit / kSpeedStepsPerRange);
         value->setValue(limit);
         value->setSuffix(unit);
         value->setEnabled(false);
         return value;
     };
-    auto* linear = speed("manualLinearSpeed", config.maximumLinearMetersPerSecond, QStringLiteral(" m/s"));
-    auto* angular = speed("manualAngularSpeed", config.maximumAngularRadiansPerSecond, QStringLiteral(" rad/s"));
+    auto* linear = speed("manualLinearSpeed", limits.maximumLinearMetersPerSecond, QStringLiteral(" m/s"));
+    auto* angular = speed("manualAngularSpeed", limits.maximumAngularRadiansPerSecond, QStringLiteral(" rad/s"));
     linear->setAccessibleName(QStringLiteral("Manual linear speed"));
     angular->setAccessibleName(QStringLiteral("Manual angular speed"));
     auto* forward = button("manualForward", QStringLiteral("Forward"));
@@ -138,6 +142,20 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     connect(&controller, &DesktopController::connectionStatusChanged, this,
         [connection](const QString& text, bool, bool) { connection->setText(text); });
     connect(&controller, &DesktopController::telemetryDescriptionChanged, telemetry, &QLabel::setText);
+    // The ceiling follows the selected robot's session (#336). A value the operator left
+    // at the previous ceiling follows it; a deliberately lower value is kept if it fits.
+    const auto applyLimit = [](QDoubleSpinBox* value, double limit) {
+        const QSignalBlocker block(value);
+        const bool atCeiling = value->value() >= value->maximum();
+        value->setRange(0, limit);
+        value->setSingleStep(limit / kSpeedStepsPerRange);
+        if (atCeiling) value->setValue(limit);
+    };
+    connect(&controller, &DesktopController::velocityLimitsChanged, this,
+        [linear, angular, applyLimit](double maximumLinear, double maximumAngular) {
+            applyLimit(linear, maximumLinear);
+            applyLimit(angular, maximumAngular);
+        });
     connect(&controller, &DesktopController::manualStatusChanged, status, &QLabel::setText);
     installEventFilter(this);
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {

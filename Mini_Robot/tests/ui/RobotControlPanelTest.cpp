@@ -24,9 +24,14 @@ struct Fixture {
     test::ManualTransport transport;
     WorldModel world;
     RobotManager robots{transport, world};
-    DesktopController controller{robots, world, one, logger.channel("manual")};
+    DesktopController controller;
     MainWindow window{controller};
-    Fixture() { controller.initialize(MonotonicClock::now()); }
+    explicit Fixture(ManualControlConfig manual = {}, std::optional<RobotMotionLimits> advertised = {})
+        : controller{robots, world, one, logger.channel("manual"), nullptr, manual}
+    {
+        transport.limits = advertised;
+        controller.initialize(MonotonicClock::now());
+    }
     void connected(RobotId id = one) {
         controller.connectRobot();
         transport.publishState(id, ConnectionState::Connected, MonotonicClock::now());
@@ -75,6 +80,58 @@ TEST(RobotControlPanelTest, ServiceClampsBothSignsAndRejectsNonFiniteInput)
     f.expectStop();
     f.controller.beginManualDrive(0, std::numeric_limits<double>::infinity());
     f.expectStop();
+}
+// #336: the CodeCell C6 bench robot of #309 advertises 100 mm/s and 5000 mrad/s.
+constexpr RobotMotionLimits benchRobot{0.1, 5.0, 200ms};
+VelocityCommand lastVelocity(const Fixture& f) { return std::get<VelocityCommand>(f.transport.commands.back().second.payload); }
+TEST(RobotControlPanelTest, UnsetLimitsFollowTheConnectedRobotAndRevertWhenItLeaves)
+{
+    Fixture f{{}, benchRobot};
+    auto* angular = f.window.findChild<QDoubleSpinBox*>("manualAngularSpeed");
+    auto* linear = f.window.findChild<QDoubleSpinBox*>("manualLinearSpeed");
+    EXPECT_DOUBLE_EQ(angular->maximum(), kFallbackMaximumAngularRadiansPerSecond);
+    f.connected();
+    EXPECT_DOUBLE_EQ(f.controller.velocityLimits().angular.value, 5.0);
+    EXPECT_EQ(f.controller.velocityLimits().angular.source, VelocityLimitSource::Advertised);
+    EXPECT_DOUBLE_EQ(angular->maximum(), 5.0);
+    EXPECT_DOUBLE_EQ(angular->value(), 5.0) << "a value left at the ceiling follows it";
+    EXPECT_DOUBLE_EQ(linear->maximum(), 0.1);
+    f.controller.beginManualDrive(1e9, -1e9);
+    EXPECT_DOUBLE_EQ(lastVelocity(f).linearMetersPerSecond, 0.1);
+    EXPECT_DOUBLE_EQ(lastVelocity(f).angularRadiansPerSecond, -5.0);
+    f.controller.stopManualDrive();
+    f.transport.publishState(one, ConnectionState::Disconnected, MonotonicClock::now());
+    EXPECT_EQ(f.controller.velocityLimits().angular.source, VelocityLimitSource::Fallback);
+    EXPECT_DOUBLE_EQ(angular->maximum(), kFallbackMaximumAngularRadiansPerSecond);
+    EXPECT_DOUBLE_EQ(angular->value(), kFallbackMaximumAngularRadiansPerSecond);
+}
+TEST(RobotControlPanelTest, ConfiguredLimitsAreLoweredToTheRobotButNeverRaised)
+{
+    ManualControlConfig above;
+    above.maximumAngularRadiansPerSecond = 9.0;
+    Fixture high{above, benchRobot};
+    high.connected();
+    EXPECT_TRUE(high.controller.velocityLimits().angular.configuredAboveAdvertised);
+    high.controller.beginManualDrive(0, 1e9);
+    EXPECT_DOUBLE_EQ(lastVelocity(high).angularRadiansPerSecond, 5.0) << "never beyond what the robot accepts";
+
+    ManualControlConfig below;
+    below.maximumAngularRadiansPerSecond = 0.5;
+    Fixture low{below, benchRobot};
+    low.connected();
+    EXPECT_EQ(low.controller.velocityLimits().angular.source, VelocityLimitSource::Configured);
+    EXPECT_DOUBLE_EQ(low.window.findChild<QDoubleSpinBox*>("manualAngularSpeed")->maximum(), 0.5);
+    low.controller.beginManualDrive(0, -1e9);
+    EXPECT_DOUBLE_EQ(lastVelocity(low).angularRadiansPerSecond, -0.5);
+}
+TEST(RobotControlPanelTest, AnOperatorLoweredSpeedIsKeptWhenTheCeilingRises)
+{
+    Fixture f{{}, benchRobot};
+    auto* angular = f.window.findChild<QDoubleSpinBox*>("manualAngularSpeed");
+    angular->setValue(0.4);
+    f.connected();
+    EXPECT_DOUBLE_EQ(angular->maximum(), 5.0);
+    EXPECT_DOUBLE_EQ(angular->value(), 0.4);
 }
 TEST(RobotControlPanelTest, HeldCommandsRefreshAndReleaseStopsWithoutAutomaticRestart)
 {

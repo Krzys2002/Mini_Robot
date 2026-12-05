@@ -69,6 +69,16 @@ TEST(LiveVisualSettingsTest, SharesConfiguredManualSpeedCapsWithPolicyAndLoop)
     EXPECT_DOUBLE_EQ(settings.loop.maximumLinearMetersPerSecond, 0.025);
     EXPECT_DOUBLE_EQ(settings.goal.maximumAngularRadiansPerSecond, 0.4);
     EXPECT_DOUBLE_EQ(settings.loop.maximumAngularRadiansPerSecond, 0.4);
+    EXPECT_FALSE(settings.followAdvertisedLinearLimit);
+    EXPECT_FALSE(settings.followAdvertisedAngularLimit);
+}
+TEST(LiveVisualSettingsTest, UnsetManualSpeedCapsUseTheFallbackAndFollowTheRobot)
+{
+    const auto settings = LiveVisualSettings::fromApplication({});
+    EXPECT_DOUBLE_EQ(settings.loop.maximumLinearMetersPerSecond, kFallbackMaximumLinearMetersPerSecond);
+    EXPECT_DOUBLE_EQ(settings.goal.maximumAngularRadiansPerSecond, kFallbackMaximumAngularRadiansPerSecond);
+    EXPECT_TRUE(settings.followAdvertisedLinearLimit);
+    EXPECT_TRUE(settings.followAdvertisedAngularLimit);
 }
 struct LiveVisualControlTest : testing::Test {
     Timestamp now{1s};
@@ -159,6 +169,32 @@ TEST_F(LiveVisualControlTest, MetricBridgeUsesFilteredPoseAndLogsOriginalProvena
     EXPECT_TRUE(trace["camera_timestamp_source"].toString().contains("unverified"));
     EXPECT_TRUE(visual.description().contains("Actual: x 0.250"));
     EXPECT_TRUE(visual.description().contains("Target: x 1.000"));
+}
+TEST_F(LiveVisualControlTest, StartBoundsCommandsByTheRobotAdvertisedLimits)
+{
+    // #336: the robot rejects anything above its Robot Info, so Start bounds the caps.
+    transport.limits = RobotMotionLimits{0.02, 0.3, 200ms};
+    now += 50ms; sample(1, 0);
+    run();
+    const auto lowered = std::get<VelocityCommand>(transport.commands.back().second.payload);
+    EXPECT_GT(lowered.linearMetersPerSecond, 0);
+    EXPECT_LE(lowered.linearMetersPerSecond, 0.02);
+}
+TEST_F(LiveVisualControlTest, UnsetCapsFollowAHigherRobotLimitAtTheNextStart)
+{
+    transport.limits = RobotMotionLimits{0.5, 5.0, 200ms};
+    now += 50ms; sample(1, 0); // Filtered error 0.75 m: the position gain asks for more than 0.1 m/s.
+    run();
+    const auto raised = std::get<VelocityCommand>(transport.commands.back().second.payload);
+    EXPECT_GT(raised.linearMetersPerSecond, kFallbackMaximumLinearMetersPerSecond);
+    EXPECT_LE(raised.linearMetersPerSecond, 0.5);
+    // A new session without advertised limits returns to the fallback caps.
+    visual.stop();
+    transport.limits.reset();
+    now += 1ms; sample(0.25, 0);
+    ASSERT_TRUE(visual.start()); visual.refresh();
+    const auto fallback = std::get<VelocityCommand>(transport.commands.back().second.payload);
+    EXPECT_LE(fallback.linearMetersPerSecond, kFallbackMaximumLinearMetersPerSecond);
 }
 TEST_F(LiveVisualControlTest, StaleLostAndCameraInvalidationStopAndNeverAutoResume)
 {

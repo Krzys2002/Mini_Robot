@@ -164,6 +164,8 @@ endif()
 add_library(micro_robot_control STATIC
     control/DifferentialDrive.hpp
     control/DifferentialDrive.cpp
+    control/VelocityLimits.hpp
+    control/VelocityLimits.cpp
 )
 target_link_libraries(micro_robot_control PUBLIC micro_robot_common micro_robot_transport_api)
 micro_robot_target_defaults(micro_robot_control)
@@ -372,7 +374,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         micro_robot_camera_api micro_robot_camera_selection micro_robot_transport_api
         micro_robot_world micro_robot_logging micro_robot_calibration micro_robot_vision_api
         micro_robot_vision_observation micro_robot_robot_manager micro_robot_tracking micro_robot_control_loop
-        micro_robot_planning micro_robot_obstacle_detection micro_robot_obstacle_tracking Qt6::Core
+        micro_robot_control micro_robot_planning micro_robot_obstacle_detection micro_robot_obstacle_tracking Qt6::Core
     )
     micro_robot_target_defaults(micro_robot_desktop_controller)
     # Application adapters use Qt Core only; device backends stay in adapter targets.

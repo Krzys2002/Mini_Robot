@@ -111,11 +111,17 @@ LiveVisualSettings LiveVisualSettings::fromApplication(const ApplicationConfig& 
     LiveVisualSettings settings;
     // ManualControlConfig is the single app-level source for both the policy's
     // request caps and the loop's final submission caps.
+    // Without a robot the caps are the configured values or the built-in fallback; Start
+    // bounds them by the selected robot's advertised limits (#336).
+    const auto limits = resolveVelocityLimits(c.manual.maximumLinearMetersPerSecond,
+        c.manual.maximumAngularRadiansPerSecond, std::nullopt).limits();
+    settings.followAdvertisedLinearLimit = !c.manual.maximumLinearMetersPerSecond;
+    settings.followAdvertisedAngularLimit = !c.manual.maximumAngularRadiansPerSecond;
     settings.loop = {std::min(period, c.manual.refreshInterval), c.manual.commandValidity, c.tracking.staleAfter,
-        c.manual.maximumLinearMetersPerSecond, c.manual.maximumAngularRadiansPerSecond};
+        limits.maximumLinearMetersPerSecond, limits.maximumAngularRadiansPerSecond};
     settings.goal = {c.visualControl.positionGainPerSecond, c.visualControl.bearingGainPerSecond,
-        c.visualControl.finalHeadingGainPerSecond, c.manual.maximumLinearMetersPerSecond,
-        c.manual.maximumAngularRadiansPerSecond, Meters{c.visualControl.positionToleranceMeters},
+        c.visualControl.finalHeadingGainPerSecond, limits.maximumLinearMetersPerSecond,
+        limits.maximumAngularRadiansPerSecond, Meters{c.visualControl.positionToleranceMeters},
         Radians{c.visualControl.headingToleranceRadians}, Radians{c.visualControl.turnInPlaceRadians},
         c.visualControl.alignFinalHeading, Meters{c.visualControl.positionExitToleranceMeters}};
     return settings;
@@ -123,7 +129,8 @@ LiveVisualSettings LiveVisualSettings::fromApplication(const ApplicationConfig& 
 LiveVisualController::LiveVisualController(DesktopController& desktop, WorldModel& world, RobotManager& robots,
     LiveVisualSettings settings, Trace trace, ControlLoop::Clock clock, QObject* parent,
     ControlTraceWriter* experimentWriter)
-    : QObject(parent), desktop_(desktop), world_(world), robots_(robots), settings_(settings), policy_(settings.goal),
+    : QObject(parent), desktop_(desktop), world_(world), robots_(robots), settings_(settings),
+      baseLimits_{settings.loop.maximumLinearMetersPerSecond, settings.loop.maximumAngularRadiansPerSecond}, policy_(settings.goal),
       trace_(std::move(trace)), experimentWriter_(experimentWriter), clock_(std::move(clock)), selected_(desktop.selectedRobot())
 {
     if (!clock_) throw std::invalid_argument("Visual control requires a clock");
@@ -316,6 +323,27 @@ bool LiveVisualController::ready() const
         && world_.tracking(selected_, clock_()).status == TrackingStatus::Fresh
         && desktop_.externalControlPermitted();
 }
+void LiveVisualController::applyVelocityLimits()
+{
+    const auto advertised = robots_.motionLimits(selected_);
+    VelocityLimits limits = baseLimits_;
+    if (advertised) {
+        // A followed axis takes the robot's limit; an explicit one is lowered to it.
+        limits = resolveVelocityLimits(
+            settings_.followAdvertisedLinearLimit ? std::nullopt : std::optional{baseLimits_.maximumLinearMetersPerSecond},
+            settings_.followAdvertisedAngularLimit ? std::nullopt : std::optional{baseLimits_.maximumAngularRadiansPerSecond},
+            advertised).limits();
+    }
+    if (limits.maximumLinearMetersPerSecond == settings_.loop.maximumLinearMetersPerSecond
+        && limits.maximumAngularRadiansPerSecond == settings_.loop.maximumAngularRadiansPerSecond)
+        return;
+    settings_.loop.maximumLinearMetersPerSecond = settings_.goal.maximumLinearMetersPerSecond
+        = limits.maximumLinearMetersPerSecond;
+    settings_.loop.maximumAngularRadiansPerSecond = settings_.goal.maximumAngularRadiansPerSecond
+        = limits.maximumAngularRadiansPerSecond;
+    loop_.reset(); // Holds the policy and loop caps; rebuilt by start().
+    policy_ = GoalPointController{settings_.goal};
+}
 bool LiveVisualController::start()
 {
     if (running()) return true;
@@ -325,8 +353,9 @@ bool LiveVisualController::start()
     }
     if (!ready()) { status_ = QStringLiteral("%1 — explicit Start requires target, fresh measurement and safe session").arg(operationalStateLabel(operationalState())); publish(); return false; }
     desktop_.cancelManualDrive();
-    policy_.reset();
     scheduler_.reset();
+    applyVelocityLimits();
+    policy_.reset();
     if (!loop_) loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, policy_, settings_.loop, clock_,
         [this] { return nextSequence_++; });
     if (!loop_->setTarget(*target_) || !loop_->start()) { publish(); return false; }

@@ -101,10 +101,18 @@ All selected-robot transport errors, including malformed or unsupported telemetr
 inhibit driving until disconnect/reconnect. This conservative bring-up policy avoids
 continuing with an uncertain protocol session.
 
-Manual speed ceilings are loaded from `[manual]` in the application INI config:
-`maximum_linear_m_per_s` and `maximum_angular_rad_per_s`. Values must be finite
-and positive. Invalid values retain the built-in defaults with a configuration
-warning; the service enforces the injected bounds as well as the UI.
-For the bench robot provisioned in #309, `config/codecell-c6-bench.ini` raises the
-turn ceiling to its provisioned 5.0 rad/s: with a 40 mm track, the 1.0 rad/s default
-gives about 12% motor output, which did not start the wheels.
+Manual speed ceilings follow the selected robot's session (#336). On connect the
+robot's advertised Robot Info limits (`maxLinear`, `maxAngular`) become the
+ceilings; the robot rejects anything above them. The optional `[manual]` settings
+`maximum_linear_m_per_s` and `maximum_angular_rad_per_s` cap them further: a value
+above the robot's limit is lowered to it, with a warning. Without a connected robot
+or advertised limits (simulation), a set value or the 0.1 m/s / 1.0 rad/s fallback
+applies. Values must be finite and positive; an invalid value is ignored with a
+configuration warning. The service clamps every request to the effective ceilings,
+and the speed boxes follow them: a box left at the old ceiling moves to the new one,
+a lower operator value is kept when it still fits. Each connect logs the effective,
+configured and advertised values.
+For the bench robot provisioned in #309 this gives 5.0 rad/s without any setting;
+with a 40 mm track the old fixed 1.0 rad/s default gave about 12% motor output,
+which did not start the wheels. The advertised values are provisioning placeholders,
+not measured actuator capability (#167).

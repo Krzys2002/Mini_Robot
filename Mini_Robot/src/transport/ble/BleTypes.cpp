@@ -2,6 +2,7 @@
 #include "transport/ble/BleWire.hpp"
 
 #include <charconv>
+#include <cmath>
 
 namespace micro_robot {
 std::string validateBleGattLayout(const std::array<BleCharacteristicCapabilities, ble_gatt::characteristicCount>& layout)
@@ -48,6 +49,21 @@ BleInfoResult validateBleRobotInfo(std::span<const std::uint8_t> b, RobotId expe
         || !info.maximumValidityMilliseconds || !info.telemetryPeriodMilliseconds)
         return {{}, false, "Robot Info contains invalid actuator/watchdog/telemetry limits"};
     return {info, false, {}};
+}
+namespace {
+// The largest SI value whose wire conversion (value * 1000) stays within the advertised
+// integer, so a command clamped to it is never rejected as exceeding the limit.
+double toUnitsWithin(std::uint16_t milli) noexcept
+{
+    double units = milli / ble_wire::milliPerUnit;
+    while (units * ble_wire::milliPerUnit > milli) units = std::nextafter(units, 0.0);
+    return units;
+}
+} // namespace
+RobotMotionLimits toRobotMotionLimits(const BleRobotInfo& info) noexcept
+{
+    return {toUnitsWithin(info.maximumLinearMillimetersPerSecond), toUnitsWithin(info.maximumAngularMilliradiansPerSecond),
+        std::chrono::milliseconds{info.maximumValidityMilliseconds}};
 }
 const char* blePhaseName(BlePhase phase) noexcept
 {
