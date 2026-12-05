@@ -163,7 +163,7 @@ INSTANTIATE_TEST_SUITE_P(
                         FaultCode::SupervisorTaskStartFailed, 0},
         InjectedFailure{"ControlTask", [](Rig& r) { r.platform.failTaskNamed = kControlTaskName; },
                         FaultCode::ControlTaskStartFailed, 1}),
-    [](const testing::TestParamInfo<InjectedFailure>& info) { return std::string{info.param.name}; });
+    [](const testing::TestParamInfo<InjectedFailure>& paramInfo) { return std::string{paramInfo.param.name}; });
 
 // Review finding (#281): a failed shutdown-hook registration was only printed, and the image
 // still became motion-ready without its deliberate-restart protection.
