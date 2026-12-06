@@ -20,8 +20,12 @@ workspace and tabletop stages before opening **Robot calibration**.
    **Add point**. Use pixels from the matching frozen undistorted image and
    physically measured X/Y in the stored tabletop coordinate frame. Leave
    **Z** blank for the reference surface height or enter a different measured
-   height in metres. Add at least four points of each type, spread across
-   both axes. Check points are held out of estimation and candidate selection.
+   height in metres. With at least four Fit points spread across both axes,
+   select **Preview camera position** to compare the estimated workspace X/Y
+   and height Z above the tabletop against a physical measurement. The preview
+   uses Fit points only and reports their reprojection RMS. It keeps the survey
+   in the editor. Add at least four separately measured Check points across
+   both axes for validation.
    Select a row to edit or remove it.
    Review the validation limits (2 px and 0.005 m per axis by default),
    confirm the survey measurements, and select **Apply camera survey** before
@@ -49,12 +53,28 @@ workspace and tabletop stages before opening **Robot calibration**.
    its points. Loading the saved Robot profile restores them there for review
    or editing. Applying edits requires a new Robot estimate.
 
-Use **Import tabletop points** to reuse measurements from a Tabletop acquisition
-with a recorded corner surface height. The editor offers the lowest-index
+Use **Import tabletop points** to reuse measurements from a Tabletop acquisition.
+Confirm that the imported **C1–C4** boundary corners are on the tabletop. They
+enter the survey as Fit points with Z = 0 m. The importer fills up to six points
+of each role, counting rows already in the survey. When there are extra
+eligible candidates, it randomly selects the final two for each role.
+If the placements with missing heights all used the same measured corner height,
+enter that height above the table and the measurement method in **Reference
+surface** before importing. Confirm the shared height in the import dialog. It
+fills missing Z values in the survey and leaves the acquisition record intact.
+The editor offers the lowest-index
 retained Fit point per detection. A Check-only detection can contribute its
 retained, directly measured anchor. Confirm the Check anchors were surveyed
 independently of the Fit placements and the camera and workspace stayed fixed.
-Add any remaining independent Check points manually. Imported points keep their
+If there are too few Check-only detections, the importer can hold out unused
+chessboard captures with independently measured absolute anchors, orientation and
+square spacing. It offers up to three spread-out Check corners per held-out
+capture. These captures stay out of the camera Fit, and their roles in the
+saved Tabletop acquisition are preserved. If a board used for Fit relies on a
+relative anchor, use separate Check-only captures or manual Check points.
+For new Check captures, enable **Check-only placement** in **Chessboard capture**
+and use a directly measured anchor. Add any remaining independent Check points
+manually. Imported points keep their
 recorded Z and are added to the current survey, skipping duplicates.
 
 The corner entry uses rightward +Y for measurement convenience. The solver

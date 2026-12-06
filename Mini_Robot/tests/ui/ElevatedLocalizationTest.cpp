@@ -5,6 +5,7 @@
 #include "app/WorkspaceCalibrationController.hpp"
 #include "app/VisionController.hpp"
 #include "app/VisionTracking.hpp"
+#include "calibration/OpenCvExtrinsicsSolver.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
 #include "calibration/QtCalibrationProfileStore.hpp"
 #include "ui/ElevatedLocalizationDialog.hpp"
@@ -29,6 +30,7 @@
 #include <QTest>
 #include <QTimer>
 #include <QTreeView>
+#include <algorithm>
 #include <atomic>
 #include <future>
 #include <numbers>
@@ -75,7 +77,7 @@ class NoopIntrinsicSolver final : public IIntrinsicCalibrationSolver {
     IntrinsicCalibrationOutcome solve(const IntrinsicCalibrationInput&, const IntrinsicCalibrationConfig&) override { return {}; }
 };
 
-WorkspaceAcquisitionRecord measuredBoardRecord(WorkspaceCalibrationProfile profile)
+WorkspaceAcquisitionRecord measuredBoardRecord(WorkspaceCalibrationProfile profile, bool fitCapturesOnly = false)
 {
     profile.localization.reset();
     profile.references.reset();
@@ -89,11 +91,19 @@ WorkspaceAcquisitionRecord measuredBoardRecord(WorkspaceCalibrationProfile profi
     for (std::size_t index = 0; index < boundary.size(); ++index) boundary[index] = record.references[index].point.image;
     record.profile.boundary = boundary;
 
-    for (bool check : {false, true}) {
+    std::vector<std::pair<WorldPoint2D, bool>> placements{
+        {{Meters{-.4}, Meters{-.15}}, false}, {{Meters{.05}, Meters{.06}}, true}};
+    if (fitCapturesOnly) {
+        placements = {
+            {{Meters{-.48}, Meters{-.21}}, false}, {{Meters{-.24}, Meters{-.19}}, false},
+            {{Meters{0}, Meters{-.17}}, false}, {{Meters{-.42}, Meters{.03}}, false},
+            {{Meters{.16}, Meters{.05}}, false}};
+    }
+    for (const auto& [anchor, check] : placements) {
         WorkspaceBoardPlacement placement;
         placement.id = record.placements.size() + 1;
         placement.frameSequence = placement.id;
-        placement.anchor = {Meters{check ? .05 : -.4}, Meters{check ? .06 : -.15}};
+        placement.anchor = anchor;
         placement.columnAngle = Radians{0};
         placement.rowDirection = 1;
         placement.surfaceElevationMeters = .005;
@@ -129,6 +139,10 @@ public:
         auto e=*elevatedProfile().localization;
         e.tabletopBinding=tabletopProfileBinding(p); e.survey=input.survey; e.mounts=input.mounts; e.revision=input.revision;
         return {e,{}};
+    }
+    CameraPositionOutcome estimateCameraPosition(const WorkspaceCalibrationProfile& profile, ExtrinsicSurvey survey) override {
+        offGui = QThread::currentThread() != QApplication::instance()->thread();
+        return OpenCvExtrinsicsSolver{}.estimateCameraPosition(profile, std::move(survey));
     }
 };
 struct LocalFixture {
@@ -453,7 +467,9 @@ TEST(ElevatedLocalizationUiTest, ImportsMeasuredTabletopPointsOnlyAfterConfirmat
         QTimer::singleShot(0, [response] {
             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
             ASSERT_NE(dialog, nullptr);
-            EXPECT_TRUE(dialog->text().contains("1 Fit and 1 Check"));
+            EXPECT_TRUE(dialog->text().contains("5 Fit and 1 Check"));
+            EXPECT_TRUE(dialog->text().contains("C1–C4"));
+            EXPECT_TRUE(dialog->text().contains("Z = 0 m"));
             EXPECT_TRUE(dialog->text().contains("independently"));
             dialog->button(response)->click();
         });
@@ -462,12 +478,13 @@ TEST(ElevatedLocalizationUiTest, ImportsMeasuredTabletopPointsOnlyAfterConfirmat
     confirm(QMessageBox::Cancel);
     EXPECT_TRUE(editor->points().empty());
     confirm(QMessageBox::Yes);
-    ASSERT_EQ(editor->points().size(), 2U);
+    ASSERT_EQ(editor->points().size(), 6U);
     EXPECT_FALSE(editor->points()[0].check);
-    EXPECT_TRUE(editor->points()[1].check);
-    EXPECT_EQ(editor->points()[1].heightMeters, .005);
-    confirm(QMessageBox::Yes);
-    EXPECT_EQ(editor->points().size(), 2U);
+    EXPECT_EQ(editor->points()[0].heightMeters, 0.0);
+    EXPECT_TRUE(editor->points()[5].check);
+    EXPECT_EQ(editor->points()[5].heightMeters, .005);
+    import->click();
+    EXPECT_EQ(editor->points().size(), 6U);
     auto* status = surveyGroup->findChild<QLabel*>("tabletopSurveyImportStatus");
     ASSERT_NE(status, nullptr);
     EXPECT_TRUE(status->text().contains("No points added"));
@@ -475,6 +492,142 @@ TEST(ElevatedLocalizationUiTest, ImportsMeasuredTabletopPointsOnlyAfterConfirmat
     import->click();
     EXPECT_TRUE(status->text().contains("current point entry"));
 
+}
+
+TEST(ElevatedLocalizationUiTest, SurveyImportUsesMeasuredSharedHeightOnlyAfterConfirmation)
+{
+    LocalFixture f;
+    auto record = measuredBoardRecord(f.store->stored);
+    for (auto& reference : record.references) reference.check = false;
+    for (auto& placement : record.placements) {
+        placement.surfaceElevationMeters.reset();
+        placement.elevationMethod.clear();
+    }
+    ASSERT_EQ(validateWorkspaceAcquisition(record), "");
+    f.store->stored = record.profile;
+    f.store->acquisition = std::make_shared<WorkspaceAcquisitionRecord>(record);
+    f.controller.load();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.controller.draftAcquisition());
+
+    WorkspaceCalibrationDialog tabletop{f.controller};
+    tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* surveyTabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(surveyTabs, nullptr);
+    surveyTabs->setCurrentIndex(2);
+    auto* survey = surveyTabs->currentWidget();
+    auto* import = survey->findChild<QPushButton*>("importTabletopSurveyPoints");
+    auto* height = survey->findChild<QLineEdit*>("referenceSurfaceHeight");
+    auto* method = survey->findChild<QLineEdit*>("extrinsicSurveyMethod");
+    auto* status = survey->findChild<QLabel*>("tabletopSurveyImportStatus");
+    auto* editor = survey->findChild<SurveyPointEditor*>();
+    ASSERT_TRUE(import && height && method && status && editor && import->isEnabled());
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(dialog, nullptr);
+        EXPECT_TRUE(dialog->text().contains("4 Fit and 0 Check"));
+        dialog->button(QMessageBox::Yes)->click();
+    });
+    import->click();
+    EXPECT_TRUE(status->text().contains("measured shared corner height"));
+    height->setText("0.012");
+    import->click();
+    EXPECT_TRUE(status->text().contains("survey method"));
+    EXPECT_EQ(editor->points().size(), WorkspaceCornerCount);
+    method->setText("Measured with calipers");
+    auto confirm = [&](QMessageBox::StandardButton response) {
+        QTimer::singleShot(0, [response] {
+            auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(dialog, nullptr);
+            EXPECT_TRUE(dialog->text().contains("2 Fit and 0 Check"));
+            EXPECT_TRUE(dialog->text().contains("0.012 m"));
+            EXPECT_TRUE(dialog->text().contains("Check-only placements"));
+            dialog->button(response)->click();
+        });
+        import->click();
+    };
+    confirm(QMessageBox::Cancel);
+    EXPECT_EQ(editor->points().size(), WorkspaceCornerCount);
+    confirm(QMessageBox::Yes);
+    ASSERT_EQ(editor->points().size(), 6U);
+    EXPECT_FALSE(editor->points()[0].check);
+    EXPECT_EQ(editor->points()[0].heightMeters, 0.0);
+    EXPECT_FALSE(editor->points()[4].check);
+    EXPECT_EQ(editor->points()[4].heightMeters, .012);
+    EXPECT_FALSE(editor->points()[5].check);
+    EXPECT_EQ(editor->points()[5].heightMeters, .012);
+    ASSERT_TRUE(f.controller.draftAcquisition());
+    EXPECT_FALSE(f.controller.draftAcquisition()->placements.front().surfaceElevationMeters);
+    EXPECT_TRUE(status->text().contains("6 independent Check points"));
+}
+
+TEST(ElevatedLocalizationUiTest, SurveyImportOffersUnusedMeasuredFitCapturesAsCameraChecks)
+{
+    LocalFixture f;
+    const auto record = measuredBoardRecord(f.store->stored, true);
+    ASSERT_EQ(validateWorkspaceAcquisition(record), "");
+    f.store->stored = record.profile;
+    f.store->acquisition = std::make_shared<WorkspaceAcquisitionRecord>(record);
+    f.controller.load();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    ASSERT_TRUE(f.controller.draftAcquisition());
+
+    WorkspaceCalibrationDialog tabletop{f.controller};
+    tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* tabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(tabs, nullptr);
+    tabs->setCurrentIndex(2);
+    auto* import = tabs->currentWidget()->findChild<QPushButton*>("importTabletopSurveyPoints");
+    auto* editor = tabs->currentWidget()->findChild<SurveyPointEditor*>();
+    ASSERT_TRUE(import && editor && import->isEnabled());
+    QTimer::singleShot(0, [] {
+        auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(dialog, nullptr);
+        EXPECT_TRUE(dialog->text().contains("Import 6 Fit and 6 Check"));
+        EXPECT_TRUE(dialog->text().contains("6 Check points come from board captures held out of the camera Fit"));
+        dialog->button(QMessageBox::Yes)->click();
+    });
+    import->click();
+    ASSERT_EQ(editor->points().size(), 12U);
+    EXPECT_EQ(std::count_if(editor->points().begin(), editor->points().end(), [](const auto& point) { return point.check; }), 6);
+    EXPECT_EQ(serializeWorkspaceAcquisition(*f.controller.draftAcquisition()), serializeWorkspaceAcquisition(record));
+}
+
+TEST(ElevatedLocalizationUiTest, CameraPositionPreviewWorksWithoutChecksAndClearsOnEdit)
+{
+    LocalFixture f;
+    WorkspaceCalibrationDialog tabletop{f.controller};
+    tabletop.setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* tabs = tabletop.findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(tabs, nullptr);
+    tabs->setCurrentIndex(2);
+    const auto* survey = tabs->currentWidget();
+    auto* estimate = survey->findChild<QPushButton*>("previewCameraPosition");
+    auto* result = survey->findChild<QLabel*>("cameraPositionPreview");
+    auto* editor = survey->findChild<SurveyPointEditor*>();
+    auto* surface = survey->findChild<QLineEdit*>("referenceSurfaceHeight");
+    auto* board = survey->findChild<QLineEdit*>("referenceBoardThickness");
+    auto* backing = survey->findChild<QLineEdit*>("referenceBackingThickness");
+    auto* method = survey->findChild<QLineEdit*>("extrinsicSurveyMethod");
+    ASSERT_TRUE(estimate && result && editor && surface && board && backing && method);
+
+    auto fit = f.input().survey.references;
+    std::erase_if(fit, [](const auto& point) { return point.check; });
+    editor->setPoints(std::move(fit));
+    surface->setText("0.008");
+    board->setText("0.008");
+    backing->setText("0");
+    method->setText("Measured with calipers");
+    estimate->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.controller.busy(); }));
+    EXPECT_TRUE(f.solver->offGui);
+    EXPECT_TRUE(result->text().contains("Y -0.45 m"));
+    EXPECT_TRUE(result->text().contains("Z 0.75 m above the tabletop"));
+    EXPECT_FALSE(f.controller.cameraSurvey());
+    EXPECT_FALSE(f.controller.draftProfile()->localization);
+    method->setText("Updated survey evidence");
+    EXPECT_TRUE(result->isHidden());
+    EXPECT_TRUE(result->text().isEmpty());
 }
 
 TEST(ElevatedLocalizationUiTest, SurveyImportPreservesExistingPointsAndRejectsAnOversizeBatchAtomically)

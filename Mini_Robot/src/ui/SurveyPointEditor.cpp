@@ -178,9 +178,7 @@ std::size_t SurveyPointEditor::appendPoints(const std::vector<ExtrinsicReference
     auto combined = points_;
     for (const auto& point : points) {
         const bool duplicate = std::any_of(combined.begin(), combined.end(), [&](const auto& existing) {
-            return (point.image.u == existing.image.u && point.image.v == existing.image.v)
-                || (point.world.x.value == existing.world.x.value && point.world.y.value == existing.world.y.value
-                    && point.heightMeters.value_or(surfaceHeightMeters) == existing.heightMeters.value_or(surfaceHeightMeters));
+            return sameExtrinsicLocation(point, existing, surfaceHeightMeters);
         });
         if (!duplicate) combined.push_back(point);
     }

@@ -27,8 +27,10 @@ public:
 
 private:
     [[nodiscard]] QStringList snapshot() const;
+    [[nodiscard]] ExtrinsicSurvey readSurvey() const;
     void refresh();
     void importTabletopPoints();
+    void previewCameraPosition();
     void showError(const QString& error);
 
     WorkspaceCalibrationController& controller_;
@@ -42,7 +44,7 @@ private:
     SurveyPointEditor* points_{};
     QLineEdit *surface_{}, *board_{}, *backing_{}, *method_{}, *pixelLimit_{}, *axisLimit_{};
     QCheckBox* confirmed_{};
-    QLabel *error_{}, *status_{}, *result_{}, *importStatus_{};
+    QLabel *error_{}, *status_{}, *result_{}, *importStatus_{}, *positionPreview_{};
     QPushButton *apply_{}, *import_{};
 };
 } // namespace micro_robot

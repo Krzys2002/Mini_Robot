@@ -29,6 +29,12 @@ std::string tabletopProfileBinding(const WorkspaceCalibrationProfile& p) {
     auto tabletop=p; tabletop.localization.reset(); tabletop.references.reset();
     return serializeWorkspaceProfile(tabletop);
 }
+bool sameExtrinsicLocation(const ExtrinsicReference& first, const ExtrinsicReference& second, double surfaceHeightMeters)
+{
+    return (first.image.u == second.image.u && first.image.v == second.image.v)
+        || (first.world.x.value == second.world.x.value && first.world.y.value == second.world.y.value
+            && first.heightMeters.value_or(surfaceHeightMeters) == second.heightMeters.value_or(surfaceHeightMeters));
+}
 bool applyRobotCornerGeometry(RobotMount& mount, const RobotCornerGeometry& geometry)
 {
     const double length = geometry.lengthMeters, width = geometry.widthMeters;
@@ -69,7 +75,8 @@ std::string validateRobotMounts(const std::vector<RobotMount>& mounts) {
     }
     return {};
 }
-std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+namespace {
+std::string validateSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k, bool requireChecks) {
     if (!validateIntrinsicCalibration(k).empty()) return "Invalid calibrated intrinsics.";
     if (!finite(s.surfaceHeightMeters) || s.surfaceHeightMeters<0 || !finite(s.boardThicknessMeters)
         || !finite(s.backingThicknessMeters) || s.boardThicknessMeters<0 || s.backingThicknessMeters<0
@@ -82,6 +89,7 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
     std::set<std::tuple<double,double,double>> world;
     std::vector<WorldPoint2D> fit,check;
     for (const auto& p:s.references) {
+        if (p.check && !requireChecks) continue;
         if (!finite(p.image.u) || !finite(p.image.v) || p.image.u<0 || p.image.v<0 || p.image.u>k.width-1
             || p.image.v>k.height-1 || !finite(p.world.x.value) || !finite(p.world.y.value)
             || (p.heightMeters && (!finite(*p.heightMeters) || *p.heightMeters<0))
@@ -90,7 +98,10 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
         (p.check?check:fit).push_back(p.world);
     }
     for (const auto* group:{&fit,&check}) {
-        if (group->size() < MinimumExtrinsicReferencesPerRole) return "Use at least four Fit and four independently surveyed Check references.";
+        if (group == &check && !requireChecks) break;
+        if (group->size() < MinimumExtrinsicReferencesPerRole)
+            return requireChecks ? "Use at least four Fit and four independently surveyed Check references."
+                                 : "Use at least four measured Fit points to estimate the camera position.";
         double span=0, area=0;
         const auto a=group->front();
         for (const auto b:*group) for (const auto c:*group) {
@@ -99,9 +110,18 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
             span=std::max({span,std::abs(bx),std::abs(by),std::abs(cx),std::abs(cy)});
             area=std::max(area,std::abs(bx*cy-by*cx));
         }
-        if (!finite(area) || span==0 || area<=RayTolerance*span*span) return "Spread Fit and Check references across both world axes.";
+        if (!finite(area) || span==0 || area<=RayTolerance*span*span)
+            return requireChecks ? "Spread Fit and Check references across both world axes."
+                                 : "Spread Fit references across both world axes.";
     }
     return {};
+}
+}
+std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+    return validateSurvey(s,k,true);
+}
+std::string validateCameraSurveyFit(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+    return validateSurvey(s,k,false);
 }
 std::optional<std::array<double,3>> cameraWorldPosition(const ElevatedLocalization& e) {
     if (!rotation(e.worldToCamera)) return {};

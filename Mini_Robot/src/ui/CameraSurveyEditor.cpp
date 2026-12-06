@@ -8,11 +8,13 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 
 namespace micro_robot {
@@ -85,6 +87,17 @@ CameraSurveyEditor::CameraSurveyEditor(WorkspaceCalibrationController& controlle
     confirmed_->setToolTip(QStringLiteral("Confirm that you measured the reference surface and surveyed the Check points independently."));
     confirmed_->setObjectName(QStringLiteral("surveyMeasurementsConfirmed"));
     fields->addWidget(confirmed_);
+    auto* estimate = new QPushButton(QStringLiteral("Preview camera position"), body_);
+    estimate->setObjectName(QStringLiteral("previewCameraPosition"));
+    estimate->setAutoDefault(false);
+    estimate->setToolTip(QStringLiteral("Estimate the camera's workspace X, Y and Z from the Fit points. Compare with your measured camera position."));
+    fields->addWidget(estimate, 0, Qt::AlignLeft);
+    positionPreview_ = new QLabel(body_);
+    positionPreview_->setObjectName(QStringLiteral("cameraPositionPreview"));
+    positionPreview_->setTextFormat(Qt::PlainText);
+    positionPreview_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    positionPreview_->setWordWrap(true);
+    fields->addWidget(positionPreview_);
     error_ = new QLabel(body_);
     error_->setObjectName(QStringLiteral("cameraSurveyInputError"));
     error_->setTextFormat(Qt::PlainText);
@@ -99,12 +112,15 @@ CameraSurveyEditor::CameraSurveyEditor(WorkspaceCalibrationController& controlle
     const auto edited = [this] {
         confirmed_->setChecked(false);
         showError({});
+        positionPreview_->clear();
+        positionPreview_->hide();
         apply_->setEnabled(hasPendingEdits());
     };
     for (auto* field : {surface_, board_, backing_, method_, pixelLimit_, axisLimit_})
         connect(field, &QLineEdit::textChanged, this, edited);
     connect(points_, &SurveyPointEditor::edited, this, edited);
     connect(import_, &QPushButton::clicked, this, &CameraSurveyEditor::importTabletopPoints);
+    connect(estimate, &QPushButton::clicked, this, &CameraSurveyEditor::previewCameraPosition);
     connect(apply_, &QPushButton::clicked, this, [this] { applyEdits(); });
     connect(&controller_, &WorkspaceCalibrationController::changed, this, &CameraSurveyEditor::refresh);
     discardEdits();
@@ -157,6 +173,8 @@ void CameraSurveyEditor::discardEdits()
     confirmed_->setChecked(false);
     showError({});
     importStatus_->hide();
+    positionPreview_->clear();
+    positionPreview_->hide();
 }
 
 void CameraSurveyEditor::refresh()
@@ -172,7 +190,7 @@ void CameraSurveyEditor::refresh()
     }
     body_->setEnabled(hasTransform && !controller_.busy());
     const auto& acquisition = controller_.draftAcquisition();
-    import_->setEnabled(hasTransform && acquisition && draft->acquisitionId == acquisition->id);
+    import_->setEnabled(hasTransform && (draft->boundary || (acquisition && draft->acquisitionId == acquisition->id)));
     const auto* solved = draft && draft->localization ? &*draft->localization : nullptr;
     const std::string_view revision = solved ? std::string_view{solved->revision} : std::string_view{};
     if (shownResultRevision_ != revision) {
@@ -200,6 +218,46 @@ void CameraSurveyEditor::refresh()
     if (status_->text() != status) status_->setText(status);
 }
 
+ExtrinsicSurvey CameraSurveyEditor::readSurvey() const
+{
+    ExtrinsicSurvey survey;
+    survey.surfaceHeightMeters = CalibrationForm::value(surface_);
+    survey.boardThicknessMeters = CalibrationForm::value(board_);
+    survey.backingThicknessMeters = CalibrationForm::value(backing_);
+    survey.maximumReprojectionPixels = CalibrationForm::value(pixelLimit_, DefaultExtrinsicPixelLimit);
+    survey.maximumCheckAxisMeters = CalibrationForm::value(axisLimit_, DefaultExtrinsicAxisLimitMeters);
+    survey.measurementMethod = method_->text().toStdString();
+    survey.references = points_->points();
+    return survey;
+}
+
+void CameraSurveyEditor::previewCameraPosition()
+{
+    if (points_->hasPendingEdit()) {
+        showError(QStringLiteral("Add or update the current survey point, or clear the entry before estimating."));
+        return;
+    }
+    if (const auto error = form_->validate(); !error.isEmpty()) {
+        showError(error);
+        return;
+    }
+    showError({});
+    positionPreview_->hide();
+    const auto inputs = snapshot();
+    controller_.estimateCameraPosition(readSurvey(), [editor = QPointer<CameraSurveyEditor>{this}, inputs](CameraPositionOutcome outcome) {
+        if (!editor || editor->snapshot() != inputs) return;
+        auto* label = editor->positionPreview_;
+        if (outcome.estimate) {
+            const auto& [x, y, z] = outcome.estimate->positionMeters;
+            label->setText(QStringLiteral("Estimated camera position from Fit points · X %1 m · Y %2 m · Z %3 m above the tabletop\nFit reprojection RMS: %4 px. Compare with your measured camera position. Independent Check points are required to validate the survey.")
+                .arg(x, 0, 'g', 6).arg(y, 0, 'g', 6).arg(z, 0, 'g', 6).arg(outcome.estimate->fitRmsPixels, 0, 'g', 4));
+        } else {
+            label->setText(QStringLiteral("Camera position estimate rejected: %1").arg(QString::fromStdString(outcome.error)));
+        }
+        label->show();
+    });
+}
+
 bool CameraSurveyEditor::applyEdits()
 {
     if (!hasPendingEdits()) return true;
@@ -216,14 +274,7 @@ bool CameraSurveyEditor::applyEdits()
         showError(QStringLiteral("Confirm the reference surface and independent Check measurements before applying."));
         return false;
     }
-    ExtrinsicSurvey survey;
-    survey.surfaceHeightMeters = CalibrationForm::value(surface_);
-    survey.boardThicknessMeters = CalibrationForm::value(board_);
-    survey.backingThicknessMeters = CalibrationForm::value(backing_);
-    survey.maximumReprojectionPixels = CalibrationForm::value(pixelLimit_, DefaultExtrinsicPixelLimit);
-    survey.maximumCheckAxisMeters = CalibrationForm::value(axisLimit_, DefaultExtrinsicAxisLimitMeters);
-    survey.measurementMethod = method_->text().toStdString();
-    survey.references = points_->points();
+    auto survey = readSurvey();
     const auto& draft = controller_.draftProfile();
     if (!draft || controller_.busy()) return false;
     if (const auto invalid = validateExtrinsicSurvey(survey, draft->intrinsics); !invalid.empty()) {
@@ -249,7 +300,8 @@ void CameraSurveyEditor::importTabletopPoints()
 {
     const auto acquisition = controller_.draftAcquisition();
     const auto& draft = controller_.draftProfile();
-    if (!acquisition || !draft || draft->acquisitionId != acquisition->id || controller_.busy()) return;
+    if (!draft || !draft->homography || controller_.busy()) return;
+    const bool hasBoardData = acquisition && draft->acquisitionId == acquisition->id;
     const auto report = [this](const QString& message) {
         importStatus_->setText(message);
         importStatus_->show();
@@ -258,27 +310,87 @@ void CameraSurveyEditor::importTabletopPoints()
         report(QStringLiteral("Finish or clear the current point entry before importing."));
         return;
     }
-    const auto points = tabletopSurveyCandidates(*acquisition);
-    if (points.empty()) {
-        report(QStringLiteral("No retained tabletop detections have an eligible point with a measured surface height."));
+    const double sharedHeight = CalibrationForm::value(surface_);
+    const auto& method = method_->text();
+    const bool hasSharedMeasurement = std::isfinite(sharedHeight) && sharedHeight >= 0
+        && sharedHeight <= MaximumSurveyEntryMeters && !method.trimmed().isEmpty()
+        && method.toUtf8().size() <= static_cast<qsizetype>(MaximumGeometryNoteBytes);
+    const auto fallbackHeight = hasSharedMeasurement ? std::optional{sharedHeight} : std::nullopt;
+    const auto recorded = hasBoardData ? tabletopSurveyCandidates(*acquisition, {}, points_->points()) : std::vector<ExtrinsicReference>{};
+    const auto board = hasBoardData && hasSharedMeasurement
+        ? tabletopSurveyCandidates(*acquisition, fallbackHeight, points_->points()) : recorded;
+    const double surfaceHeight = CalibrationForm::value(surface_, 0);
+    auto selected = selectTabletopSurveyImport(*draft, board, points_->points(), surfaceHeight);
+    auto survey = points_->points();
+    survey.insert(survey.end(), selected.points.begin(), selected.points.end());
+    std::size_t heldOutCount = 0;
+    bool heldOutUsesSharedHeight = false;
+    if (hasBoardData && std::count_if(survey.begin(), survey.end(), [](const auto& point) { return point.check; })
+                        < static_cast<std::ptrdiff_t>(TabletopSurveyImportPointsPerRole)) {
+        const auto candidates = tabletopSurveyHeldOutCandidates(*acquisition, fallbackHeight, survey);
+        const auto heldOut = selectTabletopSurveyImport(*draft, candidates, survey, surfaceHeight);
+        heldOutCount = heldOut.points.size();
+        if (heldOutCount && hasSharedMeasurement) {
+            const auto measured = tabletopSurveyHeldOutCandidates(*acquisition, {}, survey);
+            heldOutUsesSharedHeight = std::any_of(heldOut.points.begin(), heldOut.points.end(), [&](const auto& point) {
+                return std::none_of(measured.begin(), measured.end(), [&](const auto& other) {
+                    return point.image.u == other.image.u && point.image.v == other.image.v;
+                });
+            });
+        }
+        selected.points.insert(selected.points.end(), heldOut.points.begin(), heldOut.points.end());
+    }
+    const auto heightHelp = hasBoardData && !hasSharedMeasurement
+        ? QStringLiteral(" To reuse captures with missing heights, enter their measured shared corner height and survey method in Reference surface.")
+        : QString{};
+    if (selected.points.empty()) {
+        report(QStringLiteral("No points added. The survey already has enough points per role, or eligible points are missing or already present.") + heightHelp);
         return;
     }
-    const auto checks = std::count_if(points.begin(), points.end(), [](const auto& point) { return point.check; });
-    auto message = QStringLiteral("Import up to %1 Fit and %2 Check points from saved tabletop detections? "
+    const auto checks = static_cast<std::size_t>(std::count_if(selected.points.begin(), selected.points.end(),
+        [](const auto& point) { return point.check; }));
+    const auto fits = selected.points.size() - checks;
+    auto message = QStringLiteral("Import %1 Fit and %2 Check points from the saved tabletop calibration? "
                                   "Use them only if the camera and workspace have stayed in the same position.")
-        .arg(points.size() - static_cast<std::size_t>(checks)).arg(checks);
-    if (checks)
+        .arg(fits).arg(checks);
+    if (selected.boundaryCount > 0)
+        message += QStringLiteral("\n\nConfirm that the imported boundary corners (C1–C4) are on the tabletop surface at Z = 0 m.");
+    if (board.size() > recorded.size() || heldOutUsesSharedHeight)
+        message += QStringLiteral("\n\nFor any imported board placement with no recorded height, confirm that its measured corner height was %1 m.")
+            .arg(workspaceLengthText(sharedHeight));
+    if (heldOutCount)
+        message += QStringLiteral("\n\n%1 Check points come from board captures held out of the camera Fit (up to three corners per capture). Confirm their tabletop anchors, board orientation and square spacing were measured independently of the Fit.").arg(heldOutCount);
+    if (checks > heldOutCount)
         message += QStringLiteral("\n\nConfirm that each imported Check anchor was measured independently of the Fit placements.");
+    if (!checks)
+        message += QStringLiteral("\n\nNo measured captures could be held out for Checks.")
+            + (heightHelp.isEmpty() ? QStringLiteral(" Import separate Check-only placements or enter independent Check points manually.")
+                                    : heightHelp + QStringLiteral(" You can also import Check-only placements."));
+    const auto binding = tabletopProfileBinding(*draft);
+    const auto inputs = snapshot();
     if (QMessageBox::question(this, QStringLiteral("Import tabletop survey points"), message,
                              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if (acquisition != controller_.draftAcquisition() || !draft ||
-        draft->acquisitionId != acquisition->id || controller_.busy()) {
+        tabletopProfileBinding(*draft) != binding || snapshot() != inputs || controller_.busy()) {
         report(QStringLiteral("The tabletop dataset changed. Review it and try again."));
         return;
     }
-    const auto added = points_->appendPoints(points, CalibrationForm::value(surface_, 0));
-    report(added ? QStringLiteral("Added %1 points. Review their coordinates and add any remaining survey points.").arg(added)
-                 : QStringLiteral("No points added. Check for duplicates, an open point entry, or the point limit."));
+    const auto added = points_->appendPoints(selected.points, surfaceHeight);
+    if (!added) {
+        report(QStringLiteral("No points added. Check for duplicates, an open point entry, or the point limit."));
+        return;
+    }
+    const auto totalChecks = static_cast<std::size_t>(std::count_if(points_->points().begin(), points_->points().end(),
+        [](const auto& point) { return point.check; }));
+    const auto totalFits = points_->points().size() - totalChecks;
+    const auto missing = [](std::size_t count) {
+        return TabletopSurveyImportPointsPerRole - std::min(count, TabletopSurveyImportPointsPerRole);
+    };
+    auto summary = QStringLiteral("Added %1 Fit and %2 Check points.").arg(fits).arg(checks);
+    if (missing(totalFits) || missing(totalChecks))
+        summary += QStringLiteral(" To reach six per role, add %1 Fit and %2 independent Check points.")
+            .arg(missing(totalFits)).arg(missing(totalChecks));
+    report(summary + heightHelp);
 }
 } // namespace micro_robot

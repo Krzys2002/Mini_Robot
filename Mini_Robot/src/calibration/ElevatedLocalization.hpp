@@ -27,6 +27,7 @@ struct ExtrinsicReference {
     bool check{}; // Held out of estimation; operator must survey independently.
     std::optional<double> heightMeters{}; // Explicit per-reference surface height; absent preserves v4 common-plane semantics.
 };
+[[nodiscard]] bool sameExtrinsicLocation(const ExtrinsicReference&, const ExtrinsicReference&, double surfaceHeightMeters);
 // Measurements from the rear-left bottom corner, +X forward and +Y right.
 struct RobotCornerGeometry {
     double lengthMeters{}, widthMeters{};
@@ -71,14 +72,24 @@ struct ExtrinsicSolveOutcome {
     std::optional<ElevatedLocalization> calibration;
     std::string error;
 };
+struct CameraPositionEstimate {
+    std::array<double,3> positionMeters;
+    double fitRmsPixels{};
+};
+struct CameraPositionOutcome {
+    std::optional<CameraPositionEstimate> estimate;
+    std::string error;
+};
 class IExtrinsicsSolver {
 public:
     virtual ~IExtrinsicsSolver() = default;
     // Worker only. Estimate from measured references, never from the runtime H.
     virtual ExtrinsicSolveOutcome solve(const WorkspaceCalibrationProfile&, const ExtrinsicSolveInput&) = 0;
+    virtual CameraPositionOutcome estimateCameraPosition(const WorkspaceCalibrationProfile&, ExtrinsicSurvey) = 0;
 };
 [[nodiscard]] std::string tabletopProfileBinding(const WorkspaceCalibrationProfile&);
 [[nodiscard]] std::string validateExtrinsicSurvey(const ExtrinsicSurvey&, const IntrinsicCalibration&);
+[[nodiscard]] std::string validateCameraSurveyFit(const ExtrinsicSurvey&, const IntrinsicCalibration&);
 // Resolves blank planar axes to half the measured length/width and updates the
 // existing tag-to-body transform, preserving the measured tag height and identity.
 [[nodiscard]] bool applyRobotCornerGeometry(RobotMount&, const RobotCornerGeometry&);

@@ -34,6 +34,41 @@ QString WorkspaceCalibrationController::stageCameraSurvey(ExtrinsicSurvey survey
     publish(QStringLiteral("Camera survey applied to the tabletop draft. Continue to Robot calibration to estimate geometry."));
     return {};
 }
+void WorkspaceCalibrationController::estimateCameraPosition(
+    ExtrinsicSurvey survey, std::function<void(CameraPositionOutcome)> completed)
+{
+    if (shuttingDown_ || busy_ || !draft_ || !draft_->homography || !extrinsicsSolver_) {
+        completed({{}, "An idle calibration worker and a tabletop transform are required."});
+        return;
+    }
+
+    auto profile = *draft_;
+    profile.localization.reset();
+    profile.references.reset();
+    const auto solver = extrinsicsSolver_;
+    const auto generation = ++generation_;
+    busy_ = true;
+    emit changed();
+    QMetaObject::invokeMethod(workerContext_,
+        [this, solver, generation, profile = std::move(profile), survey = std::move(survey),
+         completed = std::move(completed)]() mutable {
+            CameraPositionOutcome outcome;
+            try {
+                outcome = solver->estimateCameraPosition(profile, std::move(survey));
+            } catch (const std::exception& error) {
+                outcome.error = error.what();
+            } catch (...) {
+                outcome.error = "Unknown camera position estimation failure.";
+            }
+            QMetaObject::invokeMethod(this,
+                [this, generation, outcome = std::move(outcome), completed = std::move(completed)]() mutable {
+                    busy_ = false;
+                    if (shuttingDown_) return;
+                    emit changed();
+                    if (generation == generation_) completed(std::move(outcome));
+                }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+}
 void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput input) {
     if (shuttingDown_ || busy_ || !draft_ || !draft_->homography || !extrinsicsSolver_) {
         publish(QStringLiteral("Load/calculate a tabletop draft and wait for the worker before estimating camera geometry."));

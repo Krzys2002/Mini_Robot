@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <QThread>
+#include <functional>
 #include <memory>
 
 namespace micro_robot {
@@ -41,6 +42,7 @@ public:
     [[nodiscard]] std::shared_ptr<const ExtrinsicSurvey> cameraSurvey() const { return cameraSurvey_; }
     // Survey inputs stay in the tabletop draft until a Robot solve validates them.
     [[nodiscard]] QString stageCameraSurvey(ExtrinsicSurvey survey);
+    void estimateCameraPosition(ExtrinsicSurvey survey, std::function<void(CameraPositionOutcome)> completed);
     void calculateLocalization(ExtrinsicSolveInput input);
     void configureReferences(ReferenceConfiguration configuration);
     void receiveReferenceFrame(ReferenceFramePtr frame);
