@@ -410,14 +410,47 @@ TEST(RobotKeepOutCoverageTest, OnlyLostDiscsAreReleasedByCoverage)
     EXPECT_EQ(tracker.keepOuts().size(), 1U);
 }
 
-TEST(RobotKeepOutCoverageTest, ADiscOutsideTheGridHasNoCoverage)
+TEST(RobotKeepOutCoverageTest, OnlyADiscInsideTheTableCanBeFullyCovered)
 {
     const auto layout = tableLayout();
     const DetectedOccupancy occupancy{layout.key(), std::vector<DetectedCell>(layout.cellCount(), confirmed()), {},
                                       1, at(0s), std::nullopt};
-    EXPECT_FALSE(RobotKeepOutTracker::coverageVerifies(layout, occupancy, KeepOutDisc{pt(2.0, 2.0), Meters{0.05}}));
-    EXPECT_TRUE(RobotKeepOutTracker::coverageVerifies(layout, occupancy, KeepOutDisc{pt(0.0, 0.0), Meters{0.05}}))
-        << "a disc over the table corner checks only the cells inside the table";
+    const auto covers = [&](double x, double y, double radius) {
+        return RobotKeepOutTracker::coverageVerifies(layout, occupancy, KeepOutDisc{pt(x, y), Meters{radius}});
+    };
+    EXPECT_TRUE(covers(0.3, 0.2, kLostRadius)) << "centred disc";
+    EXPECT_TRUE(covers(0.05, 0.2, 0.05)) << "a disc touching the edge is still entirely on the table";
+    EXPECT_FALSE(covers(0.05 - 1e-6, 0.2, 0.05)) << "1 um past the edge is unobserved";
+    EXPECT_FALSE(covers(0.0, 0.0, 0.05)) << "a disc over the table corner";
+    EXPECT_FALSE(covers(2.0, 2.0, 0.05)) << "a disc off the table";
+    // The reviewed case: a lost disc reaching 71 mm past the edge, with every
+    // in-grid cell verified, still has 71 mm of the disc nobody observed.
+    EXPECT_FALSE(covers(kLostRadius - 0.071, 0.2, kLostRadius));
+}
+
+TEST(RobotKeepOutCoverageTest, ALostDiscCrossingATableEdgeIsRetainedWhileACentredOneIsReleased)
+{
+    // Every cell of the table is verified Free after the loss.
+    const auto map = coverage(verifiedFree(at(1100ms)), at(1200ms));
+    const auto lostAt = [](double x, double y) {
+        auto tracker = boundTracker();
+        tracker.update(robots({tracked(RobotId{1}, x, y, at(0s))}), at(2s));
+        EXPECT_EQ(tracker.lostCount(), 1U);
+        return tracker;
+    };
+    const double inside = kLostRadius - 0.071; // The disc reaches 71 mm past the edge.
+    const double width = kTable.width().value, depth = kTable.height().value;
+    const std::pair<double, double> crossing[] = {
+        {inside, 0.2}, {width - inside, 0.2}, {0.3, inside}, {0.3, depth - inside}, {inside, inside},
+    };
+    for (const auto& [x, y] : crossing) {
+        auto tracker = lostAt(x, y);
+        EXPECT_TRUE(tracker.releaseCovered(map).empty()) << "disc at (" << x << ", " << y << ")";
+        EXPECT_EQ(tracker.lostCount(), 1U) << "disc at (" << x << ", " << y << ")";
+    }
+    auto centred = lostAt(0.3, 0.2);
+    ASSERT_EQ(centred.releaseCovered(map).size(), 1U);
+    EXPECT_TRUE(centred.keepOuts().empty());
 }
 
 // --- Consumers -------------------------------------------------------------
