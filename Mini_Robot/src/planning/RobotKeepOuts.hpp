@@ -90,10 +90,11 @@ struct KeepOutCoverage {
 //   - recovery: a newer tracked pose that is not Lost;
 //   - remove(): explicit operator removal;
 //   - releaseCovered(): a Valid, current detected map in the same world frame,
-//     observed after the loss, whose every cell touching the disc is unmasked and
-//     either Confirmed or Free with verified Free evidence and no tentative hit.
-//     Partial, stale, masked, Unknown (Unverified/Unobservable) and manual-only
-//     coverage release nothing.
+//     observed after the loss, that covers the whole disc: the disc lies inside
+//     the workspace bounds, and every cell touching it is unmasked and either
+//     Confirmed or Free with verified Free evidence and no tentative hit.
+//     Partial (including a disc crossing a table edge), stale, masked, Unknown
+//     (Unverified/Unobservable) and manual-only coverage release nothing.
 // A released lost disc stays released: the world model keeps the lost robot's
 // old pose, but only a newer pose can create a disc for that robot again.
 // Discs belong to one world frame; bindFrame() with another frame drops them.
@@ -124,8 +125,9 @@ public:
     // Discs of every robot except `ego` (all robots when nullopt), for CollisionChecker.
     [[nodiscard]] std::vector<KeepOutDisc> discsFor(std::optional<RobotId> ego) const;
 
-    // True when every cell of `layout` that can touch `disc` is unmasked and either
-    // Confirmed or verified Free without a tentative hit, and at least one cell does.
+    // True when the whole disc lies inside the workspace bounds (so cells cover all
+    // of it) and every cell of `layout` that can touch it is unmasked and either
+    // Confirmed or verified Free without a tentative hit.
     [[nodiscard]] static bool coverageVerifies(const OccupancyGridLayout& layout, const DetectedOccupancy& occupancy,
                                                const KeepOutDisc& disc);
 

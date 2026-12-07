@@ -308,16 +308,20 @@ needs a larger, measured radius (#238).
 - **Operator removal**: **Release lost keep-out** in the Robot keep-outs panel,
   after checking the table.
 - **Verified coverage**: a detected map that is `Valid` and current, in the
-  same world frame and grid, with an observation captured after the loss, in
-  which every cell touching the disc is unmasked and either `Confirmed` or `Free`
-  with `verifiedFreeSince` and no tentative hit. A stationary lost robot thus
+  same world frame and grid, with an observation captured after the loss, that
+  covers the whole disc: the disc lies entirely inside the workspace bounds, and
+  every cell touching it is unmasked and either `Confirmed` or `Free` with
+  `verifiedFreeSince` and no tentative hit. A stationary lost robot thus
   hands over to the obstacle layer once its cells confirm, and a lifted robot is
   released once its cells are re-verified free.
 
 A released disc stays released: the world model keeps a lost robot's old pose,
 but only a newer pose creates a disc for that robot again. Partial, stale,
 masked, Unknown (`Unverified`/`Unobservable`), tentative, unverified-Free and
-manual-only coverage release nothing. The detector pipeline
+manual-only coverage release nothing. A disc that crosses a table edge is
+partial coverage too: no cell observes the part beyond the edge, so a robot
+lost near the edge keeps its disc until recovery or operator removal, even when
+every cell on the table is verified. The detector pipeline
 state and the current detected map come from #95 (95b); until then the desktop
 supplies no coverage, so lost discs leave only by recovery or the operator.
 
@@ -394,7 +398,8 @@ the planning grid, so evidence and planning maps share one layout.
   rendered oblique fixture (moving matched robot, approximate-disc leak, missed tag).
 - `micro_robot_planning_tests` (`core`): keep-out growth, retention, recovery,
   operator removal, frame changes, every release and non-release case of coverage,
-  a lost disc whose coverage never becomes valid, the margin counted once in
+  a lost disc whose coverage never becomes valid, discs crossing each table edge
+  that are retained while a centred one is released, the margin counted once in
   segment checks, a static map untouched by discs, and the footprint turning about
   its reference point.
 - `micro_robot_calibration_tests` (`core`): the tabletop projector.

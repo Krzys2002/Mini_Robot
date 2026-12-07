@@ -166,10 +166,17 @@ bool RobotKeepOutTracker::coverageVerifies(const OccupancyGridLayout& layout, co
                                            const KeepOutDisc& disc)
 {
     if (!(occupancy.layout == layout.key()) || occupancy.cells.size() != layout.cellCount()) return false;
+    const double x = disc.centre.x.value, y = disc.centre.y.value, radius = disc.radius.value;
+    // Every point of the disc must lie on the table the map observes. A disc
+    // reaching past a workspace edge has area no cell (and no evidence) covers,
+    // so the robot may still be there: the disc is retained.
+    const auto minimum = layout.bounds().minimum();
+    const auto maximum = layout.bounds().maximum();
+    if (!(x - radius >= minimum.x.value && x + radius <= maximum.x.value && y - radius >= minimum.y.value
+          && y + radius <= maximum.y.value))
+        return false;
     const double cell = layout.cellSize().value;
     const double half = cell / 2.0;
-    const auto minimum = layout.bounds().minimum();
-    const double x = disc.centre.x.value, y = disc.centre.y.value, radius = disc.radius.value;
     const auto columns = static_cast<long long>(layout.columns());
     const auto rows = static_cast<long long>(layout.rows());
     const auto firstColumn = std::max(0LL, static_cast<long long>(std::floor((x - radius - minimum.x.value) / cell)) - 1);
