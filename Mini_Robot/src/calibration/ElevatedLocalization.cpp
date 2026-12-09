@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <numbers>
 #include <set>
 #include <tuple>
 #include <sstream>
@@ -28,17 +29,54 @@ std::string tabletopProfileBinding(const WorkspaceCalibrationProfile& p) {
     auto tabletop=p; tabletop.localization.reset(); tabletop.references.reset();
     return serializeWorkspaceProfile(tabletop);
 }
+bool sameExtrinsicLocation(const ExtrinsicReference& first, const ExtrinsicReference& second, double surfaceHeightMeters)
+{
+    return (first.image.u == second.image.u && first.image.v == second.image.v)
+        || (first.world.x.value == second.world.x.value && first.world.y.value == second.world.y.value
+            && first.heightMeters.value_or(surfaceHeightMeters) == second.heightMeters.value_or(surfaceHeightMeters));
+}
+bool applyRobotCornerGeometry(RobotMount& mount, const RobotCornerGeometry& geometry)
+{
+    const double length = geometry.lengthMeters, width = geometry.widthMeters;
+    if (!finite(length) || !finite(width) || length <= 0 || width <= 0
+        || length > MaximumSurveyEntryMeters || width > MaximumSurveyEntryMeters
+        || !finite(geometry.tagHeadingRadians) || std::abs(geometry.tagHeadingRadians) > std::numbers::pi) return false;
+    const auto onAxis = [](std::optional<double> value, double extent) {
+        return !value || (finite(*value) && *value >= 0 && *value <= extent);
+    };
+    if (!onAxis(geometry.centerXMeters, length) || !onAxis(geometry.centerYMeters, width)
+        || !onAxis(geometry.tagXMeters, length) || !onAxis(geometry.tagYMeters, width)) return false;
+
+    const double forward = geometry.centerXMeters.value_or(length / 2) - geometry.tagXMeters.value_or(length / 2);
+    const double left = geometry.tagYMeters.value_or(width / 2) - geometry.centerYMeters.value_or(width / 2);
+    const double cosine = std::cos(geometry.tagHeadingRadians), sine = std::sin(geometry.tagHeadingRadians);
+    mount.bodyForwardMeters = cosine * forward + sine * left;
+    mount.bodyLeftMeters = -sine * forward + cosine * left;
+    mount.bodyHeadingOffsetRadians = -geometry.tagHeadingRadians;
+    mount.cornerGeometry = geometry;
+    return true;
+}
 std::string validateRobotMounts(const std::vector<RobotMount>& mounts) {
     if (mounts.empty() || mounts.size()>MaximumRobotMounts) return "Configure 1–64 measured robot mounts.";
     std::set<RobotId> ids;
-    for (const auto& m:mounts)
+    for (const auto& m:mounts) {
         if (!ids.insert(m.robotId).second || !finite(m.tagHeightMeters) || m.tagHeightMeters<0
             || !finite(m.bodyForwardMeters) || !finite(m.bodyLeftMeters) || !finite(m.bodyHeadingOffsetRadians)
             || !note(m.revision) || !note(m.measurementMethod))
             return "Mounts require unique RobotIds, measured nonnegative height, finite SI offsets, revision and measurement method.";
+        if (m.cornerGeometry) {
+            RobotMount resolved;
+            if (!applyRobotCornerGeometry(resolved, *m.cornerGeometry)
+                || std::abs(resolved.bodyForwardMeters - m.bodyForwardMeters) > RayTolerance
+                || std::abs(resolved.bodyLeftMeters - m.bodyLeftMeters) > RayTolerance
+                || std::abs(resolved.bodyHeadingOffsetRadians - m.bodyHeadingOffsetRadians) > RayTolerance)
+                return "Robot corner measurements are invalid or do not match the tag-to-body transform.";
+        }
+    }
     return {};
 }
-std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+namespace {
+std::string validateSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k, bool requireChecks) {
     if (!validateIntrinsicCalibration(k).empty()) return "Invalid calibrated intrinsics.";
     if (!finite(s.surfaceHeightMeters) || s.surfaceHeightMeters<0 || !finite(s.boardThicknessMeters)
         || !finite(s.backingThicknessMeters) || s.boardThicknessMeters<0 || s.backingThicknessMeters<0
@@ -51,6 +89,7 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
     std::set<std::tuple<double,double,double>> world;
     std::vector<WorldPoint2D> fit,check;
     for (const auto& p:s.references) {
+        if (p.check && !requireChecks) continue;
         if (!finite(p.image.u) || !finite(p.image.v) || p.image.u<0 || p.image.v<0 || p.image.u>k.width-1
             || p.image.v>k.height-1 || !finite(p.world.x.value) || !finite(p.world.y.value)
             || (p.heightMeters && (!finite(*p.heightMeters) || *p.heightMeters<0))
@@ -59,7 +98,10 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
         (p.check?check:fit).push_back(p.world);
     }
     for (const auto* group:{&fit,&check}) {
-        if (group->size()<4) return "Use at least four Fit and four independently surveyed Check references.";
+        if (group == &check && !requireChecks) break;
+        if (group->size() < MinimumExtrinsicReferencesPerRole)
+            return requireChecks ? "Use at least four Fit and four independently surveyed Check references."
+                                 : "Use at least four measured Fit points to estimate the camera position.";
         double span=0, area=0;
         const auto a=group->front();
         for (const auto b:*group) for (const auto c:*group) {
@@ -68,9 +110,18 @@ std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCal
             span=std::max({span,std::abs(bx),std::abs(by),std::abs(cx),std::abs(cy)});
             area=std::max(area,std::abs(bx*cy-by*cx));
         }
-        if (!finite(area) || span==0 || area<=RayTolerance*span*span) return "Spread Fit and Check references across both world axes.";
+        if (!finite(area) || span==0 || area<=RayTolerance*span*span)
+            return requireChecks ? "Spread Fit and Check references across both world axes."
+                                 : "Spread Fit references across both world axes.";
     }
     return {};
+}
+}
+std::string validateExtrinsicSurvey(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+    return validateSurvey(s,k,true);
+}
+std::string validateCameraSurveyFit(const ExtrinsicSurvey& s, const IntrinsicCalibration& k) {
+    return validateSurvey(s,k,false);
 }
 std::optional<std::array<double,3>> cameraWorldPosition(const ElevatedLocalization& e) {
     if (!rotation(e.worldToCamera)) return {};
@@ -132,8 +183,9 @@ std::string validateElevatedLocalization(const ElevatedLocalization& e, const Wo
 std::string serializeElevatedLocalization(const ElevatedLocalization& e) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(std::numeric_limits<double>::max_digits10);
     const auto& s=e.survey;
-    const bool heights=std::any_of(s.references.begin(),s.references.end(),[](const auto& p){return p.heightMeters.has_value();});
-    o<<"micro_robot_elevated "<<(heights?2:1)<<"\n"<<std::quoted(e.revision)<<' '<<std::quoted(e.tabletopBinding)<<' '
+    const bool cornerMeasurements = std::any_of(e.mounts.begin(), e.mounts.end(), [](const auto& m) { return m.cornerGeometry.has_value(); });
+    const bool heights = cornerMeasurements || std::any_of(s.references.begin(), s.references.end(), [](const auto& p) { return p.heightMeters.has_value(); });
+    o<<"micro_robot_elevated "<<(cornerMeasurements ? 3 : heights ? 2 : 1)<<"\n"<<std::quoted(e.revision)<<' '<<std::quoted(e.tabletopBinding)<<' '
         <<s.surfaceHeightMeters<<' '<<s.boardThicknessMeters<<' '<<s.backingThicknessMeters<<' '<<std::quoted(s.measurementMethod)<<' '
         <<s.maximumReprojectionPixels<<' '<<s.maximumCheckAxisMeters<<'\n';
     for(double v:e.worldToCamera) o<<v<<' ';
@@ -145,8 +197,20 @@ std::string serializeElevatedLocalization(const ElevatedLocalization& e) {
         o<<'\n';
     }
     o<<e.mounts.size()<<'\n';
-    for(const auto& m:e.mounts) o<<m.robotId.value()<<' '<<m.tagHeightMeters<<' '<<m.bodyForwardMeters<<' '<<m.bodyLeftMeters<<' '
-        <<m.bodyHeadingOffsetRadians<<' '<<std::quoted(m.revision)<<' '<<std::quoted(m.measurementMethod)<<'\n';
+    for (const auto& m : e.mounts) {
+        o<<m.robotId.value()<<' '<<m.tagHeightMeters<<' '<<m.bodyForwardMeters<<' '<<m.bodyLeftMeters<<' '
+         <<m.bodyHeadingOffsetRadians<<' '<<std::quoted(m.revision)<<' '<<std::quoted(m.measurementMethod);
+        if (cornerMeasurements) {
+            o<<' '<<m.cornerGeometry.has_value();
+            if (m.cornerGeometry) {
+                const auto& geometry = *m.cornerGeometry;
+                o<<' '<<geometry.lengthMeters<<' '<<geometry.widthMeters<<' '<<geometry.tagHeadingRadians;
+                for (const auto axis : {geometry.centerXMeters, geometry.centerYMeters, geometry.tagXMeters, geometry.tagYMeters})
+                    o<<' '<<axis.has_value()<<' '<<axis.value_or(0);
+            }
+        }
+        o<<'\n';
+    }
     return o.str();
 }
 std::optional<ElevatedLocalization> parseElevatedLocalization(std::string_view text) {
@@ -154,7 +218,7 @@ std::optional<ElevatedLocalization> parseElevatedLocalization(std::string_view t
     std::istringstream in{std::string{text}}; in.imbue(std::locale::classic());
     auto quoted=[&](std::string& s) { in>>std::ws; return in.peek()=='"' && bool(in>>std::quoted(s)); };
     ElevatedLocalization e; auto& s=e.survey; std::string token; int version,flag; double gap; std::size_t count;
-    if (!(in>>token>>version) || token!="micro_robot_elevated" || (version!=1 && version!=2) || !quoted(e.revision) || !quoted(e.tabletopBinding)
+    if (!(in>>token>>version) || token!="micro_robot_elevated" || (version<1 || version>3) || !quoted(e.revision) || !quoted(e.tabletopBinding)
         || !(in>>s.surfaceHeightMeters>>s.boardThicknessMeters>>s.backingThicknessMeters) || !quoted(s.measurementMethod)
         || !(in>>s.maximumReprojectionPixels>>s.maximumCheckAxisMeters)) return {};
     for(double& v:e.worldToCamera) if(!(in>>v)) return {};
@@ -166,7 +230,7 @@ std::optional<ElevatedLocalization> parseElevatedLocalization(std::string_view t
         ExtrinsicReference p;
         if(!(in>>p.image.u>>p.image.v>>p.world.x.value>>p.world.y.value>>flag) || (flag!=0 && flag!=1)) return {};
         p.check=flag;
-        if(version==2) { double height; if(!(in>>flag>>height) || (flag!=0 && flag!=1) || (!flag && height!=0)) return {}; if(flag) p.heightMeters=height; }
+        if(version>=2) { double height; if(!(in>>flag>>height) || (flag!=0 && flag!=1) || (!flag && height!=0)) return {}; if(flag) p.heightMeters=height; }
         s.references.push_back(p);
     }
     if(!(in>>count) || count>MaximumRobotMounts) return {};
@@ -174,7 +238,20 @@ std::optional<ElevatedLocalization> parseElevatedLocalization(std::string_view t
         RobotMount m; std::uint64_t id;
         if(!(in>>id>>m.tagHeightMeters>>m.bodyForwardMeters>>m.bodyLeftMeters>>m.bodyHeadingOffsetRadians)
             || id>std::numeric_limits<std::uint32_t>::max() || !quoted(m.revision) || !quoted(m.measurementMethod)) return {};
-        m.robotId=RobotId{static_cast<std::uint32_t>(id)}; e.mounts.push_back(m);
+        m.robotId=RobotId{static_cast<std::uint32_t>(id)};
+        if (version >= 3) {
+            if (!(in >> flag) || (flag != 0 && flag != 1)) return {};
+            if (flag) {
+                auto& geometry = m.cornerGeometry.emplace();
+                if (!(in >> geometry.lengthMeters >> geometry.widthMeters >> geometry.tagHeadingRadians)) return {};
+                for (auto* axis : {&geometry.centerXMeters, &geometry.centerYMeters, &geometry.tagXMeters, &geometry.tagYMeters}) {
+                    double value;
+                    if (!(in >> flag >> value) || (flag != 0 && flag != 1) || (!flag && value != 0)) return {};
+                    if (flag) *axis = value;
+                }
+            }
+        }
+        e.mounts.push_back(std::move(m));
     }
     in>>std::ws; if(!in.eof()) return {};
     return e;

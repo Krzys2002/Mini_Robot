@@ -2,12 +2,18 @@
 #include "calibration/QtCalibrationProfileStore.hpp"
 #include "app/DesktopController.hpp"
 #include "ui/CalibrationWizard.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/WorkspaceCalibrationDialog.hpp"
+#include "app/WorkspaceCalibrationController.hpp"
+#include "calibration/OpenCvWorkspaceHomographySolver.hpp"
+#include "calibration/QtWorkspaceProfileStore.hpp"
 #include "infrastructure/logging/Logger.hpp"
 #include "simulation/SimulationTransport.hpp"
 #include "ManualBackends.hpp"
 #include "../calibration/CaptureFixtures.hpp"
 #include "../calibration/IntrinsicFixtures.hpp"
+#include "../calibration/HomographyFixtures.hpp"
 
 #include <QApplication>
 #include <QComboBox>
@@ -15,6 +21,14 @@
 #include <QTemporaryDir>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QLineEdit>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTest>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QImage>
 #include <QPixmap>
 #include <QPushButton>
@@ -44,6 +58,15 @@ bool processUntil(const std::function<bool()>& predicate)
         QThread::yieldCurrentThread();
     }
     return predicate();
+}
+void answerCalibrationWarning(QMessageBox::StandardButton answer = QMessageBox::Ok)
+{
+    QTimer::singleShot(0, [answer] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(box, nullptr);
+        ASSERT_EQ(box->icon(), QMessageBox::Warning);
+        box->button(answer)->click();
+    });
 }
 class DeterministicDetector final : public ICalibrationDetector {
 public:
@@ -234,7 +257,21 @@ TEST(CalibrationWizardTest, RemovingSolvedViewKeepsOtherCapturesAndRequiresRecal
     ASSERT_TRUE(f.controller->canSaveProfile());
     EXPECT_TRUE(f.button("calibrationRemove")->isEnabled());
     const auto keptFrame = f.controller->session().views()[1].frame;
-    f.controller->removeView(0);
+    auto* views = f.wizard->findChild<QComboBox*>("calibrationViews");
+    ASSERT_NE(views, nullptr);
+    views->setCurrentIndex(0);
+    QTimer::singleShot(0, [] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_NE(warning, nullptr);
+        EXPECT_TRUE(warning->text().contains("1 captured view"));
+        EXPECT_TRUE(warning->text().contains("dependent calibrations"));
+        warning->button(QMessageBox::Cancel)->click();
+    });
+    f.button("calibrationRemove")->click();
+    EXPECT_EQ(f.controller->session().views().size(), 4U);
+    ASSERT_TRUE(f.controller->profile());
+    answerCalibrationWarning();
+    f.button("calibrationRemove")->click();
     EXPECT_EQ(f.controller->session().state(), CalibrationCaptureState::Collecting);
     ASSERT_EQ(f.controller->session().views().size(), 3U);
     EXPECT_EQ(f.controller->session().views()[0].frame, keptFrame);
@@ -272,7 +309,14 @@ TEST(CalibrationWizardTest, CompletesCaptureAndReviewsAcceptedDetectionsWithoutS
     ASSERT_TRUE(reviewed);
     EXPECT_EQ(reviewed->sequence, 1U);
     EXPECT_EQ(cornerCount, 54U);
-    const auto rendered = fixture.wizard->findChild<QWidget*>(QStringLiteral("calibrationPreview"))->grab().toImage();
+    auto* preview = fixture.wizard->findChild<CameraImageView*>(QStringLiteral("calibrationPreview"));
+    ASSERT_TRUE(preview && preview->hasImage());
+    const auto fit = preview->imageRect();
+    auto* zoom = fixture.button("workspaceImageZoomIn");
+    ASSERT_TRUE(zoom && zoom->isEnabled());
+    zoom->click();
+    EXPECT_GT(preview->imageRect().width(), fit.width());
+    const auto rendered = preview->grab().toImage();
     int greenPixels = 0;
     for (int y = 0; y < rendered.height(); ++y) {
         for (int x = 0; x < rendered.width(); ++x) {
@@ -369,14 +413,20 @@ TEST(CalibrationWizardTest, RemovalRecaptureRestartAndCancelUpdateProgress)
     CaptureFixture fixture;
     fixture.button("calibrationRestart")->click();
     fixture.capture(1);
+    answerCalibrationWarning(QMessageBox::Cancel);
+    fixture.button("calibrationRemove")->click();
+    ASSERT_EQ(fixture.controller->session().views().size(), 1U);
+    answerCalibrationWarning();
     fixture.button("calibrationRemove")->click();
     EXPECT_TRUE(fixture.controller->session().views().empty());
     fixture.capture(2);
     EXPECT_EQ(fixture.controller->session().views().size(), 1U);
+    answerCalibrationWarning();
     fixture.button("calibrationRestart")->click();
     EXPECT_TRUE(fixture.controller->session().views().empty());
     fixture.capture(3);
     fixture.wizard->show();
+    answerCalibrationWarning();
     fixture.wizard->close();
     EXPECT_EQ(fixture.controller->session().state(), CalibrationCaptureState::Cancelled);
     EXPECT_TRUE(fixture.controller->session().views().empty());
@@ -453,6 +503,240 @@ TEST(CalibrationWizardTest, ClosingMainWindowClosesItsCalibrationDialog)
     EXPECT_FALSE(dialog->isVisible());
     EXPECT_EQ(fixture.controller->session().state(), CalibrationCaptureState::Cancelled);
 }
+TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
+{
+    CaptureFixture fixture;
+    fixture.controller->setInput("camera-a", false, true);
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    WorkspaceCalibrationController workspace{std::make_unique<OpenCvWorkspaceHomographySolver>(),
+        std::make_unique<DeterministicUndistorter>(), std::make_unique<QtWorkspaceProfileStore>(directory.path()),
+        fixture.logger.channel("workspace")};
+    SimulationTransport transport;
+    WorldModel world;
+    RobotManager robots{transport, world};
+    DesktopController desktop{robots, world, RobotId{1}, fixture.logger.channel("desktop")};
+    MainWindow window{desktop};
+    window.bindCalibration(*fixture.controller);
+    window.bindWorkspaceCalibration(workspace);
+    window.show();
+
+    EXPECT_FALSE(window.findChild<QPushButton*>("openCalibration")->isEnabled());
+    auto* action = window.findChild<QPushButton*>("openCalibrationUiPreview");
+#ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
+    ASSERT_NE(action, nullptr);
+    action->click();
+    auto* preview = window.findChild<QDialog*>("calibrationUiPreview");
+    ASSERT_NE(preview, nullptr);
+    ASSERT_TRUE(preview->isVisible());
+    auto* tabs = preview->findChild<QTabWidget*>("calibrationPreviewStages");
+    ASSERT_NE(tabs, nullptr);
+    const auto stages = {"Camera", "Workspace", "Tabletop", "Robot", "Surveyed references"};
+    const auto controls = {"calibrationRestart", "workspaceFreeze", "workspaceCalculate",
+                           "estimateExtrinsics", "applyReferenceRegistry"};
+    ASSERT_EQ(tabs->count(), static_cast<int>(stages.size()));
+    for (int index = 0; index < tabs->count(); ++index) {
+        tabs->setCurrentIndex(index);
+        EXPECT_EQ(tabs->tabText(index), QString::fromLatin1(*(stages.begin() + index)));
+        auto* page = tabs->currentWidget();
+        ASSERT_TRUE(page->isVisible());
+        auto* button = page->findChild<QPushButton*>(*(controls.begin() + index));
+        ASSERT_NE(button, nullptr);
+        EXPECT_FALSE(button->isEnabled());
+        button->click();
+    }
+    for (int index : {1, 2}) {
+        tabs->setCurrentIndex(index);
+        auto* page = tabs->currentWidget();
+        auto* transform = page->findChild<QWidget*>("workspaceScroll");
+        ASSERT_NE(transform, nullptr);
+        auto* image = transform->findChild<WorkspaceImageView*>("workspaceImage");
+        ASSERT_NE(image, nullptr);
+        auto* zoom = transform->findChild<QPushButton*>("workspaceImageZoomIn");
+        ASSERT_NE(zoom, nullptr);
+        ASSERT_TRUE(zoom->isEnabled());
+        zoom->click();
+        QApplication::processEvents();
+        QTest::mouseClick(image, Qt::LeftButton, {}, image->rect().center());
+        EXPECT_EQ(image->corners.size(), index == 1 ? 1U : 0U);
+        EXPECT_EQ(image->markers.size(), index == 2 ? 1U : 0U);
+
+        auto* fullScreen = transform->findChild<QPushButton*>("workspaceImageFullScreen");
+        ASSERT_NE(fullScreen, nullptr);
+        fullScreen->click();
+        auto* editorWindow = page->findChild<QDialog*>("workspaceImageFullScreenWindow");
+        ASSERT_NE(editorWindow, nullptr);
+        EXPECT_EQ(image->window(), editorWindow);
+        EXPECT_TRUE(editorWindow->isFullScreen());
+        QTest::keyClick(editorWindow, Qt::Key_Escape);
+        EXPECT_EQ(image->window(), preview);
+
+        auto* clear = transform->findChild<QPushButton*>("workspaceImageSampleReset");
+        ASSERT_NE(clear, nullptr);
+        QTimer::singleShot(0, [] {
+            auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            ASSERT_NE(confirmation, nullptr);
+            EXPECT_TRUE(confirmation->text().contains("1 practice point"));
+            confirmation->button(QMessageBox::Ok)->click();
+        });
+        clear->click();
+        EXPECT_TRUE(image->corners.empty());
+        EXPECT_TRUE(image->markers.empty());
+    }
+    EXPECT_TRUE(tabs->widget(1)->findChild<QLineEdit*>("workspaceWidth")->isReadOnly());
+    auto* workspaceTabs = tabs->widget(1)->findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(workspaceTabs, nullptr);
+    EXPECT_FALSE(workspaceTabs->isTabVisible(1));
+    auto* tabletopTabs = tabs->widget(2)->findChild<QTabWidget*>("tabletopCalibrationTabs");
+    ASSERT_NE(tabletopTabs, nullptr);
+    ASSERT_TRUE(tabletopTabs->tabBar()->isVisible());
+    ASSERT_TRUE(tabletopTabs->isTabVisible(1));
+    EXPECT_EQ(tabletopTabs->tabText(1), "Chessboard capture");
+    ASSERT_TRUE(tabletopTabs->isTabVisible(2));
+    EXPECT_EQ(tabletopTabs->tabText(2), "Camera survey");
+    QTest::mouseClick(tabletopTabs->tabBar(), Qt::LeftButton, {}, tabletopTabs->tabBar()->tabRect(2).center());
+    ASSERT_EQ(tabletopTabs->currentIndex(), 2);
+    auto* survey = tabletopTabs->currentWidget()->findChild<QWidget*>("tabletopCameraSurvey");
+    ASSERT_NE(survey, nullptr);
+    EXPECT_TRUE(survey->isVisible());
+    EXPECT_FALSE(survey->findChild<QPushButton*>("applyCameraSurvey")->isEnabled());
+    EXPECT_TRUE(survey->findChild<QLineEdit*>("extrinsicSurveyMethod")->isReadOnly());
+
+    const auto checkWidths = [preview, tabs](int width) {
+        preview->resize(width, 640);
+        for (int stage = 0; stage < tabs->count(); ++stage) {
+            tabs->setCurrentIndex(stage);
+            SCOPED_TRACE(tabs->tabText(stage).toStdString());
+            auto* page = tabs->currentWidget();
+            auto* sections = page->findChild<QTabWidget*>();
+            const int sectionCount = sections ? sections->count() : 1;
+            for (int section = 0; section < sectionCount; ++section) {
+                if (sections) {
+                    if (!sections->isTabVisible(section)) continue;
+                    sections->setCurrentIndex(section);
+                }
+                QApplication::processEvents();
+                SCOPED_TRACE(sections ? sections->tabText(section).toStdString() : "");
+                EXPECT_LE(preview->width(), width);
+                for (auto* scroll : page->findChildren<QScrollArea*>()) {
+                    if (scroll->isVisible()) EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+                }
+            }
+        }
+    };
+    checkWidths(940);
+    auto largeFont = preview->font();
+    largeFont.setPointSize(16);
+    preview->setFont(largeFont);
+    checkWidths(760);
+
+    EXPECT_FALSE(fixture.controller->profile());
+    EXPECT_TRUE(fixture.controller->session().views().empty());
+    EXPECT_FALSE(workspace.draftProfile());
+    EXPECT_FALSE(workspace.draftBounds());
+    preview->close();
+    EXPECT_FALSE(window.findChild<QPushButton*>("openCalibration")->isEnabled());
+#else
+    EXPECT_EQ(action, nullptr);
+#endif
+}
+TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabletopAndRobot)
+{
+    CaptureFixture fixture;
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    WorkspaceCalibrationController workspace{std::make_unique<OpenCvWorkspaceHomographySolver>(),
+        std::make_unique<DeterministicUndistorter>(), std::make_unique<QtWorkspaceProfileStore>(directory.path()),
+        fixture.logger.channel("workspace")};
+    QObject::connect(fixture.controller.get(), &CalibrationController::changed, &workspace, [&] {
+        workspace.setInput(fixture.controller->profile(), true);
+    });
+    SimulationTransport transport;
+    WorldModel world;
+    RobotManager robots{transport, world};
+    DesktopController desktop{robots, world, RobotId{1}, fixture.logger.channel("desktop")};
+    MainWindow window{desktop};
+    window.bindCalibration(*fixture.controller);
+    window.bindWorkspaceCalibration(workspace);
+    window.show();
+    const auto button = [&window](const char* name) { return window.findChild<QPushButton*>(name); };
+    button("openCalibration")->click();
+    auto* camera = window.findChild<CalibrationWizard*>();
+    auto* dialog = window.findChild<WorkspaceCalibrationDialog*>();
+    ASSERT_NE(camera, nullptr);
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_EQ(window.findChild<QDialog*>("calibrationChooser"), nullptr);
+    EXPECT_FALSE(dialog->isVisible());
+    EXPECT_FALSE(button("cameraCalibrationNext")->isEnabled());
+
+    fixture.controller->restart();
+    fixture.capture(1); fixture.capture(2); fixture.capture(3);
+    fixture.controller->finish();
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->busy(); }));
+    ASSERT_TRUE(fixture.controller->pendingResult());
+    EXPECT_FALSE(fixture.controller->profile());
+    ASSERT_TRUE(button("cameraCalibrationNext")->isEnabled());
+    button("cameraCalibrationNext")->click();
+    EXPECT_FALSE(camera->isVisible());
+    ASSERT_TRUE(fixture.controller->profile());
+    ASSERT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->stage(), WorkspaceCalibrationDialog::Stage::Workspace);
+    EXPECT_FALSE(button("workspaceCalibrationNext")->isEnabled());
+
+    dialog->close();
+    button("openCalibration")->click();
+    auto* chooser = window.findChild<QDialog*>("calibrationChooser");
+    ASSERT_NE(chooser, nullptr);
+    EXPECT_TRUE(button("chooseCameraCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
+    button("chooseWorkspaceCalibration")->click();
+
+    workspace.configure("table-A", 1, 0.6, 0.4, 0.2);
+    auto frame = std::make_shared<Frame>(*captureFrame(10));
+    frame->capturedAt = MonotonicClock::now();
+    workspace.receiveFrame(frame);
+    button("workspaceFreeze")->click();
+    ASSERT_TRUE(processUntil([&] { return !workspace.busy(); }));
+    for (const auto& point : homographyInput().fitPoints) workspace.selectCorner(point.image);
+    ASSERT_TRUE(button("workspaceCalibrationNext")->isEnabled());
+    const auto screenshot = qEnvironmentVariable("MICRO_ROBOT_GUIDED_CALIBRATION_SCREENSHOT");
+    if (!screenshot.isEmpty()) EXPECT_TRUE(dialog->grab().save(screenshot + "-workspace.png"));
+    button("workspaceCalibrationNext")->click();
+    ASSERT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->stage(), WorkspaceCalibrationDialog::Stage::Tabletop);
+    ASSERT_TRUE(workspace.boundaryConfirmed());
+    EXPECT_FALSE(workspace.profile());
+    EXPECT_FALSE(button("workspaceCalibrationNext")->isEnabled());
+    button("workspaceCalculate")->click();
+    ASSERT_TRUE(processUntil([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.draftProfile()) << workspace.message().toStdString();
+    const auto* review = dialog->findChild<QLabel*>("workspaceMessage");
+    ASSERT_NE(review, nullptr);
+    ASSERT_TRUE(processUntil([&] { return review->height() >= review->heightForWidth(review->width()); }));
+    if (!screenshot.isEmpty()) EXPECT_TRUE(dialog->grab().save(screenshot + "-tabletop.png"));
+    EXPECT_FALSE(workspace.profile());
+    ASSERT_TRUE(button("workspaceCalibrationNext")->isEnabled());
+    button("workspaceCalibrationNext")->click();
+    ASSERT_TRUE(workspace.profile());
+    EXPECT_FALSE(dialog->isVisible());
+    auto* robot = window.findChild<QDialog*>("robotCalibration");
+    ASSERT_NE(robot, nullptr);
+    EXPECT_TRUE(robot->isVisible());
+    EXPECT_FALSE(button("robotCalibrationNext")->isEnabled());
+    EXPECT_EQ(window.findChild<QDialog*>("otherCalibration"), nullptr);
+
+    robot->close();
+    button("openCalibration")->click();
+    EXPECT_TRUE(button("chooseTabletopCalibration")->isEnabled());
+    EXPECT_TRUE(button("chooseRobotCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
+    fixture.controller->setInput("camera-b", true, true);
+    EXPECT_FALSE(button("chooseWorkspaceCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
+}
 TEST(CalibrationWizardTest, StaleAndOutOfOrderFramesCannotBeCaptured)
 {
     CaptureFixture fixture;
@@ -500,6 +784,65 @@ TEST(CalibrationWizardTest, DesktopRoutesActualFramesAndStopInvalidatesCalibrati
     desktop.shutdown();
 }
 
+TEST(CalibrationProfileUiTest, NamedFileDialogsSaveAndLoadCameraProfile)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    ASSERT_TRUE(QDir(directory.path()).mkdir("field records"));
+    CaptureFixture fixture{{}, directory.filePath("automatic")};
+    fixture.controller->restart();
+    fixture.capture(1); fixture.capture(2); fixture.capture(3);
+    fixture.controller->finish();
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->busy(); }));
+    ASSERT_TRUE(fixture.controller->profile());
+    const auto calibration = *fixture.controller->profile();
+    const auto file = directory.filePath(QStringLiteral("field records/camera żółć.intrinsics"));
+
+    struct UseWidgetFileDialog {
+        const bool previous = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        UseWidgetFileDialog() { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs); }
+        ~UseWidgetFileDialog() { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous); }
+    } useWidgetFileDialog;
+    auto select = [](const QString& path, QFileDialog::AcceptMode mode) {
+        QTimer::singleShot(0, [path, mode] {
+            auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            ASSERT_NE(picker, nullptr);
+            EXPECT_EQ(picker->acceptMode(), mode);
+            picker->setDirectory(QFileInfo(path).absolutePath());
+            picker->selectFile(QFileInfo(path).fileName());
+            static_cast<QDialog*>(picker)->accept();
+        });
+    };
+    ASSERT_TRUE(fixture.button("calibrationSaveFile")->isEnabled());
+    select(directory.filePath(QStringLiteral("field records/camera żółć")), QFileDialog::AcceptSave);
+    fixture.button("calibrationSaveFile")->click();
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
+    EXPECT_TRUE(QFileInfo::exists(file));
+    EXPECT_TRUE(fixture.controller->profileMessage().contains(file));
+
+    // The explicit export remains separate from the automatic camera lookup.
+    fixture.controller->setInput("camera-a", false, true);
+    fixture.controller->setInput("camera-a", true, true);
+    fixture.frame(4);
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
+    EXPECT_FALSE(fixture.controller->profile());
+    select(file, QFileDialog::AcceptOpen);
+    fixture.button("calibrationLoadFile")->click();
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
+    ASSERT_TRUE(fixture.controller->profile());
+    EXPECT_EQ(fixture.controller->profile()->cameraMatrix, calibration.cameraMatrix);
+
+    auto different = calibration;
+    different.sourceId = "another-camera";
+    QtCalibrationProfileStore store(directory.path());
+    const auto incompatible = directory.filePath("incompatible.intrinsics");
+    ASSERT_TRUE(store.saveFile(incompatible.toStdString(), different).empty());
+    fixture.controller->reloadProfile(incompatible);
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
+    EXPECT_TRUE(fixture.controller->profileMessage().contains("rejected"));
+    ASSERT_TRUE(fixture.controller->profile());
+    EXPECT_EQ(fixture.controller->profile()->sourceId, calibration.sourceId);
+}
 TEST(CalibrationProfileUiTest, SavesCalculatedProfileAndReloadsAfterControllerRestart)
 {
     QTemporaryDir directory;
@@ -512,6 +855,7 @@ TEST(CalibrationProfileUiTest, SavesCalculatedProfileAndReloadsAfterControllerRe
         ASSERT_TRUE(processUntil([&] { return !fixture.controller->busy(); }));
         ASSERT_TRUE(fixture.controller->result());
         ASSERT_TRUE(fixture.button("calibrationSaveProfile")->isEnabled());
+        answerCalibrationWarning();
         fixture.button("calibrationSaveProfile")->click();
         ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
         EXPECT_TRUE(fixture.controller->profileMessage().contains(QStringLiteral("saved")));

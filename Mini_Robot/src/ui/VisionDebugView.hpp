@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/CalibrationImageView.hpp"
 #include "vision/VisionDebugFrame.hpp"
 #include "vision/MetricObservation.hpp"
 
@@ -9,33 +10,34 @@
 #include <vector>
 
 class QPlainTextEdit;
-class QMouseEvent;
 namespace micro_robot {
 class VisionController;
 // GUI-thread presentation only. Paints one immutable, matched raw-frame/overlay
 // snapshot; QImage borrows its retained storage only during painting.
-class VisionOverlay final : public QWidget {
+class VisionOverlay final : public CameraImageView {
     Q_OBJECT
 public:
     explicit VisionOverlay(QWidget* parent = nullptr);
     void present(VisionDebugFramePtr preview);
     void setPathOverlay(std::vector<ImagePoint> rawImagePoints);
+    void appendPathStroke(ImagePoint rawImagePoint);
     void setPathOverlayVisible(bool visible);
+    QCheckBox* createMarkerToggle(QWidget* parent);
     [[nodiscard]] VisionDebugFramePtr preview() const { return preview_; }
-    [[nodiscard]] QRectF imageRect() const;
-    // Detector coordinates address pixel centers; QImage's rectangle addresses
-    // pixel edges. Include the half-pixel offset under the same uniform scale.
     [[nodiscard]] QPointF imageToView(ImagePoint point) const;
 signals:
-    void paintCompleted(micro_robot::Duration duration);
-    void imagePicked(double u, double v);
+    void strokeMoved(QPointF position);
+    void strokeReleased(QPointF position);
 protected:
-    void paintEvent(QPaintEvent*) override;
-    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void paintImageOverlay(QPainter&) override;
 private:
     VisionDebugFramePtr preview_;
     std::vector<ImagePoint> pathOverlay_;
+    std::vector<ImagePoint> pathStroke_;
     bool pathOverlayVisible_{true};
+    bool markersVisible_{true};
 };
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT

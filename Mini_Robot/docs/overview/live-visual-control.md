@@ -64,9 +64,16 @@ only for a fresh preview matching the active camera, resolution, calibration
 revision and workspace, with a registered selected robot and both image mapping
 adapters installed. Each accepted click then uses the same guards as goal
 mapping and stores only a `WorldPoint2D` in metres in the Qt-free `MetricPath`
-model. Points outside the calibrated travel bounds are rejected. Aspect-fit
-resizes and widget scaling change only the view, never the stored path. The
-preview instruction explains waypoint clicks while path editing is active.
+model. Points outside the calibrated travel bounds are rejected. Drag with the
+left mouse button to sketch a continuous stroke. On release the editor smooths
+the interior samples, keeps the endpoints and drops interior waypoints that are
+less than 2 cm from the previous waypoint or the endpoint. Leaving the valid
+preview or travel bounds ends the stroke at its last valid sample.
+
+The embedded preview fills the available width. Its height follows the current
+frame's aspect ratio as the window is resized or the camera format changes.
+Select **Full screen** to enlarge the same preview and path controls, then press
+**Esc** or select **Exit full screen** to return. The path coordinates stay in metres.
 
 When editing an existing path in the same scope, **Draw path** starts from a copy
 of the finished path. **Undo waypoint** removes the last draft point. **Clear
@@ -77,8 +84,8 @@ camera source, resolution, workspace frame or calibration revision changes
 discard both paths. The derived raw-pixel overlay is recomputed only after path
 edits or scope changes and is hidden while preview metadata is invalid or stale.
 It uses the inverse workspace homography and injected OpenCV lens-distortion
-adapter. This feature edits and displays geometry only: it does not smooth,
-execute, persist across application restarts or issue motion commands.
+adapter. Paths are for editing and display during the current session. Robot
+motion still uses the separate point-target controls.
 
 The panel retains its original constructor and `presentPreview` entry point.
 Automation can identify controls by `pathEditorBegin`, `pathEditorUndo`,

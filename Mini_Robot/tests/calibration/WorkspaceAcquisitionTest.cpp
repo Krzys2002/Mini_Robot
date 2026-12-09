@@ -2,6 +2,7 @@
 #include "calibration/WorkspaceProfile.hpp"
 #include "HomographyFixtures.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <numbers>
 using namespace micro_robot;
 using namespace micro_robot::test;
@@ -40,6 +41,144 @@ TEST(WorkspaceAcquisitionTest, ExplicitAnchorOrientationAndReversalsDetermineEve
     p=board(); p.columnAngle=Radians{std::numeric_limits<double>::quiet_NaN()};
     EXPECT_FALSE(generateWorkspaceBoard(p).error.empty());
 }
+TEST(WorkspaceAcquisitionTest, SurveyReuseChoosesOneRetainedPointAndRequiresAnIndependentCheckAnchor)
+{
+    auto input = homographyInput();
+    WorkspaceAcquisitionRecord record{"survey", input.profile, {}, {}};
+    std::uint64_t nextId = 1;
+    auto addPlacement = [&](bool check, bool measured) {
+        auto placement = board();
+        placement.id = record.placements.size() + 1;
+        placement.frameSequence = placement.id;
+        placement.anchorIndex = 3;
+        placement.included.assign(placement.detected.size(), false);
+        if (measured) {
+            placement.surfaceElevationMeters = .005;
+            placement.elevationMethod = "Measured with height gauge";
+        }
+        for (const auto index : {6U, 3U, 2U}) {
+            placement.included[index] = true;
+            record.references.push_back({nextId++, generateWorkspaceBoard(placement).points[index], check, false,
+                WorkspaceBoardSource{placement.id, index}});
+        }
+        record.placements.push_back(std::move(placement));
+    };
+    addPlacement(false, true);
+    addPlacement(true, true);
+    addPlacement(false, false);
+    addPlacement(true, true);
+    record.placements.back().relativeReferenceId = 1;
+    auto points = tabletopSurveyCandidates(record);
+    ASSERT_EQ(points.size(), 2U);
+    EXPECT_FALSE(points[0].check);
+    EXPECT_EQ(points[0].image.u, record.references[2].point.image.u);
+    EXPECT_TRUE(points[1].check);
+    EXPECT_EQ(points[1].image.u, record.references[4].point.image.u);
+    EXPECT_EQ(points[1].heightMeters, .005);
+
+    const auto withSharedHeight = tabletopSurveyCandidates(record, .012);
+    ASSERT_EQ(withSharedHeight.size(), 3U);
+    EXPECT_EQ(withSharedHeight[0].heightMeters, .005);
+    EXPECT_EQ(withSharedHeight[1].heightMeters, .005);
+    EXPECT_TRUE(withSharedHeight[1].check);
+    EXPECT_EQ(withSharedHeight[2].heightMeters, .012);
+    EXPECT_FALSE(withSharedHeight[2].check);
+    EXPECT_FALSE(record.placements[2].surfaceElevationMeters);
+    EXPECT_EQ(tabletopSurveyCandidates(record, -.012).size(), 2U);
+
+    // A Check candidate from a mixed role placement is held back even if its own corner is labelled Check.
+    record.references[3].check = false;
+    points = tabletopSurveyCandidates(record);
+    ASSERT_EQ(points.size(), 2U);
+    EXPECT_FALSE(points[1].check);
+    EXPECT_EQ(points[1].image.u, record.references[3].point.image.u);
+
+    record.references[3].check = true;
+    record.references[4].point.world.x.value += .001;
+    EXPECT_EQ(tabletopSurveyCandidates(record).size(), 1U);
+    // Two groups recorded from the exact same frame cannot independently provide Fit and Check.
+    record.placements[1].frameSequence = record.placements[0].frameSequence;
+    EXPECT_TRUE(tabletopSurveyCandidates(record).empty());
+}
+TEST(WorkspaceAcquisitionTest, SurveyImportPrioritizesZeroHeightCornersAndLimitsEachRole)
+{
+    auto profile = homographyInput().profile;
+    profile.boundary = WorkspaceBoundary{{{50, 50}, {800, 50}, {800, 530}, {50, 530}}};
+    std::vector<ExtrinsicReference> candidates;
+    for (bool check : {false, true}) {
+        for (int i = 0; i < 10; ++i) {
+            const auto y = check ? .2 : .1;
+            candidates.push_back({{100.0 + i * 10, y * 1000}, {Meters{.02 * i}, Meters{y}}, check, .012});
+        }
+    }
+    const auto selection = selectTabletopSurveyImport(profile, candidates, {}, .012);
+    ASSERT_EQ(selection.boundaryCount, WorkspaceCornerCount);
+    ASSERT_EQ(selection.points.size(), 12U);
+    const auto corners = workspaceCorners(profile.bounds);
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        EXPECT_FALSE(selection.points[i].check);
+        EXPECT_EQ(selection.points[i].heightMeters, 0.0);
+        EXPECT_DOUBLE_EQ(selection.points[i].world.x.value, corners[i].x.value);
+        EXPECT_DOUBLE_EQ(selection.points[i].world.y.value, corners[i].y.value);
+        EXPECT_DOUBLE_EQ(selection.points[i].image.u, (*profile.boundary)[i].u);
+        EXPECT_DOUBLE_EQ(selection.points[i].image.v, (*profile.boundary)[i].v);
+    }
+    for (std::size_t i = 4; i < selection.points.size(); ++i) {
+        EXPECT_EQ(selection.points[i].check, i >= 6);
+        EXPECT_EQ(selection.points[i].heightMeters, .012);
+        for (std::size_t j = 0; j < i; ++j)
+            EXPECT_FALSE(sameExtrinsicLocation(selection.points[i], selection.points[j], .012));
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+        EXPECT_DOUBLE_EQ(selection.points[6 + i].image.u, candidates[10 + i].image.u);
+    EXPECT_TRUE(selectTabletopSurveyImport(profile, candidates, selection.points, .012).points.empty());
+}
+
+TEST(WorkspaceAcquisitionTest, SurveyImportHoldsOutWholeMeasuredCapturesAndPreservesTheirRolesOnReimport)
+{
+    WorkspaceAcquisitionRecord record{"survey", homographyInput().profile, {}, {}};
+    std::uint64_t referenceId = 1;
+    for (int index = 0; index < 5; ++index) {
+        auto placement = board();
+        placement.id = placement.frameSequence = index + 1;
+        placement.anchor = {Meters{.15 * index}, Meters{.1}};
+        for (auto& pixel : placement.detected) pixel.u += index * 190;
+        placement.included.assign(placement.detected.size(), false);
+        const auto generated = generateWorkspaceBoard(placement, record.profile.bounds);
+        ASSERT_TRUE(generated.error.empty());
+        for (const auto corner : {0U, 8U, 45U, 53U}) {
+            placement.included[corner] = true;
+            record.references.push_back({referenceId++, generated.points[corner], false, false,
+                WorkspaceBoardSource{placement.id, corner}});
+        }
+        record.placements.push_back(std::move(placement));
+    }
+
+    const auto fitCandidates = tabletopSurveyCandidates(record, .012);
+    ASSERT_EQ(fitCandidates.size(), 5U);
+    const std::vector<ExtrinsicReference> fit{fitCandidates[0], fitCandidates[1]};
+    EXPECT_TRUE(tabletopSurveyHeldOutCandidates(record, {}, fit).empty());
+    const auto checkCandidates = tabletopSurveyHeldOutCandidates(record, .012, fit);
+    ASSERT_EQ(checkCandidates.size(), 9U);
+    EXPECT_TRUE(std::all_of(checkCandidates.begin(), checkCandidates.end(), [](const auto& point) {
+        return point.check && point.heightMeters == .012 && point.image.u >= 480;
+    }));
+    const auto selected = selectTabletopSurveyImport(record.profile, checkCandidates, fit, .012);
+    ASSERT_EQ(selected.points.size(), 6U);
+    const auto remainingFit = tabletopSurveyCandidates(record, .012, selected.points);
+    EXPECT_LE(remainingFit.size(), 3U);
+    EXPECT_TRUE(std::none_of(record.references.begin(), record.references.end(), [](const auto& point) { return point.check; }));
+
+    // A corrected pixel is still linked to its original Fit capture.
+    record.references.front().point.image.u += .5;
+    auto correctedFit = fit;
+    correctedFit.front().image = record.references.front().point.image;
+    EXPECT_EQ(tabletopSurveyHeldOutCandidates(record, .012, correctedFit).size(), 9U);
+
+    record.placements[0].relativeReferenceId = 1;
+    EXPECT_TRUE(tabletopSurveyHeldOutCandidates(record, .012, correctedFit).empty());
+}
+
 TEST(WorkspaceAcquisitionTest, Inclusive1525LocationLatticeUsesReviewedOverlappingPlacements)
 {
     auto profile=homographyInput().profile;

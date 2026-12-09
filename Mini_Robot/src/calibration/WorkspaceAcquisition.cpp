@@ -7,6 +7,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -131,6 +132,196 @@ std::string validateWorkspaceAcquisition(const WorkspaceAcquisitionRecord& recor
     }
     return validateWorkspaceHomographyInput({record.profile,std::move(fit),std::move(check)});
 }
+
+namespace {
+using SurveyReferenceGroups = std::map<std::uint64_t, std::vector<const WorkspaceReference*>>;
+auto groupSurveyReferences(const WorkspaceAcquisitionRecord& record)
+{
+    SurveyReferenceGroups groups;
+    for (const auto& reference : record.references)
+        if (reference.source) groups[reference.source->placementId].push_back(&reference);
+    return groups;
+}
+
+auto surveyFrameCounts(const WorkspaceAcquisitionRecord& record, const SurveyReferenceGroups& groups)
+{
+    std::map<std::pair<std::uint64_t, std::int64_t>, std::size_t> counts;
+    for (const auto& placement : record.placements)
+        if (groups.contains(placement.id))
+            ++counts[{placement.frameSequence, placement.capturedTicksNanoseconds}];
+    return counts;
+}
+
+std::optional<double> surveyPlacementHeight(const WorkspaceBoardPlacement& placement, std::optional<double> sharedHeight)
+{
+    const auto height = placement.surfaceElevationMeters ? placement.surfaceElevationMeters : sharedHeight;
+    if (!height || !std::isfinite(*height) || *height < 0 ||
+        (placement.surfaceElevationMeters && placement.elevationMethod.empty())) return {};
+    return height;
+}
+
+bool boardContainsPixel(const WorkspaceBoardPlacement& placement,
+                        const std::vector<const WorkspaceReference*>& retained, ImageCorner image)
+{
+    const auto matches = [image](const auto& pixel) { return pixel.u == image.u && pixel.v == image.v; };
+    return std::any_of(placement.detected.begin(), placement.detected.end(), matches)
+        || std::any_of(retained.begin(), retained.end(), [&](const auto* ref) { return matches(ref->point.image); });
+}
+}
+
+std::vector<ExtrinsicReference> tabletopSurveyCandidates(
+    const WorkspaceAcquisitionRecord& record, std::optional<double> measuredSharedHeight,
+    const std::vector<ExtrinsicReference>& existingSurvey)
+{
+    const auto byPlacement = groupSurveyReferences(record);
+    const auto placementsPerFrame = surveyFrameCounts(record, byPlacement);
+    std::vector<ExtrinsicReference> points;
+    for (const auto& placement : record.placements) {
+        const auto group = byPlacement.find(placement.id);
+        const auto height = surveyPlacementHeight(placement, measuredSharedHeight);
+        if (group == byPlacement.end() || !height ||
+            placementsPerFrame.at({placement.frameSequence, placement.capturedTicksNanoseconds}) != 1)
+            continue;
+
+        const auto& references = group->second;
+        const WorkspaceReference* firstFit = nullptr;
+        const WorkspaceReference* checkAnchor = nullptr;
+        for (const auto* reference : references) {
+            const auto corner = reference->source->cornerIndex;
+            if (!reference->check && (!firstFit || corner < firstFit->source->cornerIndex))
+                firstFit = reference;
+            if (reference->check && corner == placement.anchorIndex &&
+                reference->point.world.x.value == placement.anchor.x.value &&
+                reference->point.world.y.value == placement.anchor.y.value)
+                checkAnchor = reference;
+        }
+        if (firstFit && std::any_of(existingSurvey.begin(), existingSurvey.end(), [&](const auto& point) {
+            return point.check && boardContainsPixel(placement, references, point.image);
+        })) continue;
+        if (const auto* selected = firstFit ? firstFit : (placement.relativeReferenceId ? nullptr : checkAnchor); selected)
+            points.push_back({selected->point.image, selected->point.world, selected->check, height});
+    }
+    return points;
+}
+
+std::vector<ExtrinsicReference> tabletopSurveyHeldOutCandidates(
+    const WorkspaceAcquisitionRecord& record, std::optional<double> measuredSharedHeight,
+    const std::vector<ExtrinsicReference>& survey)
+{
+    constexpr std::size_t MaximumChecksPerBoard = 3;
+    const auto byPlacement = groupSurveyReferences(record);
+    const auto hasFitDependency = std::any_of(record.placements.begin(), record.placements.end(), [&](const auto& placement) {
+        if (!placement.relativeReferenceId) return false;
+        const auto group = byPlacement.find(placement.id);
+        return group != byPlacement.end() && std::any_of(survey.begin(), survey.end(), [&](const auto& point) {
+            return !point.check && boardContainsPixel(placement, group->second, point.image);
+        });
+    });
+    // A selected Fit from a relative board may depend on another board in this dataset.
+    if (hasFitDependency) return {};
+
+    const auto placementsPerFrame = surveyFrameCounts(record, byPlacement);
+    std::vector<ExtrinsicReference> points;
+    for (const auto& placement : record.placements) {
+        const auto group = byPlacement.find(placement.id);
+        const auto height = surveyPlacementHeight(placement, measuredSharedHeight);
+        if (group == byPlacement.end() || !height || placement.relativeReferenceId ||
+            placementsPerFrame.at({placement.frameSequence, placement.capturedTicksNanoseconds}) != 1 ||
+            std::any_of(survey.begin(), survey.end(), [&](const auto& point) {
+                return boardContainsPixel(placement, group->second, point.image);
+            }))
+            continue;
+        if (std::any_of(group->second.begin(), group->second.end(), [](const auto* reference) { return reference->check; }))
+            continue;
+
+        const auto generated = generateWorkspaceBoard(placement, record.profile.bounds);
+        if (!generated.error.empty()) continue;
+        std::vector<ExtrinsicReference> corners;
+        for (const auto* reference : group->second) {
+            const auto corner = reference->source->cornerIndex;
+            const auto& original = generated.points[corner];
+            const auto& point = reference->point;
+            if (point.image.u == original.image.u && point.image.v == original.image.v &&
+                point.world.x.value == original.world.x.value && point.world.y.value == original.world.y.value)
+                corners.push_back({point.image, point.world, true, height});
+        }
+
+        // Cover the held-out board instead of taking neighbouring corners from one row.
+        std::vector<ExtrinsicReference> chosen;
+        while (!corners.empty() && chosen.size() < MaximumChecksPerBoard) {
+            const auto separation = [&](const ExtrinsicReference& candidate) {
+                double nearest = std::numeric_limits<double>::infinity();
+                for (const auto& point : chosen)
+                    nearest = std::min(nearest, std::hypot(candidate.world.x.value - point.world.x.value,
+                                                           candidate.world.y.value - point.world.y.value));
+                return nearest;
+            };
+            const auto best = std::max_element(corners.begin(), corners.end(),
+                [&](const auto& a, const auto& b) { return separation(a) < separation(b); });
+            chosen.push_back(*best);
+            corners.erase(best);
+        }
+        points.insert(points.end(), chosen.begin(), chosen.end());
+    }
+    return points;
+}
+
+TabletopSurveyImport selectTabletopSurveyImport(
+    const WorkspaceCalibrationProfile& profile, const std::vector<ExtrinsicReference>& boardCandidates,
+    const std::vector<ExtrinsicReference>& existing, double surfaceHeightMeters)
+{
+    constexpr std::size_t randomTailCount = 2;
+    constexpr auto fixedCount = TabletopSurveyImportPointsPerRole - randomTailCount;
+    TabletopSurveyImport result;
+    auto used = existing;
+    const auto sameLocation = [surfaceHeightMeters](const auto& a, const auto& b) {
+        return sameExtrinsicLocation(a, b, surfaceHeightMeters);
+    };
+    const auto remainingCapacity = [&] {
+        return MaximumExtrinsicReferences - std::min(MaximumExtrinsicReferences, used.size());
+    };
+    const auto countRole = [&](bool check) {
+        return static_cast<std::size_t>(std::count_if(used.begin(), used.end(),
+            [check](const auto& point) { return point.check == check; }));
+    };
+
+    if (profile.boundary) {
+        const auto corners = workspaceCorners(profile.bounds);
+        auto fits = countRole(false);
+        for (std::size_t i = 0; i < corners.size() && fits < TabletopSurveyImportPointsPerRole && remainingCapacity(); ++i) {
+            const ExtrinsicReference point{(*profile.boundary)[i], corners[i], false, 0.0};
+            if (std::any_of(used.begin(), used.end(), [&](const auto& other) { return sameLocation(point, other); })) continue;
+            used.push_back(point);
+            result.points.push_back(point);
+            ++fits;
+        }
+        result.boundaryCount = result.points.size();
+    }
+
+    for (const bool check : {false, true}) {
+        const auto current = countRole(check);
+        if (current >= TabletopSurveyImportPointsPerRole || !remainingCapacity()) continue;
+        auto unique = used;
+        std::vector<ExtrinsicReference> eligible;
+        for (const auto& point : boardCandidates) {
+            if (point.check != check ||
+                std::any_of(unique.begin(), unique.end(), [&](const auto& other) { return sameLocation(point, other); }))
+                continue;
+            unique.push_back(point);
+            eligible.push_back(point);
+        }
+        const auto take = std::min({eligible.size(), remainingCapacity(), TabletopSurveyImportPointsPerRole - current});
+        if (take < eligible.size()) {
+            const auto keep = current < fixedCount ? std::min(take, fixedCount - current) : 0;
+            std::mt19937 generator{std::random_device{}()};
+            std::shuffle(eligible.begin() + static_cast<std::ptrdiff_t>(keep), eligible.end(), generator);
+        }
+        used.insert(used.end(), eligible.begin(), eligible.begin() + static_cast<std::ptrdiff_t>(take));
+        result.points.insert(result.points.end(), eligible.begin(), eligible.begin() + static_cast<std::ptrdiff_t>(take));
+    }
+    return result;
+}
+
 std::string serializeWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record)
 {
     if (auto error = validateWorkspaceAcquisition(record); !error.empty()) throw std::invalid_argument(error);

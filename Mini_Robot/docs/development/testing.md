@@ -601,13 +601,13 @@ and plane/height/extrapolation limits.
 
 `ElevatedLocalizationTest.*` covers pure ray/pose validation, signed z=0/H equivalence, homogeneous scaling, strict v4 migration/binding and invalid geometry. `ElevatedMetricObservationTest.*` uses independent analytic oblique pixel construction for near/far/edge/interior locations, measured 30/50/70 mm heights and rotated/off-centre mounts. `OpenCvExtrinsicsTest.*` tests real IPPE estimation from an elevated surface, held-out errors, ambiguity, bounded surveys and once-only corner undistortion with multiple heights. `ElevatedLocalizationUiTest.*` covers worker execution, explicit draft activation/save, immutable v3 sidecars, mounting revisions, survey import and late-result/tracking fences.
 
-Run core and host presets; select these suites with `ctest --preset macos -R 'Elevated|OpenCvExtrinsics' --output-on-failure`. Set `MICRO_ROBOT_ELEVATED_SCREENSHOT=/path/to/dialog.png` when running `micro_robot_tests --gtest_filter=ElevatedLocalizationUiTest.SurveyImportRejectsUnconfirmedMalformedAndOverCapacityRowsAtomically` to inspect the offscreen narrow-window layout. This is software evidence, not native-camera/display or physical ±5 mm acceptance. See [operator/model contracts](../overview/elevated-localization.md) and #224/#63; all new physical checks remain NOT RUN.
+Run core and host presets; select these suites with `ctest --preset macos -R 'Elevated|OpenCvExtrinsics' --output-on-failure`. Set `MICRO_ROBOT_ELEVATED_SCREENSHOT=/path/to/dialog.png` when running `micro_robot_tests --gtest_filter=ElevatedLocalizationUiTest.SurveyPointListValidatesAndKeepsPendingEntriesOutOfEstimation` to inspect the offscreen narrow-window layout. This is software evidence, not native-camera/display or physical ±5 mm acceptance. See [operator/model contracts](../overview/elevated-localization.md) and #224/#63; all new physical checks remain NOT RUN.
 
 ## Surveyed references and monitoring (#271)
 
 `ReferenceMarkersTest.*` and `ReferenceMonitorTest.*` cover registry roles/conflicts, measured 3D heights, outside-travel support, image conditioning, bounds/capacity, uncertainty/revisions, v5/legacy migration, occlusion/outliers and translated/rotated placement inconsistency with cadence/persistence/latching. `OpenCvReferenceMarkersTest.*` exercises real native undistortion, mixed-height SQPnP, decoded corner rotation and robot withholding. `ReferenceWorkflowTest.*` exercises the existing vision/calibration workers with a deterministic detector, real OpenCV converter/solver and Qt store, including explicit activation, no-frame watchdog expiry, revalidation/recovery, newest-frame coalescing, late registry fences, UI paste rejection and byte-identical v3 sidecars.
 
-Run core and host presets. A focused host selection is `ctest --preset macos -R 'ReferenceMarkers|ReferenceMonitor|ReferenceWorkflow' --output-on-failure`. To review the narrow offscreen registry layout, run `MICRO_ROBOT_REFERENCE_SCREENSHOT=/tmp/references.png build/macos/Mini_Robot/tests/micro_robot_tests --gtest_filter=ReferenceWorkflowTest.RegistryEditorRejectsUnconfirmedAndOversizedPasteAndRemainsScrollable`. This is software/layout evidence, not native-camera/display or physical drift/±5 mm acceptance. [The operator guide](../overview/reference-markers.md) records policy/limitations and #261/#224/#63 retain unrun physical checks.
+Run core and host presets. A focused host selection is `ctest --preset macos -R 'ReferenceMarkers|ReferenceMonitor|ReferenceWorkflow' --output-on-failure`. To capture the narrow offscreen registry layout, run `QT_QPA_PLATFORM=offscreen MICRO_ROBOT_REFERENCE_SCREENSHOT=/tmp/references.png build/macos/Mini_Robot/tests/micro_robot_tests --gtest_filter=ReferenceWorkflowTest.RegistryEditorRejectsOversizedImportAndRemainsScrollable`. The operator guide records the policy and its limits. Issues #261/#224/#63 track physical checks. [Surveyed references and placement consistency](../overview/reference-markers.md)
 
 ## PR #288 review regressions
 
@@ -618,3 +618,10 @@ Run core and host presets. A focused host selection is `ctest --preset macos -R 
 `WorkspaceDiagnosticsV4IntegrationTest.*` pairs v4 geometry with preserved v3 evidence and checks unchanged tabletop diagnostics/distance plus mismatched-frame rejection. `ElevatedLocalizationTest.TabletopCorrespondenceValidationAcceptsUnchangedV4DerivedGeometry` and `ElevatedLocalizationUiTest.VerifyLoadedV4PreservesBodyGeometryAndOriginalAcquisition` exercise domain and normal loaded-profile Verify paths without changing body geometry, active profiles or original evidence. These are software regressions; physical checks remain NOT RUN.
 
 `ReferenceMarkersTest.TabletopVerificationRetainsUnchangedV5RegistryAndBodyBindings` also covers the inherited Verify correction on an unchanged v5 profile, with full body/registry metadata retained and separately validated during Check evaluation.
+
+`CalibrationProfileChainTest.*` exercises the disk-to-controller load path for
+Camera, Workspace, Tabletop, Robot and surveyed references, including activation
+confirmation, a missing sidecar and an optical model change.
+`WorkspaceAcquisitionTest.SurveyReuseChoosesOneRetainedPointAndRequiresAnIndependentCheckAnchor`
+and `ElevatedLocalizationUiTest.*` cover ineligible and duplicate survey imports,
+confirmation and batch capacity.

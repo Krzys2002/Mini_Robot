@@ -1,14 +1,84 @@
 #include "ui/WorkspaceReferenceModel.hpp"
+#include "ui/CalibrationForm.hpp"
 #include <limits>
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 namespace micro_robot {
 WorkspaceReferenceModel::WorkspaceReferenceModel(WorkspaceCalibrationController& controller,QObject* parent)
-    : QAbstractTableModel(parent),controller_(controller)
+    : QAbstractItemModel(parent),controller_(controller)
 {
     connect(&controller_,&WorkspaceCalibrationController::changed,this,[this]{refresh();}); refresh();
 }
-int WorkspaceReferenceModel::rowCount(const QModelIndex& parent) const { return parent.isValid()?0:static_cast<int>(controller_.references().size()); }
-int WorkspaceReferenceModel::columnCount(const QModelIndex& parent) const { return parent.isValid()?0:ReferenceColumnCount; }
+QModelIndex WorkspaceReferenceModel::index(int row, int column, const QModelIndex& parent) const
+{
+    if (!hasIndex(row, column, parent)) return {};
+    // Roots use ID zero. Children store their group row plus one.
+    const auto parentId = parent.isValid() ? static_cast<quintptr>(parent.row()) + 1 : 0;
+    return createIndex(row, column, parentId);
+}
+QModelIndex WorkspaceReferenceModel::parent(const QModelIndex& index) const
+{
+    if (!index.isValid() || index.internalId() == 0) return {};
+    return createIndex(static_cast<int>(index.internalId() - 1), 0, quintptr{0});
+}
+int WorkspaceReferenceModel::rowCount(const QModelIndex& parent) const
+{
+    if (!parent.isValid()) return static_cast<int>(rows_.size());
+    if (parent.column() != 0 || parent.internalId() != 0) return 0;
+    return static_cast<int>(rows_[parent.row()].children.size());
+}
+int WorkspaceReferenceModel::columnCount(const QModelIndex&) const { return ReferenceColumnCount; }
+std::optional<std::size_t> WorkspaceReferenceModel::referenceRow(const QModelIndex& index) const
+{
+    if (!index.isValid()) return {};
+    const auto row = index.internalId() == 0 ? rows_[index.row()].reference
+        : std::optional{rows_[index.internalId() - 1].children[index.row()]};
+    if (row && *row >= controller_.references().size()) return {};
+    return row;
+}
+std::optional<std::uint64_t> WorkspaceReferenceModel::referenceId(const QModelIndex& index) const
+{
+    if (const auto row = referenceRow(index)) return controller_.references()[*row].id;
+    return {};
+}
+WorkspaceReferenceModel::RemovalSelection WorkspaceReferenceModel::referencesToRemove(const QModelIndexList& selection) const
+{
+    RemovalSelection result;
+    std::unordered_set<std::uint64_t> ids;
+    const auto add = [&](std::size_t row) {
+        if (row >= controller_.references().size()) return;
+        const auto& reference = controller_.references()[row];
+        if (!reference.boundary && ids.insert(reference.id).second) {
+            result.ids.push_back(reference.id);
+            result.includesFit |= !reference.check;
+        }
+    };
+    for (const auto& index : selection) {
+        if (!index.isValid()) continue;
+        if (const auto row = referenceRow(index)) add(*row);
+        else if (index.internalId() == 0) for (const auto child : rows_[index.row()].children) add(child);
+    }
+    return result;
+}
+QString WorkspaceReferenceModel::referenceChangeWarning(bool affectsFit) const
+{
+    QStringList changes;
+    const auto& draft = controller_.draftProfile();
+    if (draft && affectsFit) changes.push_back(tr("This clears the draft tabletop transform."));
+    if (draft && (affectsFit || controller_.boundaryConfirmed())) {
+        if (!affectsFit) changes.push_back(tr("This replaces the draft tabletop acquisition."));
+        changes.push_back(tr("This discards any camera survey edits tied to that acquisition."));
+        if (draft->localization && draft->references)
+            changes.push_back(tr("This clears the draft Robot and surveyed reference calibrations."));
+        else if (draft->localization)
+            changes.push_back(tr("This clears the draft Robot calibration."));
+        else if (draft->references)
+            changes.push_back(tr("This clears the draft surveyed reference calibration."));
+    }
+    if (controller_.boardReview()) changes.push_back(tr("This clears the pending board review."));
+    return changes.join(QLatin1Char(' '));
+}
 QVariant WorkspaceReferenceModel::headerData(int section,Qt::Orientation orientation,int role) const
 {
     if (role!=Qt::DisplayRole) return {};
@@ -18,8 +88,20 @@ QVariant WorkspaceReferenceModel::headerData(int section,Qt::Orientation orienta
 }
 QVariant WorkspaceReferenceModel::data(const QModelIndex& index,int role) const
 {
-    if (!index.isValid() || index.row()<0 || index.row()>=rowCount()) return {};
-    const auto& r=controller_.references()[static_cast<std::size_t>(index.row())];
+    if (!index.isValid()) return {};
+    const auto reference = referenceRow(index);
+    if (!reference) {
+        if (index.internalId() != 0 || index.column() != 0 || role != Qt::DisplayRole) return {};
+        const auto& row = rows_[index.row()];
+        const auto placement = std::find_if(controller_.placements().begin(), controller_.placements().end(),
+            [&](const auto& candidate) { return candidate.id == row.placementId; });
+        if (placement == controller_.placements().end()) return {};
+        const auto label = row.children.size() == 1
+            ? tr("Board detection %1 · frame %2 · %3 point")
+            : tr("Board detection %1 · frame %2 · %3 points");
+        return label.arg(placement->id).arg(placement->frameSequence).arg(row.children.size());
+    }
+    const auto& r=controller_.references()[*reference];
     if (role==Qt::ToolTipRole && r.source) {
         const auto placement=std::find_if(controller_.placements().begin(),controller_.placements().end(),[&](const auto& p){return p.id==r.source->placementId;});
         if (placement!=controller_.placements().end()) {
@@ -45,13 +127,16 @@ QVariant WorkspaceReferenceModel::data(const QModelIndex& index,int role) const
     }
     const double values[]{r.point.image.u,r.point.image.v,r.point.world.x.value*workspaceUnitsPerMeter(unit_),r.point.world.y.value*workspaceUnitsPerMeter(unit_)};
     if (index.column()<0 || index.column()>3) return {};
-    return QString::number(values[index.column()],'g',role==Qt::DisplayRole?12:std::numeric_limits<double>::max_digits10);
+    const auto number = values[index.column()];
+    if (!std::isfinite(number)) return QString{};
+    return QString::number(number,'g',role==Qt::DisplayRole?12:std::numeric_limits<double>::max_digits10);
 }
 Qt::ItemFlags WorkspaceReferenceModel::flags(const QModelIndex& index) const
 {
-    if (!index.isValid() || index.row()>=rowCount()) return Qt::NoItemFlags;
+    if (!index.isValid()) return Qt::NoItemFlags;
     auto result=Qt::ItemIsEnabled|Qt::ItemIsSelectable;
-    if (!controller_.references()[static_cast<std::size_t>(index.row())].boundary) {
+    const auto row = referenceRow(index);
+    if (row && !controller_.references()[*row].boundary) {
         if (index.column()<4) result|=Qt::ItemIsEditable;
         if (index.column()==4) result|=Qt::ItemIsUserCheckable;
     }
@@ -59,33 +144,75 @@ Qt::ItemFlags WorkspaceReferenceModel::flags(const QModelIndex& index) const
 }
 bool WorkspaceReferenceModel::setData(const QModelIndex& index,const QVariant& value,int role)
 {
-    if (!index.isValid() || index.row()<0 || index.row()>=rowCount() || controller_.busy()) return false;
-    const auto& r=controller_.references()[static_cast<std::size_t>(index.row())];
+    const auto row = referenceRow(index);
+    if (!row || controller_.busy()) return false;
+    const auto& r=controller_.references()[*row];
     if (r.boundary) return false;
     auto point=r.point; bool check=r.check;
-    if (index.column()==4 && role==Qt::CheckStateRole) check=value.toInt()==Qt::Checked;
+    const auto revision = controller_.referencesRevision();
+    if (index.column()==4 && role==Qt::CheckStateRole) {
+        check=value.toInt()==Qt::Checked;
+        if (check == r.check) return true;
+    }
     else if (index.column()>=0 && index.column()<4 && role==Qt::EditRole) {
-        bool valid{}; double number=index.column()>=2 ? parseWorkspaceLength(value.toString(),&valid) : value.toDouble(&valid);
-        if (!valid) number=std::numeric_limits<double>::quiet_NaN();
+        bool valid{};
+        const double number = parseWorkspaceLength(value.toString(), &valid);
+        if (!valid || !std::isfinite(number)) {
+            emit editRejected(QStringLiteral("Enter a finite coordinate in the selected units."));
+            return false;
+        }
+        if (value == data(index, Qt::EditRole)) return true;
         if (index.column()==0) point.image.u=number;
         if (index.column()==1) point.image.v=number;
         if (index.column()==2) point.world.x=Meters{number/workspaceUnitsPerMeter(unit_)};
         if (index.column()==3) point.world.y=Meters{number/workspaceUnitsPerMeter(unit_)};
     } else return false;
-    controller_.editReference(static_cast<std::size_t>(index.row()),point,check); return true;
+    const auto warning = referenceChangeWarning(!r.check || !check);
+    if (!warning.isEmpty() &&
+        !confirmCalibrationLoss(qobject_cast<QWidget*>(QObject::parent()), tr("Edit calibration reference"), warning)) return false;
+    if (revision != controller_.referencesRevision() || !index.isValid()) return false;
+    controller_.editReference(*row,point,check);
+    return true;
 }
 void WorkspaceReferenceModel::setLengthUnit(WorkspaceLengthUnit unit)
 {
     if (unit==unit_) return;
     unit_=unit;
     emit headerDataChanged(Qt::Horizontal,2,3);
-    if (rowCount()) emit dataChanged(index(0,2),index(rowCount()-1,3));
+    notifyRowsChanged(2, 3);
 }
 void WorkspaceReferenceModel::refresh()
 {
     if (shownRevision_==controller_.referencesRevision()) return;
     shownRevision_=controller_.referencesRevision();
-    if (shownRows_!=rowCount()) { beginResetModel(); shownRows_=rowCount(); endResetModel(); }
-    else if (shownRows_) emit dataChanged(index(0,0),index(shownRows_-1,ReferenceColumnCount-1));
+    std::vector<Row> rows;
+    std::unordered_map<std::uint64_t, std::size_t> placementRows;
+    const auto& references = controller_.references();
+    for (std::size_t i = 0; i < references.size(); ++i) {
+        if (const auto source = references[i].source) {
+            const auto [position, inserted] = placementRows.try_emplace(source->placementId, rows.size());
+            if (inserted) rows.push_back({{}, source->placementId, {}});
+            rows[position->second].children.push_back(i);
+        } else {
+            rows.push_back({i, 0, {}});
+        }
+    }
+    if (rows != rows_) {
+        beginResetModel();
+        rows_ = std::move(rows);
+        endResetModel();
+    } else {
+        notifyRowsChanged(0, ReferenceColumnCount - 1);
+    }
+}
+void WorkspaceReferenceModel::notifyRowsChanged(int firstColumn, int lastColumn)
+{
+    if (rows_.empty()) return;
+    emit dataChanged(index(0, firstColumn), index(rowCount() - 1, lastColumn));
+    for (int row = 0; row < rowCount(); ++row) {
+        const auto group = index(row, 0);
+        const auto children = rowCount(group);
+        if (children != 0) emit dataChanged(index(0, firstColumn, group), index(children - 1, lastColumn, group));
+    }
 }
 } // namespace micro_robot
