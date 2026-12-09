@@ -265,6 +265,7 @@ void MainWindow::bindVisualControl(LiveVisualController& control, VisionControll
         contentLayout_->insertWidget(contentLayout_->count() - 1, obstaclePanel_);
     }
     connect(&vision, &VisionController::previewAvailable, panel, &VisualControlPanel::presentPreview);
+    connect(panel, &VisualControlPanel::undistortedPreviewRequested, &vision, &VisionController::setUndistortedPreviewEnabled);
 }
 
 void MainWindow::bindPlanningMaps(const PlanningMapController& maps)

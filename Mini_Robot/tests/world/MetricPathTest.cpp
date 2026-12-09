@@ -78,4 +78,39 @@ TEST(MetricPathTest, UndoAndClearRespectEmptyAndPreserveRemainingWaypoints)
     EXPECT_TRUE(path.points().empty());
 }
 
+TEST(MetricPathTest, SmoothsStrokeInteriorAndKeepsEndpoints)
+{
+    const WorkspaceBounds bounds{Meters{1.0}, Meters{0.6}};
+    const WorldPoint2D first{Meters{0.2}, Meters{0.2}};
+    const WorldPoint2D end{Meters{0.7}, Meters{0.2}};
+    const WorldPoint2D samples[]{first, {Meters{0.45}, Meters{0.5}}, end};
+    MetricPath path;
+    ASSERT_TRUE(path.append(first, bounds));
+    path.appendSmoothedStroke(samples, bounds);
+
+    ASSERT_EQ(path.size(), 3U);
+    EXPECT_DOUBLE_EQ(path.points()[0].x.value, first.x.value);
+    EXPECT_DOUBLE_EQ(path.points()[0].y.value, first.y.value);
+    EXPECT_DOUBLE_EQ(path.points()[1].x.value, 0.45);
+    EXPECT_DOUBLE_EQ(path.points()[1].y.value, 0.35);
+    EXPECT_DOUBLE_EQ(path.points()[2].x.value, end.x.value);
+    EXPECT_DOUBLE_EQ(path.points()[2].y.value, end.y.value);
+}
+
+TEST(MetricPathTest, SkipsCrowdedSamplesAndRejectsAnInvalidStroke)
+{
+    const WorkspaceBounds bounds{Meters{1.0}, Meters{0.6}};
+    const WorldPoint2D first{Meters{0.2}, Meters{0.2}};
+    const WorldPoint2D last{Meters{0.21}, Meters{0.2}};
+    const WorldPoint2D invalid[]{first, {Meters{0.205}, Meters{-0.1}}, last};
+    const WorldPoint2D shortStroke[]{first, {Meters{0.205}, Meters{0.2}}, last};
+    MetricPath path;
+    ASSERT_TRUE(path.append(first, bounds));
+    path.appendSmoothedStroke(invalid, bounds);
+    ASSERT_EQ(path.size(), 1U);
+    path.appendSmoothedStroke(shortStroke, bounds);
+    ASSERT_EQ(path.size(), 2U);
+    EXPECT_DOUBLE_EQ(path.points().back().x.value, last.x.value);
+}
+
 } // namespace

@@ -12,36 +12,47 @@
 class QPlainTextEdit;
 namespace micro_robot {
 class VisionController;
-// Raw-image outline for one obstacle overlay item. Closed outlines are stored
+// Image-space outline for one obstacle overlay item. Closed outlines are stored
 // obstacles; an open outline is the shape being drawn.
 struct ObstacleOverlayShape {
     std::vector<ImagePoint> outline;
     bool closed{true};
     bool selected{};
 };
-// GUI-thread presentation only. Paints one immutable, matched raw-frame/overlay
+// GUI-thread presentation only. Paints one immutable, matched frame/overlay
 // snapshot; QImage borrows its retained storage only during painting.
 class VisionOverlay final : public CameraImageView {
     Q_OBJECT
 public:
     explicit VisionOverlay(QWidget* parent = nullptr);
-    void present(VisionDebugFramePtr preview);
-    void setPathOverlay(std::vector<ImagePoint> rawImagePoints);
+    void present(VisionDebugFramePtr preview, bool undistorted = false);
+    void setTargetOverlay(std::optional<ImageCorner> point);
+    void setPathOverlay(std::vector<ImagePoint> imagePoints);
+    void appendPathStroke(ImagePoint imagePoint);
     void setPathOverlayVisible(bool visible);
     // Empty by default, so views that never set it draw no obstacles.
     void setObstacleOverlay(std::vector<ObstacleOverlayShape> shapes);
     [[nodiscard]] const std::vector<ObstacleOverlayShape>& obstacleOverlay() const noexcept { return obstacleOverlay_; }
     QCheckBox* createMarkerToggle(QWidget* parent);
     [[nodiscard]] VisionDebugFramePtr preview() const { return preview_; }
+    [[nodiscard]] bool isUndistorted() const { return undistorted_; }
     [[nodiscard]] QPointF imageToView(ImagePoint point) const;
+signals:
+    void strokeMoved(QPointF position);
+    void strokeReleased(QPointF position);
 protected:
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void paintImageOverlay(QPainter&) override;
 private:
     VisionDebugFramePtr preview_;
+    std::optional<ImageCorner> targetOverlay_;
     std::vector<ImagePoint> pathOverlay_;
+    std::vector<ImagePoint> pathStroke_;
     bool pathOverlayVisible_{true};
     std::vector<ObstacleOverlayShape> obstacleOverlay_;
     bool markersVisible_{true};
+    bool undistorted_{};
 };
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT
