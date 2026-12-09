@@ -62,6 +62,40 @@ TEST(RobotKeepOutControllerTest, AMovingRobotsDiscFollowsItsTrackedPose)
     EXPECT_TRUE(desk.keepOuts.status().contains(QStringLiteral("Robot 2: fresh, pose 40 ms old")));
 }
 
+TEST(RobotKeepOutControllerTest, ALostRobotSurvivesACalibrationLossOfTheSameWorkspace)
+{
+    // The #335 review probe through the world model: `table` has one lost robot,
+    // calibration becomes unavailable, then `table` is reactivated with no new pose
+    // and no coverage.
+    Desk desk;
+    desk.see(RobotId{2}, 0.3, 0.2, at(0s));
+    desk.refresh(at(3s));
+    ASSERT_EQ(desk.keepOuts.lostRobots(), std::vector<RobotId>{RobotId{2}});
+
+    desk.world.setWorkspaceBounds(std::nullopt); // Calibration unavailable.
+    desk.refresh(at(4s));
+    EXPECT_EQ(desk.keepOuts.lostRobots(), std::vector<RobotId>{RobotId{2}});
+    EXPECT_TRUE(desk.keepOuts.discsFor(std::nullopt).empty());
+    EXPECT_TRUE(desk.keepOuts.recentReleases().empty());
+    EXPECT_TRUE(desk.keepOuts.status().contains(QStringLiteral("retained until that frame returns")));
+
+    desk.world.setWorkspaceFrame(kTable, "table"); // Reactivated; poses cleared.
+    desk.refresh(at(5s));
+    EXPECT_EQ(desk.keepOuts.lostRobots(), std::vector<RobotId>{RobotId{2}});
+    ASSERT_EQ(desk.keepOuts.discsFor(RobotId{1}).size(), 1U);
+    EXPECT_NEAR(desk.keepOuts.discsFor(RobotId{1}).front().centre.x.value, 0.3, 1e-12);
+    EXPECT_TRUE(desk.keepOuts.recentReleases().empty());
+
+    // A genuinely different frame still drops the old coordinates.
+    desk.world.setWorkspaceBounds(std::nullopt);
+    desk.refresh(at(6s));
+    desk.world.setWorkspaceFrame(kTable, "other-table");
+    desk.refresh(at(7s));
+    EXPECT_TRUE(desk.keepOuts.lostRobots().empty());
+    ASSERT_EQ(desk.keepOuts.recentReleases().size(), 1U);
+    EXPECT_EQ(desk.keepOuts.recentReleases().front().reason, KeepOutRelease::FrameChanged);
+}
+
 TEST(RobotKeepOutControllerTest, AMissingTagAgesTheDiscThenRetainsItAsLost)
 {
     Desk desk;

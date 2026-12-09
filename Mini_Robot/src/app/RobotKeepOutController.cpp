@@ -55,7 +55,8 @@ void RobotKeepOutController::record(const std::vector<KeepOutReleaseEvent>& even
 
 void RobotKeepOutController::refresh(const WorldSnapshot& snapshot, Timestamp now)
 {
-    record(tracker_.bindFrame(snapshot.workspaceFrameId));
+    record(tracker_.bindFrame(snapshot.workspaceFrameId,
+                              snapshot.workspaceFrameId ? snapshot.workspace : std::nullopt));
     record(tracker_.update(snapshot.robots, now));
     if (coverage_) record(tracker_.releaseCovered(*coverage_));
     refreshedAt_ = now;
@@ -87,7 +88,15 @@ std::vector<RobotId> RobotKeepOutController::lostRobots() const
 
 QString RobotKeepOutController::status() const
 {
-    if (!tracker_.frameId()) return QStringLiteral("Robot keep-outs: no workspace frame.");
+    if (!tracker_.frameId()) {
+        const auto suspended = tracker_.suspendedFrameId();
+        if (!suspended || tracker_.keepOuts().empty()) return QStringLiteral("Robot keep-outs: no workspace frame.");
+        return QStringLiteral("Robot keep-outs: no workspace frame; %1 keep-out(s) of frame %2 (%3 lost) retained "
+                              "until that frame returns, not used meanwhile.")
+            .arg(tracker_.keepOuts().size())
+            .arg(QString::fromStdString(*suspended))
+            .arg(tracker_.lostCount());
+    }
     const auto keepOuts = tracker_.keepOuts();
     QStringList lines;
     if (keepOuts.empty()) lines << QStringLiteral("Robot keep-outs: no tracked robots.");

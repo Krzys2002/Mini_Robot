@@ -9,6 +9,9 @@
 #include <cmath>
 #include <map>
 #include <numbers>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace micro_robot {
 namespace {
@@ -282,6 +285,81 @@ TEST(RobotKeepOutTrackerTest, AnotherWorldFrameDropsEveryDisc)
     RobotKeepOutTracker unbound;
     EXPECT_TRUE(unbound.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(0s))}), at(0s)).empty());
     EXPECT_TRUE(unbound.keepOuts().empty());
+}
+
+TEST(RobotKeepOutTrackerTest, ATemporaryFrameLossSuspendsAndTheSameWorkspaceResumes)
+{
+    // The #335 review probe: frame `table` with one lost robot, calibration becomes
+    // unavailable, `table` is reactivated with the same bounds, and no new pose or
+    // coverage arrives. The lost robot must still be accounted for.
+    RobotKeepOutTracker tracker;
+    ASSERT_TRUE(tracker.bindFrame(kFrame, kTable).empty());
+    tracker.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(0s)), tracked(RobotId{2}, 0.1, 0.1, at(2s))}), at(2s));
+    ASSERT_EQ(keepOutOf(tracker, RobotId{1})->state, KeepOutState::Lost);
+    ASSERT_EQ(keepOutOf(tracker, RobotId{2})->state, KeepOutState::Fresh);
+    ASSERT_EQ(tracker.lostCount(), 1U);
+
+    // Calibration lost: no release, nothing used, everything still retained.
+    EXPECT_TRUE(tracker.bindFrame(std::nullopt).empty());
+    EXPECT_FALSE(tracker.frameId());
+    EXPECT_EQ(tracker.suspendedFrameId(), kFrame);
+    EXPECT_EQ(tracker.lostCount(), 1U);
+    EXPECT_EQ(tracker.keepOuts().size(), 2U);
+    EXPECT_TRUE(tracker.discsFor(std::nullopt).empty());
+    // Updates while unbound change nothing, even with the poses gone.
+    EXPECT_TRUE(tracker.update({}, at(5s)).empty());
+    EXPECT_EQ(tracker.keepOuts().size(), 2U);
+    EXPECT_TRUE(tracker.bindFrame(std::nullopt).empty());
+
+    // The same frame and bounds return; WorldModel cleared every pose.
+    EXPECT_TRUE(tracker.bindFrame(kFrame, kTable).empty());
+    EXPECT_EQ(tracker.frameId(), kFrame);
+    EXPECT_FALSE(tracker.suspendedFrameId());
+    const RobotState cleared1{RobotId{1}, Timestamp{}, std::nullopt, std::nullopt, std::nullopt};
+    const RobotState cleared2{RobotId{2}, Timestamp{}, std::nullopt, std::nullopt, std::nullopt};
+    EXPECT_TRUE(tracker.update(robots({cleared1, cleared2}), at(6s)).empty());
+    EXPECT_EQ(tracker.lostCount(), 2U); // The fresh robot's pose is gone too: retained as lost.
+    const auto lost = *keepOutOf(tracker, RobotId{1});
+    EXPECT_EQ(lost.state, KeepOutState::Lost);
+    EXPECT_DOUBLE_EQ(lost.disc.centre.x.value, 0.3);
+    EXPECT_DOUBLE_EQ(lost.disc.radius.value, kLostRadius);
+    const auto second = *keepOutOf(tracker, RobotId{2});
+    EXPECT_EQ(second.state, KeepOutState::Lost);
+    EXPECT_DOUBLE_EQ(second.disc.centre.x.value, 0.1);
+    EXPECT_EQ(tracker.discsFor(std::nullopt).size(), 2U);
+
+    // Only a newer pose recovers it.
+    const auto recovered = tracker.update(robots({tracked(RobotId{1}, 0.35, 0.2, at(7s)), cleared2}), at(7s));
+    ASSERT_EQ(recovered.size(), 1U);
+    EXPECT_EQ(recovered.front().reason, KeepOutRelease::Recovered);
+}
+
+TEST(RobotKeepOutTrackerTest, AnotherFrameOrOtherBoundsAfterAFrameLossDropEveryDisc)
+{
+    const WorkspaceBounds moved{Meters{0.6}, Meters{0.4}, {Meters{-0.1}, Meters{0.0}}};
+    for (const auto& [frame, bounds] : std::vector<std::pair<std::string, WorkspaceBounds>>{
+             {"other", kTable}, {kFrame, moved}, {kFrame, WorkspaceBounds{Meters{0.7}, Meters{0.4}}}}) {
+        RobotKeepOutTracker tracker;
+        ASSERT_TRUE(tracker.bindFrame(kFrame, kTable).empty());
+        tracker.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(0s))}), at(2s));
+        ASSERT_EQ(tracker.lostCount(), 1U);
+        EXPECT_TRUE(tracker.bindFrame(std::nullopt).empty());
+        const auto released = tracker.bindFrame(frame, bounds);
+        ASSERT_EQ(released.size(), 1U) << frame;
+        EXPECT_EQ(released.front().reason, KeepOutRelease::FrameChanged);
+        EXPECT_TRUE(tracker.keepOuts().empty());
+        EXPECT_FALSE(tracker.suspendedFrameId());
+        // A pose from the old frame is not trusted in another one.
+        if (frame != kFrame) {
+            tracker.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(3s), kFrame)}), at(3s));
+            EXPECT_TRUE(tracker.keepOuts().empty());
+        }
+    }
+    // Changing bounds while bound also drops them.
+    RobotKeepOutTracker tracker;
+    ASSERT_TRUE(tracker.bindFrame(kFrame, kTable).empty());
+    tracker.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(0s))}), at(2s));
+    EXPECT_EQ(tracker.bindFrame(kFrame, moved).size(), 1U);
 }
 
 TEST(RobotKeepOutTrackerTest, EgoRobotIsExcludedFromItsOwnDiscs)

@@ -66,14 +66,38 @@ RobotKeepOutTracker::RobotKeepOutTracker(RobotKeepOutSettings settings) : settin
         throw std::invalid_argument("Invalid keep-out settings: " + error);
 }
 
-std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::bindFrame(std::optional<std::string> frameId)
+std::optional<std::string> RobotKeepOutTracker::frameId() const
+{
+    if (!bound_) return std::nullopt;
+    return workspace_->frameId;
+}
+
+std::optional<std::string> RobotKeepOutTracker::suspendedFrameId() const
+{
+    if (bound_ || !workspace_) return std::nullopt;
+    return workspace_->frameId;
+}
+
+std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::bindFrame(std::optional<std::string> frameId,
+                                                                std::optional<WorkspaceBounds> bounds)
 {
     std::vector<KeepOutReleaseEvent> released;
-    if (frameId == frameId_) return released;
+    if (!frameId) {
+        // A lost frame is not a new one: suspend, so a lost robot is never forgotten
+        // just because calibration was briefly unavailable.
+        bound_ = false;
+        return released;
+    }
+    Workspace next{std::move(*frameId), bounds};
+    if (workspace_ && *workspace_ == next) {
+        bound_ = true;
+        return released;
+    }
     for (const auto& [robot, keepOut] : keepOuts_) released.push_back({robot, KeepOutRelease::FrameChanged});
     keepOuts_.clear();
     released_.clear();
-    frameId_ = std::move(frameId);
+    workspace_ = std::move(next);
+    bound_ = true;
     return released;
 }
 
@@ -98,7 +122,8 @@ void RobotKeepOutTracker::markReleased(const RobotKeepOut& keepOut)
 std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::update(const std::map<RobotId, RobotState>& robots, Timestamp now)
 {
     std::vector<KeepOutReleaseEvent> released;
-    if (!frameId_) return released;
+    if (!bound_) return released;
+    const std::string& frameId = workspace_->frameId;
     std::map<RobotId, RobotKeepOut> next;
     for (const auto& [robot, state] : robots) {
         const auto previous = keepOuts_.find(robot);
@@ -109,7 +134,7 @@ std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::update(const std::map<Robo
         // the installed frame; a pose that names another frame is not trusted.
         const bool inFrame = tracked
             && (!state.tracking->provenance || !state.tracking->provenance->frameId
-                || *state.tracking->provenance->frameId == *frameId_);
+                || *state.tracking->provenance->frameId == frameId);
         // A released lost disc comes back only with a newer pose.
         if (const auto done = released_.find(robot); done != released_.end()) {
             if (!tracked || !inFrame || *state.poseUpdatedAt <= done->second) continue;
@@ -202,8 +227,8 @@ bool RobotKeepOutTracker::coverageVerifies(const OccupancyGridLayout& layout, co
 std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::releaseCovered(const KeepOutCoverage& coverage)
 {
     std::vector<KeepOutReleaseEvent> released;
-    if (!coverage.detectorValid || !coverage.layout || !coverage.occupancy || !frameId_
-        || coverage.frameId != *frameId_ || !coverage.occupancy->lastObservationAt)
+    if (!coverage.detectorValid || !coverage.layout || !coverage.occupancy || !bound_
+        || coverage.frameId != workspace_->frameId || !coverage.occupancy->lastObservationAt)
         return released;
     for (auto it = keepOuts_.begin(); it != keepOuts_.end();) {
         const auto& keepOut = it->second;
@@ -249,6 +274,7 @@ std::size_t RobotKeepOutTracker::lostCount() const noexcept
 std::vector<KeepOutDisc> RobotKeepOutTracker::discsFor(std::optional<RobotId> ego) const
 {
     std::vector<KeepOutDisc> discs;
+    if (!bound_) return discs;
     for (const auto& [robot, keepOut] : keepOuts_)
         if (!ego || robot != *ego) discs.push_back(keepOut.disc);
     return discs;

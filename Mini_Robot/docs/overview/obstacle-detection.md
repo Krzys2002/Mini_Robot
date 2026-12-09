@@ -298,9 +298,22 @@ robot, with `u = localization_uncertainty_m`:
 
 Discs never contain the ego footprint or the safety margin: `CollisionChecker`
 adds `r_ego + safety_margin_m` once, so a segment is clear exactly at
-`r_ego + m + R_j`. `discsFor(ego)` leaves the ego robot out. Discs are bound to
-the world model's frame; a new frame drops them, as `WorldModel` drops the
-poses. The radius is taken about the pose reference point (the axle/body centre
+`r_ego + m + R_j`. `discsFor(ego)` leaves the ego robot out.
+
+**Workspace binding.** Discs belong to one workspace: the world model's frame
+ID and its bounds.
+- **Another frame or other bounds** drops them, reported as `FrameChanged`, just
+  as `WorldModel` drops the poses. A pose naming another frame is never trusted.
+- **Losing the frame without a new one** (calibration becomes unavailable) does
+  not drop them. They are suspended: still retained and counted as lost, but
+  `discsFor()` returns none while no frame is installed, and the panel says they
+  are kept until that frame returns.
+- **When the same frame returns with the same bounds**, they resume. The world
+  model cleared every pose on reinstalling the frame, so each retained disc
+  becomes lost at its last pose. It then leaves only by recovery, operator
+  removal or verified coverage, never by the calibration gap itself.
+
+The radius is taken about the pose reference point (the axle/body centre
 for v4 measurements with a mount, the tag centre otherwise), so `radius_m` must
 contain the chassis turning about that point. The provisional 36 mm covers the
 50 × 51 mm case turning about its centre; a reference 8 mm off the case centre
@@ -401,7 +414,8 @@ the planning grid, so evidence and planning maps share one layout.
   a stale Free state under a lost robot that never releases its keep-out, and the
   rendered oblique fixture (moving matched robot, approximate-disc leak, missed tag).
 - `micro_robot_planning_tests` (`core`): keep-out growth, retention, recovery,
-  operator removal, frame changes, every release and non-release case of coverage,
+  operator removal, frame changes (another frame or other bounds drop, a
+  temporary frame loss suspends and the same workspace resumes), every release and non-release case of coverage,
   a lost disc whose coverage never becomes valid, discs crossing each table edge
   that are retained while a centred one is released, the margin counted once in
   segment checks, a static map untouched by discs, and the footprint turning about
@@ -422,7 +436,9 @@ the planning grid, so evidence and planning maps share one layout.
 - `RobotKeepOutControllerTest.*` in `micro_robot_tests` (`ui`): a moving robot, a
   missing tag ageing into a lost disc, a lost disc whose coverage never becomes
   valid until the operator releases it from the panel, recovery, a frame change,
-  the ego robot, and configuration defaults.
+  a lost robot kept across a calibration loss and reactivation of the same
+  frame (and dropped by a different one), the ego robot, and configuration
+  defaults.
 
 ## Validation
 

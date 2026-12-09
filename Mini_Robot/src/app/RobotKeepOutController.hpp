@@ -38,8 +38,9 @@ public:
     explicit RobotKeepOutController(RobotKeepOutSettings settings, std::optional<RobotId> ego = std::nullopt,
                                     QObject* parent = nullptr);
 
-    // Binds snapshot.workspaceFrameId, updates every disc at `now` and applies the
-    // latest coverage. Emits changed().
+    // Binds snapshot.workspaceFrameId with its bounds (a missing frame suspends the
+    // keep-outs rather than dropping them), updates every disc at `now` and applies
+    // the latest coverage. Emits changed().
     void refresh(const WorldSnapshot& snapshot, Timestamp now);
     // Latest detected-map evidence (95b). Applied at once and on every refresh.
     void setCoverage(std::optional<KeepOutCoverage> coverage);

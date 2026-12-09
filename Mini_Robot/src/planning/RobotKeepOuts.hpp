@@ -55,7 +55,7 @@ enum class KeepOutRelease : std::uint8_t {
     Recovered,       // A newer tracked pose that is not lost.
     OperatorRemoved, // Explicit operator action.
     CoverageVerified, // A current Valid detected map covers the whole disc with Confirmed or verified Free cells.
-    FrameChanged,    // A new world frame: the old coordinates no longer exist.
+    FrameChanged,    // Another world frame or bounds: the old coordinates no longer exist.
 };
 
 [[nodiscard]] const char* keepOutReleaseName(KeepOutRelease release) noexcept;
@@ -97,7 +97,12 @@ struct KeepOutCoverage {
 //     (Unverified/Unobservable) and manual-only coverage release nothing.
 // A released lost disc stays released: the world model keeps the lost robot's
 // old pose, but only a newer pose can create a disc for that robot again.
-// Discs belong to one world frame; bindFrame() with another frame drops them.
+// Discs belong to one workspace: a world frame ID and its bounds. Binding another
+// frame or other bounds drops them. Losing the frame (bindFrame(nullopt), e.g. a
+// temporary calibration loss) only suspends them: they stay retained and counted,
+// discsFor() returns none while no frame is bound, and rebinding the same frame
+// with the same bounds resumes them. WorldModel clears poses when it installs a
+// frame, so on that rebind every retained disc becomes Lost at its last pose.
 // Owner-thread only; keepOuts() and discsFor() return value copies.
 class RobotKeepOutTracker final {
 public:
@@ -105,11 +110,18 @@ public:
     explicit RobotKeepOutTracker(RobotKeepOutSettings settings = {});
 
     [[nodiscard]] const RobotKeepOutSettings& settings() const noexcept { return settings_; }
-    [[nodiscard]] const std::optional<std::string>& frameId() const noexcept { return frameId_; }
+    // The bound frame, nullopt while none is bound.
+    [[nodiscard]] std::optional<std::string> frameId() const;
+    // The frame the retained keep-outs belong to while it is not bound (suspended);
+    // nullopt while a frame is bound or nothing was ever bound.
+    [[nodiscard]] std::optional<std::string> suspendedFrameId() const;
 
-    // Binds the world frame the poses belong to. Another frame (or none) drops every
-    // keep-out and reports each as FrameChanged; the same frame changes nothing.
-    std::vector<KeepOutReleaseEvent> bindFrame(std::optional<std::string> frameId);
+    // Binds the workspace the poses belong to: a frame ID and, when known, its
+    // bounds. The same frame and bounds as the keep-outs' own workspace keeps (or
+    // resumes) them. Another frame or other bounds drops every keep-out and reports
+    // each as FrameChanged. nullopt suspends them without a release.
+    std::vector<KeepOutReleaseEvent> bindFrame(std::optional<std::string> frameId,
+                                               std::optional<WorkspaceBounds> bounds = std::nullopt);
 
     // Re-derives every disc at `now` from the robots' stored states.
     std::vector<KeepOutReleaseEvent> update(const std::map<RobotId, RobotState>& robots, Timestamp now);
@@ -123,6 +135,7 @@ public:
     [[nodiscard]] std::vector<RobotKeepOut> keepOuts() const;
     [[nodiscard]] std::size_t lostCount() const noexcept;
     // Discs of every robot except `ego` (all robots when nullopt), for CollisionChecker.
+    // Empty while no frame is bound: retained coordinates belong to no installed frame.
     [[nodiscard]] std::vector<KeepOutDisc> discsFor(std::optional<RobotId> ego) const;
 
     // True when the whole disc lies inside the workspace bounds (so cells cover all
@@ -135,8 +148,16 @@ private:
     [[nodiscard]] RobotKeepOut lostAt(RobotId robot, WorldPoint2D centre, Timestamp poseAt, Timestamp lostAt) const;
     void markReleased(const RobotKeepOut& keepOut);
 
+    struct Workspace {
+        std::string frameId;
+        std::optional<WorkspaceBounds> bounds;
+
+        [[nodiscard]] bool operator==(const Workspace&) const noexcept = default;
+    };
+
     RobotKeepOutSettings settings_;
-    std::optional<std::string> frameId_;
+    std::optional<Workspace> workspace_; // The workspace the keep-outs belong to.
+    bool bound_{};                       // Whether workspace_ is currently installed.
     std::map<RobotId, RobotKeepOut> keepOuts_;
     // Capture time of the pose each released lost disc was centred on.
     std::map<RobotId, Timestamp> released_;
