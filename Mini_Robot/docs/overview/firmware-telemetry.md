@@ -52,7 +52,7 @@ writes to `firmware-provenance.json` (`elf.sha256`, schema 3).
 | `batteryLow` (bit 1) | Battery policy | — | Default image: never set. `battery-bench` image: set at ≤ 3350 mV, cleared at ≥ 3450 mV (provisional, #309); informational only |
 | `hasAcceptedCommand` (bit 2), `lastAcceptedSequence` | The session's own sequence state | — | Always |
 | `uptimeMs` | Robot monotonic clock, modulo 2³² | 1 ms | Diagnostic only; wraps after about 49.7 days |
-| `batteryMillivolts` | Battery policy | 1 mV | Default image: **unknown, `0xFFFF`**. `battery-bench` image: CodeCell GPIO4 reading when fresh and within 3000–4400 mV (provisional, #309); otherwise unknown |
+| `batteryMillivolts` | Battery policy | 1 mV | Default image: **unknown, `0xFFFF`**. `battery-bench` image: CodeCell `BatteryVoltageRead()` mean when fresh and within 3000–4400 mV (provisional, #309); otherwise unknown |
 | `measuredLinear` | — | 1 mm/s | **Unknown, `0x8000`**: no wheel encoders or speed sensors |
 | `measuredAngular` | — | 1 mrad/s | **Unknown, `0x8000`**: the IMU is not wired (#158) and its axes are unverified (#238) |
 
@@ -173,16 +173,20 @@ age. The default image (`esp32-c6-devkitc-1`) has no evidence and no sensor: it 
 the battery ADC, sends `0xFFFF` and never sets `batteryLow`, as before #309.
 
 The separate `battery-bench` PlatformIO image (`pio run -e battery-bench`,
-`CODECELL_PROVISIONAL_BATTERY=1`, #309) wires the CodeCell battery sensor
+`CODECELL_PROVISIONAL_BATTERY=1`, #309) links the pinned CodeCell 2.0.4 library and wires
+its battery read
 ([`src/CodeCellBatterySensor.hpp`](../../firmware/codecell-c6/src/CodeCellBatterySensor.hpp)):
-one ADC conversion on GPIO4 per telemetry period, converted as the pinned CodeCell 2.0.4
-library does (`2 × ADC + 65 mV`). The conversion runs in the telemetry task after the BLE host
-wake, so it never delays the wake; a frame uses the previous sample. One discarded
-conversion in `setup()`, before the tasks start, performs the driver's lazy ADC setup and
-calibration (boot line `BATTERY image=battery-bench warm_up=read|failed`). Arduino returns 0
-when the ADC setup, calibration or conversion fails, so 0 counts as a failed read
-(`read_failed`, `battery_read_failures`), not as 65 mV. The image uses the **provisional**
-evidence in
+one `CodeCell::BatteryVoltageRead()` call per telemetry period, which converts a GPIO4
+conversion as `2 × ADC + 65 mV` and returns the mean of its last eight conversions (about
+800 ms). The read runs in the telemetry task after the BLE host wake, so it never delays the
+wake; a frame uses the previous sample. Eight reads in `setup()`, before the tasks start,
+perform the driver's lazy ADC setup and calibration and fill the mean (boot line
+`BATTERY image=battery-bench source=codecell-2.0.4 adc_pin=4 charge_pin=0 warm_up=read|failed`).
+The library has no failure value: a failed conversion enters the mean as 65 mV, so it can lower
+the value or make it `implausible` but is never counted as `read_failed`. Only
+`BatteryVoltageRead()` is used: `CodeCell::Init()` and `Run()` are never called, because Init
+wakes the motor bridges (GPIO18) outside the drive's profile gate and Run may deep-sleep or
+restart the board and drives the LED. The image uses the **provisional** evidence in
 [`telemetry/CodeCellBattery.hpp`](../../firmware/codecell-c6/include/telemetry/CodeCellBattery.hpp):
 
 | Value | Provisional setting | Source |
@@ -194,12 +198,37 @@ evidence in
 The operator approved publishing these on the bench (2026-11-20). They are **not** the
 reference-meter evidence the [hardware record](../testing/codecell-c6-hardware-154.md) asks
 for: the conversion has not been compared with a multimeter at the battery leads (#238), the
-pack's protection is unresolved, and the reading is a single unaveraged conversion.
+pack's protection is unresolved, and the library's eight-sample mean hides single failed
+conversions.
 `batteryLow` is informational: neither the firmware nor the desktop acts on it, and the
 firmware has no low-battery protection. With USB connected the battery node reads the USB
 rail (about 4.42 V on the bench), above the plausible range, so the image reports `unknown`
 (`implausible`). Voltage is published only on the LiPo with USB unplugged, which is why its
 conformance pass is BLE-only (`gatt_conformance_host.py --battery-present`).
+
+### CodeCell power state and level (diagnostics only)
+
+The `battery-bench` image also reports the CodeCell power state and battery level on the USB
+`TELEMETRY` line (`power_state=… battery_level=…`; `none` in the default image and before
+the first check). They are not on the BLE wire. The portable port of the library's logic
+([`telemetry/CodeCellPower.hpp`](../../firmware/codecell-c6/include/telemetry/CodeCellPower.hpp))
+runs once per second in the telemetry task on the latest mean and on GPIO0, the BQ24232 charge
+status pin (low while charging):
+
+| `power_state` | Library code | When |
+| --- | --- | --- |
+| `initializing` | 2 | Before the first decision |
+| `usb_power` | 1 | Above 4190 mV at boot, with no charge in progress (USB without a battery) |
+| `charging` | 5 | Charge pin low |
+| `charged` | 4 | Above 4190 mV after charging |
+| `on_battery` | 0 | At or below 4190 mV: at once after `charged`/boot, after four in-range checks otherwise |
+| `battery_low` | 3 | Below 3350 mV. Reported only: the library would sleep the board after ten such checks; this image takes no action |
+
+`battery_level` is the library's `BatteryLevelRead()`: `mV / 8 − 408` within 0–100 %, which
+only falls on battery (a rise is filtered as a spike) and is held at 1 once it reaches 0 or 1;
+`charging` (library 101) while charging, `usb` (102) on USB power, 100 when charged, and
+`unknown` before the first value on the scale. The linear 3264–4064 mV scale is the vendor's,
+not a measured discharge curve of this pack (#238).
 
 The quality and telemetry value in each case:
 
@@ -207,7 +236,7 @@ The quality and telemetry value in each case:
 | --- | --- | --- |
 | `not_validated` | No approved evidence (production) | Unknown, never low |
 | `no_sensor` / `no_sample` | Nothing wired, or nothing read yet | Unknown, never low |
-| `read_failed` | The latest read failed | Unknown, low cleared |
+| `read_failed` | The latest read failed (not produced by the CodeCell library read) | Unknown, low cleared |
 | `stale` | Older than `maxSampleAge` (wrap-safe) | Unknown, low cleared |
 | `implausible` | Outside the approved range, or equal to `0xFFFF` | Unknown, low cleared |
 | `valid` | Fresh and plausible | The value; low set at or below the enter threshold and cleared at or above the exit threshold |
