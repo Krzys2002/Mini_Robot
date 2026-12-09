@@ -1,0 +1,7 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration name="Micro Robot Desktop (Robot 9 Bench)" type="CMakeRunConfiguration" factoryName="Application" PROGRAM_PARAMS="--ble --ble-visual-control 9 --ble-visual-linear-step --ble-visual-angular-step --config Mini_Robot/config/robot-9-visual-bench.ini" WORKING_DIR="$PROJECT_DIR$" PROJECT_NAME="TermDesign" TARGET_NAME="micro_robot_desktop" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="TermDesign" RUN_TARGET_NAME="micro_robot_desktop">
+    <method v="2">
+      <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+    </method>
+  </configuration>
+</component>

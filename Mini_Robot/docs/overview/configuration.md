@@ -150,7 +150,7 @@ with the `[manual]` speed limits. The policy shapes its output; ControlLoop
 reapplies the same configured limits as the final command bound. These defaults
 are bring-up settings, not physically calibrated values.
 
-Live visual motion is enabled only with the simulation transport. The BLE
-transport remains available for connection and manual-drive work, while live
-visual command submission stays disabled until the physical acceptance gates
-are complete. A configuration file cannot override this activation boundary.
+Simulation enables live visual motion by default. A supervised BLE session
+requires the explicit `--ble --ble-visual-control <robot-id>` launch arguments
+after physical validation. This activation is scoped to the named robot and
+the current process. The INI file controls tuning and speed limits.

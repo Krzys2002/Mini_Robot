@@ -26,9 +26,9 @@ pixels over the accepted tabletop and the World Model View presents metric state
 See the [operator workflow](tabletop-homography.md#operator-procedure).
 Calibrated observations feed tracked WorldModel poses with explicit age and loss
 state. Explicitly started visual control can submit bounded commands through
-RobotManager to simulation. BLE remains available for connection and manual-drive
-work; BLE live visual command submission is disabled until physical acceptance
-gates pass. Physical accuracy/response/stopping remain unverified.
+RobotManager to simulation or to a physically validated BLE robot named in a
+supervised launch. The default BLE launch enables connection and manual drive.
+Physical accuracy, response and stopping require separate bench evidence.
 Localization instrumentation measures software receipt-to-output intervals; current
 live timestamps remain receipt estimates with unknown upstream buffering. This is
 not verified exposure-to-output or physical cadence/accuracy acceptance. BLE-specific state/diagnostics do not yet

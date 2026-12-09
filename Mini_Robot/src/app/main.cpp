@@ -43,9 +43,13 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace {
+
+constexpr micro_robot::LinearVelocityStep benchLinearVelocityStep{0.01, 0.10};
+constexpr double benchAngularStepRadiansPerSecond = 5.0;
 
 std::filesystem::path toPath(const QString& path)
 {
@@ -82,6 +86,16 @@ int main(int argc, char* argv[])
     const QCommandLineOption bleOption{QStringLiteral("ble"),
         QStringLiteral("Use the BLE transport instead of simulation (requires BLE build).")};
     arguments.addOption(bleOption);
+    const QCommandLineOption bleVisualControlOption{QStringLiteral("ble-visual-control"),
+        QStringLiteral("Permit supervised visual control for one physically validated BLE robot."),
+        QStringLiteral("robot-id")};
+    arguments.addOption(bleVisualControlOption);
+    const QCommandLineOption bleVisualLinearStepOption{QStringLiteral("ble-visual-linear-step"),
+        QStringLiteral("In a BLE visual bench session, set linear requests above 0.01 m/s in magnitude to 0.10 m/s before final limits.")};
+    arguments.addOption(bleVisualLinearStepOption);
+    const QCommandLineOption bleVisualAngularStepOption{QStringLiteral("ble-visual-angular-step"),
+        QStringLiteral("In a BLE visual bench session, set nonzero angular requests to ±5 rad/s before final limits.")};
+    arguments.addOption(bleVisualAngularStepOption);
     const QCommandLineOption exitAfterStartupOption{QStringLiteral("exit-after-startup"),
         QStringLiteral("Close the window once startup completes and exit through the normal "
                        "shutdown path (automated startup checks).")};
@@ -89,6 +103,23 @@ int main(int argc, char* argv[])
     arguments.process(application);
 
     using namespace micro_robot;
+    std::optional<RobotId> benchRobot;
+    if (arguments.isSet(bleVisualControlOption)) {
+        bool validRobotId = false;
+        const auto robotId = arguments.value(bleVisualControlOption).toUInt(&validRobotId);
+        if (!arguments.isSet(bleOption) || !validRobotId) {
+            std::cerr << "--ble-visual-control requires --ble and a valid robot ID.\n";
+            return 2;
+        }
+        benchRobot = RobotId{robotId};
+    }
+    const bool useBenchLinearStep = arguments.isSet(bleVisualLinearStepOption);
+    const bool useBenchAngularStep = arguments.isSet(bleVisualAngularStepOption);
+    if ((useBenchLinearStep || useBenchAngularStep) && !benchRobot) {
+        std::cerr << "BLE visual velocity steps require --ble-visual-control <robot-id>.\n";
+        return 2;
+    }
+
     // Configuration is loaded once, before anything else, and its values are injected
     // below. Diagnostics are logged after the logger has been configured from it.
     const bool configRequested = arguments.isSet(configOption);
@@ -210,8 +241,19 @@ int main(int argc, char* argv[])
     ControlTraceWriter controlTrace{logger.channel("visual-control"), controlRunDirectory};
     auto visualSettings = LiveVisualSettings::fromApplication(config);
     visualSettings.motionEnabled = simulation != nullptr;
-    if (!visualSettings.motionEnabled)
-        appLog.warning("Live visual motion is disabled for BLE until physical acceptance gates pass");
+    visualSettings.benchRobot = benchRobot;
+    if (useBenchLinearStep) {
+        visualSettings.loop.linearVelocityStep = benchLinearVelocityStep;
+        appLog.info("Operator enabled the bench linear velocity step", *benchRobot);
+    }
+    if (useBenchAngularStep) {
+        visualSettings.loop.angularStepRadiansPerSecond = benchAngularStepRadiansPerSecond;
+        appLog.info("Operator enabled the 5 rad/s bench angular velocity step", *benchRobot);
+    }
+    if (benchRobot)
+        appLog.info("Operator enabled supervised BLE visual control", *benchRobot);
+    else if (!visualSettings.motionEnabled)
+        appLog.warning("Live visual motion is disabled for BLE without explicit bench opt-in");
     LiveVisualController visualControl{controller, world, robots, visualSettings,
         {}, MonotonicClock::now, nullptr, &controlTrace};
     visualControl.setImagePointUndistorter(OpenCvCalibrationUndistorter::undistortPoint);
