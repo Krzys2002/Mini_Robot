@@ -537,6 +537,53 @@ TEST(ObstacleDetectionControllerTest, DiscardsResultsOfObsoleteSourceSizeAndCali
     EXPECT_GT(f.detection->inputGeneration(), generation2);
 }
 
+TEST(ObstacleDetectionControllerTest, FailedLabelRebuildSkipsDetectorWorkAndLeavesCoverageEmpty)
+{
+    // Review of #333: on a changed CellLabelMapKey whose rebuild fails, the worker
+    // must not fall back to the previous map for capture, detection or coverage.
+    for (const bool otherSource : {false, true}) {
+        Fixture f;
+        ASSERT_TRUE(f.captureBackground());
+        f.feed();
+        ASSERT_TRUE(until([&] { return f.observations.size() == 1; }));
+        ASSERT_GT(f.detection->diagnostics().cellCount, 0U);
+        const int captures = f.detector->captures;
+        const int resets = f.detector->resets;
+        const auto detected = f.detector->detected.size();
+        const std::uint32_t maskWidth = f.detector->maskWidth;
+
+        // Input the calibration cannot label: half the calibrated width, or a
+        // source the intrinsics do not belong to.
+        const auto source = otherSource ? QStringLiteral("camera-b") : QStringLiteral("camera-a");
+        const std::uint32_t width = otherSource ? kWidth : kWidth / 2;
+        const auto next = [&] {
+            f.clock += 250ms;
+            auto frame = frameAt(++f.sequence, f.clock, width);
+            f.detection->receiveMatched(source, frame, batchFor(*frame));
+        };
+        next();
+        f.detection->requestBackgroundCapture();
+        ASSERT_EQ(f.detection->diagnostics().background, BackgroundState::CapturePending);
+        next();
+        // The capture job has finished once the pending state is gone.
+        ASSERT_TRUE(until([&] { return f.detection->diagnostics().background != BackgroundState::CapturePending; }))
+            << (otherSource ? "other source" : "other size");
+        EXPECT_TRUE(f.detection->status().contains(QStringLiteral("no pixel-to-cell map")))
+            << f.detection->status().toStdString();
+
+        EXPECT_EQ(f.detector->captures, captures);
+        EXPECT_EQ(f.detector->resets, resets);
+        EXPECT_EQ(f.detector->detected.size(), detected);
+        EXPECT_EQ(f.detector->maskWidth, maskWidth);
+        EXPECT_EQ(f.detection->diagnostics().imagePixels, 0U);
+        EXPECT_EQ(f.detection->diagnostics().labeledPixels, 0U);
+        EXPECT_EQ(f.detection->diagnostics().cellCount, 0U);
+        EXPECT_EQ(f.detection->diagnostics().background, BackgroundState::None);
+        EXPECT_FALSE(f.detection->latest());
+        EXPECT_EQ(f.observations.size(), 1U);
+    }
+}
+
 TEST(ObstacleDetectionControllerTest, ReportsMissingCalibrationAndBatchSupport)
 {
     Fixture f;
