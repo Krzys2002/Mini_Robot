@@ -24,6 +24,19 @@ constexpr const char* kHeader = "micro_robot_obstacles";
     return ec == std::errc{} && ptr == end;
 }
 
+// One whitespace-delimited token, consumed in full, as a finite classic-locale
+// double. Rejects tokens such as "0.1-0.1" that a stream read would split in two.
+[[nodiscard]] bool parseFinite(const std::string& token, double& value)
+{
+    if (token.empty()) return false;
+    std::istringstream in{token};
+    in.imbue(std::locale::classic());
+    double parsed{};
+    if (!(in >> parsed) || in.peek() != std::char_traits<char>::eof() || !std::isfinite(parsed)) return false;
+    value = parsed;
+    return true;
+}
+
 } // namespace
 
 std::string validateObstacleMap(const ObstacleMap& map)
@@ -74,7 +87,7 @@ ObstacleMapParseResult parseObstacleMap(std::string_view text)
     std::string token;
     const auto keyword = [&](const char* expected) { return static_cast<bool>(in >> token) && token == expected; };
     const auto unsignedValue = [&](std::uint64_t& value) { return static_cast<bool>(in >> token) && parseUnsigned(token, value); };
-    const auto finite = [&](double& value) { return static_cast<bool>(in >> value) && std::isfinite(value); };
+    const auto finite = [&](double& value) { return static_cast<bool>(in >> token) && parseFinite(token, value); };
     const auto quoted = [&](std::string& value) {
         in >> std::ws;
         return in.peek() == '"' && static_cast<bool>(in >> std::quoted(value));
