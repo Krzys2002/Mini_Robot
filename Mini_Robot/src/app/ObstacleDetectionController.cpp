@@ -254,6 +254,9 @@ void ObstacleDetectionController::launch(Job job)
                     if (build) {
                         map = std::make_shared<const CellLabelMap>(std::move(*build.map));
                     } else {
+                        // The previous map belongs to another source, size or
+                        // calibration: never capture, detect or report coverage with it.
+                        map.reset();
                         result->labelFailure = true;
                         result->error = "no pixel-to-cell map: " + build.message;
                     }
@@ -341,6 +344,11 @@ void ObstacleDetectionController::finished(std::uint64_t generation, std::shared
         if (result->labelFailure) {
             labelFailure_ = true;
             pending_.reset();
+            // No map fits the current input: report no coverage rather than the old map's.
+            labels_.reset();
+            diagnostics_.imagePixels = 0;
+            diagnostics_.labeledPixels = 0;
+            diagnostics_.cellCount = 0;
             if (result->capture) {
                 captureInFlight_ = false;
                 diagnostics_.background = BackgroundState::None;
