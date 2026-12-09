@@ -218,7 +218,7 @@ workflow. Codec changes also need the
 ## macOS continuous integration
 
 The repository-level `.github/workflows/daily-build-test.yml` checks `master`
-once daily at **02:00 UTC**. It calls the reusable macOS, Linux, Windows and firmware build workflows
+once daily at **02:00 UTC**. It calls the reusable macOS, Linux and firmware build workflows
 only when a newly merged pull request is present in the checked-out `master`
 snapshot. A separate `pr-verification.yml` workflow runs daily at 02:00 UTC on
 `master`: one Ubuntu GCC desktop build with native BLE and marker tools enabled,
@@ -317,35 +317,10 @@ The full BLE desktop suite runs daily on master. Host desktop presets enable BLE
 and require Qt Bluetooth. Successful local tests do not establish hosted CI availability;
 account billing and runner access must be resolved by the repository owner.
 
-## Windows continuous integration
+## Windows local build and test
 
-The reusable `.github/workflows/windows-build-test.yml` uses the daily caller
-and read-only checkout. Its Windows jobs remain master-only and run on
-`windows-2022`; the affordable Linux PR/manual job remains separate:
-
-| Job (status check name) | Preset | Compiler | Builds |
-| --- | --- | --- | --- |
-| `Windows Server 2022 / MSVC / Desktop + tests` | `windows-msvc` | MSVC `cl` | Desktop, replay, BLE, and all test targets |
-| `Windows Server 2022 / MSVC / Core without Qt and OpenCV` | `core` | MSVC `cl` | Core libraries and their tests |
-
-The desktop job installs Ninja and OpenCV through Chocolatey, installs Qt 6.8.3
-(`win64_msvc2022_64`) through `aqtinstall`, configures the `windows-msvc` preset
-with explicit desktop/replay ON, builds all targets, and runs the
-[regression suite](#regression-suite). The core job installs only Ninja and runs
-the `core` preset against MSVC, so it fails if core targets or tests gain a Qt/OpenCV
-dependency. UI tests still run in their offscreen mode and hardware tests remain
-excluded by label.
-
-The prefix step selects an x64 MSVC OpenCV config and verifies its sibling
-`bin` contains OpenCV DLLs. It adds that directory and Qt's verified `bin` to
-`GITHUB_PATH` before configuration/build, so build-time GoogleTest discovery and
-CTest can load the runtime libraries. `CMAKE_PREFIX_PATH` alone does not configure
-DLL loading. Compiler version reporting reads `cl.exe` file metadata rather than
-invoking `cl /Bv` without a source file (which exits with D8003).
-
-Windows runtime verification is **pending**: the workflow is restricted to daily
-merged `master` snapshots, so authoring/linting it does not prove a Windows build
-or test pass. Require a successful Windows run before claiming #106 validation.
+Windows CI workflows have been removed. The `windows-msvc` preset remains
+available for local portability checks; a CI run is no longer produced.
 
 To run the same desktop commands locally from a Visual Studio developer terminal
 in `Mini_Robot`:
@@ -365,10 +340,7 @@ Runtime packaging is handled separately; see [Windows deployment](windows-deploy
 
 ### Required status checks
 
-The desktop workflow no longer provides a pull request status check. If branch
-protection requires `Pull request verification / desktop`, an administrator must
-update that rule separately. The daily GCC/Clang/macOS/Windows matrix provides
-broader post-merge coverage. Billing/spending-limit failures
+The daily GCC/Clang/macOS matrix provides post-merge coverage. Billing/spending-limit failures
 that prevent a runner starting are infrastructure failures, not compiler/test
 results; only executed jobs count as validation.
 
