@@ -104,7 +104,12 @@ bool ObstacleEditorController::canLoad() const
     return store_ && world_.obstacles().frame && !draftForOtherFrame() && !busy_ && !shuttingDown_;
 }
 bool ObstacleEditorController::canDiscard() const { return draft_ && !busy_ && !shuttingDown_; }
-ObstacleTool ObstacleEditorController::tool() const { return draft_ ? draft_->tool() : ObstacleTool::None; }
+ObstacleTool ObstacleEditorController::tool() const
+{
+    // A draft kept for another frame keeps its tool and pending points for when
+    // that frame returns, but owns no clicks meanwhile.
+    return draft_ && !draftForOtherFrame() ? draft_->tool() : ObstacleTool::None;
+}
 
 void ObstacleEditorController::pushToWorld()
 {
@@ -128,7 +133,6 @@ void ObstacleEditorController::syncWithWorld()
         ++generation_;
         status_ = QStringLiteral("Obstacles: new map for frame %1.").arg(QString::fromStdString(frame->frameId));
     }
-    if (draftForOtherFrame() && draft_->tool() != ObstacleTool::None) draft_->setTool(ObstacleTool::None);
     if (draftActive()) pushToWorld();
     if (draftForOtherFrame())
         status_ = QStringLiteral("Obstacle draft belongs to frame %1; save or discard it to edit the active frame.")
@@ -140,7 +144,8 @@ void ObstacleEditorController::setInteractionBlocked(bool blocked)
 {
     if (blocked_ == blocked) return;
     blocked_ = blocked;
-    if (blocked && draft_ && draft_->tool() != ObstacleTool::None) draft_->setTool(ObstacleTool::None);
+    if (blocked && draft_ && !draftForOtherFrame() && draft_->tool() != ObstacleTool::None)
+        draft_->setTool(ObstacleTool::None);
     notifyChanged();
 }
 
@@ -253,7 +258,6 @@ bool ObstacleEditorController::save()
     const auto map = draft_->map();
     const auto revision = draft_->mapRevision();
     const auto generation = generation_;
-    if (draft_->tool() != ObstacleTool::None) draft_->setTool(ObstacleTool::None);
     busy_ = true;
     publish(QStringLiteral("Saving obstacle map…"));
     QMetaObject::invokeMethod(workerContext_, [this, store = store_, map, revision, generation] {
@@ -282,7 +286,6 @@ bool ObstacleEditorController::load()
     if (!canLoad()) return false;
     const auto frame = *world_.obstacles().frame;
     const auto generation = ++generation_;
-    if (draft_ && draft_->tool() != ObstacleTool::None) draft_->setTool(ObstacleTool::None);
     busy_ = true;
     publish(QStringLiteral("Loading obstacle map…"));
     QMetaObject::invokeMethod(workerContext_, [this, store = store_, frame, generation] {
