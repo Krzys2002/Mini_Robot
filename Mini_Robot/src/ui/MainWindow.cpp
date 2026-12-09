@@ -256,6 +256,7 @@ void MainWindow::bindVisualControl(LiveVisualController& control, VisionControll
     auto* panel = new VisualControlPanel(control, this);
     contentLayout_->insertWidget(contentLayout_->count() - 1, panel);
     connect(&vision, &VisionController::previewAvailable, panel, &VisualControlPanel::presentPreview);
+    connect(panel, &VisualControlPanel::undistortedPreviewRequested, &vision, &VisionController::setUndistortedPreviewEnabled);
 }
 
 void MainWindow::bindCalibration(CalibrationController& calibration)

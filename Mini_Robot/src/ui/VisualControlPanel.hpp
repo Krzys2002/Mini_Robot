@@ -15,6 +15,8 @@ class QVBoxLayout;
 namespace micro_robot {
 class LiveVisualController;
 class VisionOverlay;
+class CameraFrameModeControl;
+enum class VisualImageSpace;
 // Presentation only; coordinate validation, control and command ownership live
 // in the application/domain services.
 class VisualControlPanel final : public QWidget {
@@ -30,6 +32,8 @@ public:
     [[nodiscard]] bool pathEditing() const noexcept { return pathEditing_; }
     [[nodiscard]] const MetricPath& draftPath() const noexcept { return draftPath_; }
     [[nodiscard]] const MetricPath& finishedPath() const noexcept { return finishedPath_; }
+signals:
+    void undistortedPreviewRequested(bool enabled);
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void hideEvent(QHideEvent* event) override;
@@ -40,15 +44,19 @@ private:
     static constexpr std::size_t MaximumStrokeSamples = 1024;
     void toggleFullScreen();
     void updateEmbeddedPreviewHeight();
+    void showPreview(VisionDebugFramePtr preview);
+    [[nodiscard]] VisualImageSpace imageSpace() const;
     [[nodiscard]] std::optional<WorldPoint2D> mapPathPoint(double u, double v) const;
     void sampleStroke(QPointF position);
     void finishStroke();
     [[nodiscard]] bool currentPreviewCanEditPath() const;
     void refreshPathOverlay();
+    void refreshTargetOverlay();
     void refreshPathControls();
     void invalidatePathScopeIfChanged();
     LiveVisualController& control_;
     VisionOverlay* view_{};
+    CameraFrameModeControl* undistorted_{};
     QVBoxLayout* previewLayout_{};
     QWidget* previewPanel_{};
     QPointer<QDialog> fullScreen_;

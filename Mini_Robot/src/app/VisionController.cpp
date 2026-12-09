@@ -4,11 +4,48 @@
 #include "calibration/WorkspaceProfile.hpp"
 #include <set>
 #include <algorithm>
+#include <cmath>
 
 #include <stdexcept>
 #include <utility>
 
 namespace micro_robot {
+namespace {
+std::optional<UndistortedVisionPreview> undistortPreview(const VisionDebugFrame& preview,
+    ICalibrationUndistorter& undistorter, const IntrinsicCalibration& intrinsics)
+{
+    const auto& original = *preview.frame;
+    UndistortedVisionPreview corrected;
+    std::vector<ImageCorner> corners;
+    for (const auto& marker : preview.markers) {
+        if (!std::all_of(marker.marker.corners.begin(), marker.marker.corners.end(),
+                [](const MarkerCorner& p) { return std::isfinite(p.u) && std::isfinite(p.v); }))
+            continue;
+        corrected.markers.push_back(marker);
+        for (const auto& point : marker.marker.corners) corners.push_back({point.u, point.v});
+    }
+
+    auto result = undistorter.undistortWithCorners(original, intrinsics, corners);
+    if (!result.error.empty() || !result.frame || !isValidFrame(*result.frame)
+        || result.frame->sequence != original.sequence || result.frame->capturedAt != original.capturedAt
+        || result.frame->width != original.width || result.frame->height != original.height
+        || result.frame->pixelFormat != original.pixelFormat)
+        return {};
+
+    corrected.frame = std::move(result.frame);
+    if (result.corners.size() != corners.size()) corrected.markers.clear();
+    auto point = result.corners.begin();
+    for (auto& marker : corrected.markers) {
+        for (auto& corner : marker.marker.corners) {
+            corner = {point->u, point->v};
+            ++point;
+        }
+        marker.geometry = markerGeometry(marker.marker.corners);
+    }
+    return corrected;
+}
+}
+
 VisionController::VisionController(std::unique_ptr<IMarkerDetector> detector, LogChannel log, QObject* parent)
     : VisionController(std::move(detector), std::move(log), RobotMarkerMap{}, parent)
 {
@@ -74,6 +111,7 @@ void VisionController::setInput(const QString& sourceId, bool streaming)
 {
     if (shuttingDown_) return;
     if (sourceId == sourceId_ && streaming == streaming_) return;
+    previewCalibration_.reset();
     invalidate();
     sourceId_ = sourceId;
     streaming_ = streaming && !sourceId.isEmpty();
@@ -106,6 +144,25 @@ void VisionController::setDebugEnabled(bool enabled) {
     if(shuttingDown_ || debugEnabled_==enabled) return;
     debugEnabled_=enabled; metrics_.reset(); ++statisticsEpoch_;
     if(!enabled) emit previewAvailable(sourceId_,{});
+}
+void VisionController::setPreviewUndistorter(std::unique_ptr<ICalibrationUndistorter> undistorter)
+{
+    previewUndistorter_ = std::move(undistorter);
+}
+void VisionController::setPreviewCalibration(const std::optional<IntrinsicCalibration>& calibration)
+{
+    if (shuttingDown_ || (!calibration && !previewCalibration_)) return;
+    if (calibration && previewCalibration_ && calibration->sourceId == previewCalibration_->sourceId
+        && calibration->width == previewCalibration_->width && calibration->height == previewCalibration_->height
+        && calibration->cameraMatrix == previewCalibration_->cameraMatrix
+        && calibration->distortion == previewCalibration_->distortion) return;
+    previewCalibration_ = calibration && validateIntrinsicCalibration(*calibration).empty()
+        ? std::make_shared<const IntrinsicCalibration>(*calibration) : nullptr;
+    emit previewAvailable(sourceId_, {});
+}
+void VisionController::setUndistortedPreviewEnabled(bool enabled)
+{
+    undistortedPreviewEnabled_ = enabled;
 }
 void VisionController::setFrameLoggingEnabled(bool enabled) {
     if(shuttingDown_ || frameLoggingEnabled_==enabled) return;
@@ -172,9 +229,12 @@ void VisionController::dispatch()
     const auto sourceName = sourceId_.toStdString();
     const auto enqueued=pendingEnqueued_;
     const auto debugEnabled=debugEnabled_;
+    const auto previewUndistorter = previewUndistorter_;
+    const auto cameraIntrinsics = previewCalibration_;
+    const bool correctPreview = undistortedPreviewEnabled_;
     const auto revision=calibrationRevision_;
     const auto statisticsEpoch=statisticsEpoch_;
-    QMetaObject::invokeMethod(workerContext_, [this, detector, markerMap, converter, workspace, referenceDraft, referenceGeneration, sourceName, frame, generation, enqueued, debugEnabled, revision, statisticsEpoch] {
+    QMetaObject::invokeMethod(workerContext_, [this, detector, markerMap, converter, workspace, referenceDraft, referenceGeneration, sourceName, frame, generation, enqueued, debugEnabled, previewUndistorter, cameraIntrinsics, correctPreview, revision, statisticsEpoch] {
         const auto start = MonotonicClock::now();
         auto result = std::make_shared<MarkerDetections>();
         try {
@@ -238,8 +298,26 @@ void VisionController::dispatch()
 
         }
         auto preview=debugEnabled?makeVisionDebugFrame(frame,result,markerMap):nullptr;
+        bool usedCameraIntrinsics = false;
+        if (preview && previewUndistorter) {
+            const IntrinsicCalibration* optics = nullptr;
+            if (workspace && calibrationCompatibilityError(
+                    workspace->intrinsics, sourceName, frame->width, frame->height).empty())
+                optics = &workspace->intrinsics;
+            else if (cameraIntrinsics && cameraIntrinsics->width == frame->width && cameraIntrinsics->height == frame->height) {
+                optics = cameraIntrinsics.get();
+                usedCameraIntrinsics = true;
+            }
+            preview->canUndistort = optics != nullptr;
+            if (optics && correctPreview) {
+                try { preview->undistorted = undistortPreview(*preview, *previewUndistorter, *optics); }
+                catch (...) { /* A preview failure must preserve the raw vision result. */ }
+                preview->undistortionFailed = !preview->undistorted;
+            }
+        }
         timing.preparedAt=MonotonicClock::now(); timing.debugPreparation=timing.preparedAt-timing.conversionFinished;
-        QMetaObject::invokeMethod(this, [this, generation, timing, referenceGeneration, referenceFrame, result = std::move(result), preview = std::move(preview), metric = std::move(metric)]() mutable {
+        QMetaObject::invokeMethod(this, [this, generation, timing, referenceGeneration, referenceFrame,
+            cameraIntrinsics, usedCameraIntrinsics, result = std::move(result), preview = std::move(preview), metric = std::move(metric)]() mutable {
             busy_ = false;
             if (generation == generation_ && !shuttingDown_ && streaming_) {
                 if(metric && metric->placement && workspace_ && workspace_->references) {
@@ -308,8 +386,14 @@ void VisionController::dispatch()
                 if(generation==generation_ && referenceGeneration==referenceDraftGeneration_ && !shuttingDown_ && referenceFrame)
                     emit referenceObservationsAvailable(referenceFrame);
                 // Observation consumers can also invalidate synchronously.
-                if (generation == generation_ && !shuttingDown_)
+                if (generation == generation_ && !shuttingDown_) {
+                    if (preview && usedCameraIntrinsics && cameraIntrinsics != previewCalibration_) {
+                        preview->canUndistort = false;
+                        preview->undistorted.reset();
+                        preview->undistortionFailed = false;
+                    }
                     emit previewAvailable(source, preview);
+                }
                 timing.delivery=MonotonicClock::now()-deliveryStart;
                 if(generation==generation_ && timing.statisticsEpoch==statisticsEpoch_ && !shuttingDown_) {
                     const auto instrumentationStart=MonotonicClock::now();

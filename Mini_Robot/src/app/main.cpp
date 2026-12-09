@@ -229,6 +229,10 @@ int main(int argc, char* argv[])
     QObject::connect(&controller, &DesktopController::frameAvailable, &workspace, &WorkspaceCalibrationController::receiveFrame);
     VisionController vision{std::make_unique<OpenCvAprilTagDetector>(), logger.channel("vision")};
     vision.setMetricConverter(std::make_unique<OpenCvMetricObservationConverter>());
+    vision.setPreviewUndistorter(std::make_unique<OpenCvCalibrationUndistorter>());
+    QObject::connect(&calibration, &CalibrationController::changed, &vision, [&] {
+        vision.setPreviewCalibration(calibration.profile());
+    });
     QObject::connect(&workspace, &WorkspaceCalibrationController::profileChanged, &vision, [&] {
         vision.setWorkspaceCalibration(workspace.profile());
     });

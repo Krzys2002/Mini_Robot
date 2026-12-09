@@ -189,6 +189,28 @@ bool LiveVisualController::canAcknowledgeControllerFault() const
         && ready();
 }
 std::optional<ControlCycle> LiveVisualController::lastCycle() const { return loop_ ? loop_->lastCycle() : std::nullopt; }
+QString LiveVisualController::commandDescription() const
+{
+    const auto cycle = lastCycle();
+    const auto speed = [](const std::optional<VelocityCommand>& command) {
+        return command && std::isfinite(command->linearMetersPerSecond) && std::isfinite(command->angularRadiansPerSecond)
+            ? QStringLiteral("%1 m/s · %2 rad/s").arg(command->linearMetersPerSecond, 0, 'f', 3)
+                .arg(command->angularRadiansPerSecond, 0, 'f', 3)
+            : QStringLiteral("—");
+    };
+    const auto submission = [](std::optional<CommandSubmission> result, std::optional<std::uint64_t> sequence) {
+        if (!result) return QStringLiteral("—");
+        auto label = submissionLabel(*result).replace(u'_', u' ');
+        if (sequence) label = QStringLiteral("#%1 · %2").arg(*sequence).arg(label);
+        if (*result == CommandSubmission::Submitted) label += QStringLiteral(" · delivery unconfirmed");
+        return label;
+    };
+    return QStringLiteral("Controller output   %1\nBounded velocity request   %2\nVelocity submission   %3\nStop submission   %4")
+        .arg(speed(cycle ? cycle->requested : std::nullopt),
+            speed(cycle ? cycle->bounded : std::nullopt),
+            cycle ? submission(cycle->submission, cycle->commandSequence) : QStringLiteral("—"),
+            cycle ? submission(cycle->stopSubmission, cycle->stopSequence) : QStringLiteral("—"));
+}
 QString LiveVisualController::workspaceCalibrationRevision() const
 {
     return QString::fromStdString(desktop_.workspaceCalibrationRevision());
@@ -237,7 +259,7 @@ bool LiveVisualController::setTarget(double x, double y, double heading)
     status_ = QStringLiteral("Target applied — Start required"); publish(); return true;
 }
 bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32_t width, std::uint32_t height,
-    double u, double v, double heading, Timestamp capturedAt, const QString& workspaceRevision)
+    double u, double v, double heading, Timestamp capturedAt, const QString& workspaceRevision, VisualImageSpace space)
 {
     if (running()) return false;
     if (!std::isfinite(heading)) {
@@ -245,7 +267,7 @@ bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32
         publish();
         return false;
     }
-    const auto world = mapImagePointToWorld(source, width, height, u, v, capturedAt, workspaceRevision);
+    const auto world = mapImagePointToWorld(source, width, height, u, v, capturedAt, workspaceRevision, space);
     if (!world) {
         status_ = QStringLiteral("Image target rejected — stale frame or camera, resolution, or calibration changed");
         publish();
@@ -255,7 +277,7 @@ bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32
 }
 std::optional<WorldPoint2D> LiveVisualController::mapImagePointToWorld(const QString& source,
     std::uint32_t width, std::uint32_t height, double u, double v, Timestamp capturedAt,
-    const QString& workspaceRevision) const
+    const QString& workspaceRevision, VisualImageSpace space) const
 {
     const auto& profile = desktop_.workspaceCalibrationProfile();
     if (!canMapImage(source, width, height, capturedAt, workspaceRevision)
@@ -266,8 +288,17 @@ std::optional<WorldPoint2D> LiveVisualController::mapImagePointToWorld(const QSt
         return {};
     }
     try {
-        const auto undistorted = imagePointUndistorter_({u, v}, profile->intrinsics);
-        if (!undistorted) throw std::runtime_error("Point undistortion failed");
+        const auto undistorted = space == VisualImageSpace::Raw
+            ? imagePointUndistorter_({u, v}, profile->intrinsics) : std::optional{ImageCorner{u, v}};
+        if (!undistorted) return {};
+        if (space == VisualImageSpace::Undistorted) {
+            // Corrected pixels outside the captured image are black padding.
+            if (!imagePointDistorter_) return {};
+            const auto raw = imagePointDistorter_(*undistorted, profile->intrinsics);
+            if (!raw || !std::isfinite(raw->u) || !std::isfinite(raw->v)
+                || raw->u < 0 || raw->v < 0 || raw->u > width - 1 || raw->v > height - 1)
+                return {};
+        }
         const auto world = projectWorkspacePoint(*profile->homography, *undistorted);
         if (!world || !profile->bounds.contains(*world)) return {};
         return world;
@@ -296,21 +327,23 @@ bool LiveVisualController::canEditPathFromImage(const QString& source, std::uint
     return canMapImage(source, width, height, capturedAt, workspaceRevision)
         && world_.robot(selected_).has_value() && static_cast<bool>(imagePointDistorter_);
 }
-std::optional<ImageCorner> LiveVisualController::mapWorldPointToRawImage(WorldPoint2D point) const
+std::optional<ImageCorner> LiveVisualController::mapWorldPointToImage(WorldPoint2D point, VisualImageSpace space) const
 {
     const auto& profile = desktop_.workspaceCalibrationProfile();
-    if (!imagePointDistorter_ || !profile || !profile->homography
+    if (!profile || !profile->homography
         || !validateWorkspaceCalibrationProfile(*profile).empty() || !profile->bounds.contains(point)
         || workspaceCalibrationRevision().isEmpty() || world_.workspaceFrameId() != profile->frameId
         || source_ != QString::fromStdString(profile->intrinsics.sourceId)) return {};
     try {
         const auto undistorted = unprojectWorkspacePoint(*profile->homography, point);
         if (!undistorted) return {};
-        auto raw = imagePointDistorter_(*undistorted, profile->intrinsics);
-        if (!raw || !std::isfinite(raw->u) || !std::isfinite(raw->v)
-            || raw->u < 0 || raw->v < 0 || raw->u > profile->intrinsics.width - 1
-            || raw->v > profile->intrinsics.height - 1) return {};
-        return raw;
+        const auto image = space == VisualImageSpace::Raw
+            ? (imagePointDistorter_ ? imagePointDistorter_(*undistorted, profile->intrinsics) : std::nullopt)
+            : undistorted;
+        if (!image || !std::isfinite(image->u) || !std::isfinite(image->v)
+            || image->u < 0 || image->v < 0 || image->u > profile->intrinsics.width - 1
+            || image->v > profile->intrinsics.height - 1) return {};
+        return image;
     } catch (const std::exception&) { return {}; }
 }
 bool LiveVisualController::motionEnabledForSelection() const

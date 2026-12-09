@@ -12,18 +12,20 @@
 class QPlainTextEdit;
 namespace micro_robot {
 class VisionController;
-// GUI-thread presentation only. Paints one immutable, matched raw-frame/overlay
+// GUI-thread presentation only. Paints one immutable, matched frame/overlay
 // snapshot; QImage borrows its retained storage only during painting.
 class VisionOverlay final : public CameraImageView {
     Q_OBJECT
 public:
     explicit VisionOverlay(QWidget* parent = nullptr);
-    void present(VisionDebugFramePtr preview);
-    void setPathOverlay(std::vector<ImagePoint> rawImagePoints);
-    void appendPathStroke(ImagePoint rawImagePoint);
+    void present(VisionDebugFramePtr preview, bool undistorted = false);
+    void setTargetOverlay(std::optional<ImageCorner> point);
+    void setPathOverlay(std::vector<ImagePoint> imagePoints);
+    void appendPathStroke(ImagePoint imagePoint);
     void setPathOverlayVisible(bool visible);
     QCheckBox* createMarkerToggle(QWidget* parent);
     [[nodiscard]] VisionDebugFramePtr preview() const { return preview_; }
+    [[nodiscard]] bool isUndistorted() const { return undistorted_; }
     [[nodiscard]] QPointF imageToView(ImagePoint point) const;
 signals:
     void strokeMoved(QPointF position);
@@ -34,10 +36,12 @@ protected:
     void paintImageOverlay(QPainter&) override;
 private:
     VisionDebugFramePtr preview_;
+    std::optional<ImageCorner> targetOverlay_;
     std::vector<ImagePoint> pathOverlay_;
     std::vector<ImagePoint> pathStroke_;
     bool pathOverlayVisible_{true};
     bool markersVisible_{true};
+    bool undistorted_{};
 };
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT
