@@ -2,9 +2,10 @@
 
 Source: [ClearanceField.hpp](../../src/planning/ClearanceField.hpp) and
 [CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp) (Qt-free, in
-`micro_robot_planning`). #91 task 91a turns a blocked-cell layer on an
+`micro_robot_planning`). #91 task 91a turns obstacle polygons and a blocked-cell layer on an
 [occupancy-grid layout](world-model.md#occupancy-grid) into a conservative
-clearance field and one shared collision rule for robot-centre geometry. A\*
+clearance field, whose inflation stays within one cell of the configured
+clearance, and one shared collision rule for robot-centre geometry. A\*
 (#92) and post-processing (#93) are separate issues. Nothing here plans a path or
 drives a robot.
 
@@ -28,70 +29,126 @@ rotation centre.
 
 ## Clearance field
 
-`ClearanceField::build(layout, blocked)` takes a `CellLayer<std::uint8_t>` where a
-non-zero value marks a blocking cell. A layer from another layout returns
-`nullopt`. With `R` the cell circumradius (`cellSize * sqrt(2) / 2`), the field
-stores per cell:
+`ClearanceField::build(layout, blocked, polygons)` takes a
+`CellLayer<std::uint8_t>`, where a non-zero value marks a blocking cell, and the
+obstacle polygons. It returns `nullopt` for a layer from another layout or a
+polygon vertex outside the bounds. The obstacles are:
+
+- the polygons, taken **exactly** (the manual obstacles of #89);
+- each blocking cell, taken as its whole closed box. These are cells with no
+  finer geometry, such as future detector evidence (#94/#95).
+
+The partial boundary cells past the maximum edges need not be blocked. The edge
+term below already gives them 0. Without polygons, the call is
+`build(layout, blocked)`. A raster cover passed that way stays conservative, but
+it is then tight only to the raster, not to the polygons it came from. Pass the
+polygons whenever their geometry is known.
+
+The field stores per cell:
 
 ```text
-field(c) = min( D(c), max(0, b(c)) + R )      metres, rounded down to float
-g(c)     = field(c) - 2R                      cellClearance(c), clearanceAt(p)
+field(c) = min( dist(box(c), obstacles), e(box(c)) )      metres, rounded down to float
+g(c)     = field(c) - quantisationMargin()                cellClearance(c), clearanceAt(p)
 ```
 
-- `D(c)` is the exact Euclidean distance from `centre(c)` to the nearest blocking
-  cell centre. `squaredCellDistances` computes the squared column/row offsets
-  with the separable Felzenszwalb–Huttenlocher lower envelope in exact integer
-  arithmetic (rational breakpoints, no floating-point ties), in O(cells).
-- `b(c)` is the signed distance from `centre(c)` to the nearest of the **four**
-  workspace edges. It applies on every side and every table, including tables
-  that are a whole number of cells and so have no boundary cells.
+- `box(c)` is the closed cell square. `dist` is the exact Euclidean distance
+  from the box to the nearest obstacle point. `e` is the distance from the box to
+  the nearest of the **four** workspace edges: `max(0, min(x0, W - x1, y0, H - y1))`
+  in coordinates from the minimum corner. It applies on every side and every
+  table, including tables that are a whole number of cells and so have no
+  boundary cells.
+- **Blocking boxes.** The gap between two cell boxes is
+  `cellSize * sqrt(max(0, |dc| - 1)^2 + max(0, |dr| - 1)^2)`. That is the
+  distance from `c` to the nearest cell of the blocking set dilated by its 8
+  neighbours. `squaredCellDistances` computes it on the dilated set with the
+  separable Felzenszwalb–Huttenlocher lower envelope, in exact integer
+  arithmetic (rational breakpoints, no floating-point ties) and O(cells).
+- **Polygons.** Cells a polygon overlaps (`coverPolygon`) store 0. For any other
+  cell, the nearest polygon point lies on an edge, in a cell that edge's
+  supercover touches.
+  - The same transform, run on those edge cells (dilated), gives a lower bound:
+    the box gap to the nearest one.
+  - When that bound is already at least the blocking or edge distance, the
+    polygons cannot be closer and nothing more is done.
+  - Otherwise the edge cells are visited in ascending box gap from that bound,
+    and the exact box-to-segment distance is taken for each new edge. The visit
+    stops once the gap alone reaches the best distance found. For a disjoint box
+    and segment that distance is the smallest endpoint-to-box or
+    corner-to-segment distance.
 - Values are computed in double, lowered by `kClearanceGuardMeters` (1 pm) and
   `kClearanceGuardRelative` (4 ulp), then rounded down to float by
-  `floatAtMost`. A stored value is never above the exact one. Blocking cells
-  store 0.
-- `quantisationMargin()` is `2R` plus `2e`, rounded up. `e` is the sub-tolerance
+  `floatAtMost`. A stored value is never above the exact one. Blocking and
+  overlapped cells store 0.
+- `quantisationMargin()` is `2e`, rounded up. `e` is the sub-tolerance
   remainder a last column or row may absorb: `kGridToleranceCells` times the
-  larger extent, about 1 nm on a 1 m table. It keeps the bound literal even for
-  points in that remainder. The formulas below write the margin as `2R` for
-  brevity.
+  larger extent, about 1 nm on a 1 m table. A point in that remainder lies just
+  past its cell box, and so may an obstacle point of a blocking cell there. The
+  cell itself needs no margin, because `field(c)` is already the minimum over its
+  box.
 
-**Why `g` is safe.** Polygon cover occupies every cell whose closed box overlaps
-an obstacle, so every obstacle point `q` lies in some blocking cell `c_q`. For any
-point `p` in cell `c`:
+**Why `g` is safe.** `cellAt` maps every point `p` to a cell `c` whose box
+contains `p`, up to the remainder `e`. For every obstacle point `q`:
 
 ```text
-D(c) <= |centre(c) - centre(c_q)| <= |centre(c) - p| + |p - q| + |q - centre(c_q)| <= |p - q| + 2R
-edge distance of p >= b(c) - R = (b(c) + R) - 2R
+|p - q| >= dist(box(c), q) - e >= field(c) - 2e = g(c)
+edge distance of p >= e(box(c)) - e >= g(c)
 ==>  g(c) <= true clearance of p   (to every obstacle and every table edge)
 ```
 
-Every safety comparison uses `g`, never `D`. `clearanceAt(point)` returns
-`nullopt` outside the closed bounds or for a non-finite coordinate. It never
-clamps.
+Every safety comparison uses `g`. `clearanceAt(point)` returns `nullopt`
+outside the closed bounds or for a non-finite coordinate. It never clamps.
+
+**Cost.** On a 250 000-cell grid (the `kMaxGridCells` limit), a Release build on
+the development machine took:
+
+| Obstacles | Build time |
+| --- | --- |
+| None | 7 ms |
+| Small square at the centre | 230 ms |
+| A ring of 64 polygons with 64 vertices each | 370 ms |
+| 256 polygons with 256 vertices each | 245 ms |
+
+A 1 m × 0.6 m table at 5 mm cells with four rectangles took 9 ms. The map-build
+worker (91b) runs this off the planner thread.
 
 ## Inflated grid
 
 `inflate(footprint)` returns the binary configuration-space grid for one
-footprint: 1 where `g(c) < required()`, 0 elsewhere. Only `required()` matters,
-so radius and margin can trade off exactly. The grid is monotonic in
-`required()`.
+footprint: 1 where `g(c) < required()`, 0 elsewhere. A cell is inflated exactly
+when some point of it may be closer than `required()` to an obstacle or edge.
+Only `required()` matters, so radius and margin can trade off exactly. The grid
+is monotonic in `required()`.
 
-How far inflation reaches, measured from cell centres to the nearest obstacle
-point or table edge:
+How far inflation reaches, measured from cell centres to the obstacle geometry
+the field was built from:
 
 - **Never under-inflated.** Every cell whose centre is closer than `required()`
-  is inflated.
-- **Bounded over-inflation.** No cell whose centre is farther than
-  `required() + inflationOverreach()` is inflated. The overreach is `3R` (plus `3e`):
-  2.1 mm at 1 mm cells, 10.6 mm at 5 mm and 21.2 mm at 10 mm. This holds when
-  every blocking cell touches an obstacle or extends past an edge, as the
-  manual raster guarantees.
+  is inflated, since its box is at least as close.
+- **Within one cell.** No cell whose centre is farther than
+  `required() + inflationOverreach()` is inflated. The overreach is `R` (plus
+  `2e`), because an inflated box has a point within `required()` of an obstacle
+  and the centre lies within `R` of that point. That is 0.71 cellSize: 3.5 mm at
+  5 mm cells and 7.1 mm at 10 mm cells. Against a straight wall the overreach is
+  at most half a cell.
+
+The #331 review fixture is a wall whose face sits 1 mm into a cell, with a 15 mm
+requirement:
+
+| Cells | Farthest inflated centre | Previous rule |
+| --- | --- | --- |
+| 5 mm | 16.5 mm | 21.5 mm |
+| 10 mm | 14.0 mm | 24.0 mm |
+
+The previous rule measured from cell centres to blocking-cell centres and
+allowed `3R`.
 
 A narrow passage of width `w` is therefore closed whenever `w < 2 * required()`.
-A grid-aligned passage is guaranteed open once
-`w >= 2 * required() + 2 * inflationOverreach() + cellSize`. Between the two, the
-outcome depends on where the passage sits on the grid. Smaller cells shrink
-that band.
+A passage between parallel axis-aligned walls is guaranteed open once
+`w > 2 * required() + 2 * cellSize`: then some row of whole cells fits between
+the walls with `required()` to spare, wherever the passage sits on the grid.
+Between the two, the outcome depends on that position. The 60 mm passage in the
+tests is open for `required()` below 25 mm at 5 mm cells and below 20 mm at
+10 mm cells (previously 17.9 mm and 5.8 mm). Geometry alone allows 30 mm.
 
 ## Collision checker
 
@@ -143,17 +200,21 @@ clearance at every point. That is how a #92 path will be validated.
 - squared distances equal to a brute-force reference, exactly, on random layers
   (empty to fully blocked, 1×N, N×1 and 1×1 grids);
 - the stored field never above, and within float precision of, the exact
-  definition; float storage never rounding up;
+  definition, by brute force over every blocking box and over every polygon
+  vertex and edge, at 5 mm and 2.1 mm cells; float storage never rounding up;
 - analytic edges on all four sides of a whole-multiple table with no boundary
   cells;
 - `g(p)` never above the true distance to random star polygons and table edges,
-  on uneven and whole-multiple signed tables;
+  on uneven and whole-multiple signed tables. This holds for exact polygons and
+  for the raster passed as solid cells, and the raster is never less
+  conservative;
 - out-of-bounds and non-finite queries, and foreign layers;
-- two-sided inflation against true centre distances (never under, at most `3R`
-  over);
+- two-sided inflation against true centre distances at 5 mm and 10 mm cells:
+  never under, at most `R` over, and so under one cell;
+- the review wall fixture at 5 mm and 10 mm cells, with literal cells;
 - Euclidean rather than chessboard distance at a rectangle corner;
 - a 60 mm passage that closes and opens predictably and monotonically as the
-  radius grows, at 5 mm and 10 mm cells;
+  radius grows, at 5 mm and 10 mm cells, with the concrete thresholds above;
 - radius and margin inflating identically.
 
 [Collision checker tests](../../tests/planning/CollisionCheckerTest.cpp) cover:
@@ -171,8 +232,13 @@ Deliberate mutations caught by these tests:
 
 | Mutation | Failing tests |
 | --- | --- |
-| Dropping the edge term | 7 |
-| Using `R` instead of `2R` | 4 |
+| Dropping the edge term | 8 |
+| Measuring the edge term from the cell centre | 6 |
+| Skipping the polygon refinement (box gap only) | 4 |
+| Centre gap instead of box gap (no dilation) | 4 |
+| Starting the edge-cell search one gap too far | 3 |
+| Searching one quadrant only | 7 |
+| Box-to-segment distance without the corner terms | 4 |
 | Dropping the half-spacing bound | 1 |
 | Counting the margin twice | 2 |
 | Skipping the last arc sample | 2 |
