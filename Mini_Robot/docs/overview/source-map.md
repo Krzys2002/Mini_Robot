@@ -104,6 +104,7 @@ reports are scope/history, not evidence that future modules are present.
 | [src/transport/ble/QtBleBackend.hpp](../../src/transport/ble/QtBleBackend.hpp), [QtBleBackend.cpp](../../src/transport/ble/QtBleBackend.cpp) | [Native Qt BLE Central adapter](ble-connection.md) |
 | [src/ui/MainWindow.cpp](../../src/ui/MainWindow.cpp) | [ui](desktop-demo.md) |
 | [src/ui/MainWindow.hpp](../../src/ui/MainWindow.hpp) | [ui](desktop-demo.md) |
+| [src/world/Obstacle.hpp](../../src/world/Obstacle.hpp), [Obstacle.cpp](../../src/world/Obstacle.cpp) | [obstacles](world-model.md#obstacles) |
 | [src/world/RobotState.hpp](../../src/world/RobotState.hpp) | [world](world-model.md) |
 | [src/world/WorldModel.cpp](../../src/world/WorldModel.cpp) | [world](world-model.md) |
 | [src/world/WorldModel.hpp](../../src/world/WorldModel.hpp) | [world](world-model.md) |
