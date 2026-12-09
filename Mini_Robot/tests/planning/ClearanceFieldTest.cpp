@@ -300,6 +300,7 @@ TEST(ClearanceFieldTest, PolygonFieldIsTheExactBoxDistanceRoundedDown)
                 std::uniform_real_distribution<double> y(low.y.value + 0.012, bounds.maximum().y.value - 0.012);
                 for (int i = 0; i < n; ++i) shapes.push_back(randomStar(rng, pt(x(rng), y(rng)), 0.011, bounds));
                 const ClearanceField field = fieldFor(bounds, cellSize, shapes);
+                ASSERT_EQ(field.crowdedSlack().value, 0.0); // At most 9 edges per star: always exact.
                 const OccupancyGridLayout& layout = field.layout();
                 std::vector<std::uint8_t> zero(layout.cellCount(), 0);
                 std::vector<CellId> cells;
@@ -319,6 +320,57 @@ TEST(ClearanceFieldTest, PolygonFieldIsTheExactBoxDistanceRoundedDown)
                     for (const ObstaclePolygon& shape : shapes) exact = std::min(exact, refBoxToPolygon(layout, box, shape));
                     ASSERT_LE(stored, exact) << "cell " << value;
                     ASSERT_LE(exact - stored, 1e-6L * exact + 1e-9L) << "cell " << value;
+                }
+            }
+        }
+    }
+}
+
+TEST(ClearanceFieldTest, CrowdedCellsStayConservativeAndWithinOneCell)
+{
+    // 40 jittered copies of two shapes put far more than kMaxExactEdgesPerCell
+    // edges through the same cells, so those cells use sub-boxes.
+    const WorkspaceBounds bounds{Meters{0.2}, Meters{0.12}};
+    std::mt19937 rng{2048};
+    std::uniform_real_distribution<double> jitter(-0.0004, 0.0004);
+    std::vector<ObstaclePolygon> shapes;
+    for (int copy = 0; copy < 20; ++copy) {
+        const double j = jitter(rng);
+        shapes.push_back(rectangle(0.05 + j, 0.04 - j, 0.083 + j, 0.071 + j, bounds));
+        shapes.push_back(polygon({pt(0.12 + j, 0.03), pt(0.17, 0.05 + j), pt(0.13 - j, 0.09)}, bounds));
+    }
+    for (const double cellSize : {kFive, 0.01}) {
+        const ClearanceField field = fieldFor(bounds, cellSize, shapes);
+        const OccupancyGridLayout& layout = field.layout();
+        const double slack = field.crowdedSlack().value;
+        ASSERT_GT(slack, 0.0);
+        ASSERT_LT(slack, 0.25 * cellSize);
+        ASSERT_LT(field.inflationOverreach().value, cellSize);
+        std::vector<std::uint8_t> zero(layout.cellCount(), 0);
+        std::vector<CellId> cells;
+        for (const ObstaclePolygon& shape : shapes) {
+            ASSERT_TRUE(layout.coverPolygon(shape, cells));
+            for (const CellId cell : cells) zero[cell.value()] = 1;
+        }
+        for (std::uint32_t value = 0; value < layout.cellCount(); ++value) {
+            if (zero[value] != 0) continue;
+            const CellId cell{value};
+            const RefBox box = refBox(layout, cell);
+            long double exact = refEdge(layout, box);
+            for (const ObstaclePolygon& shape : shapes) exact = std::min(exact, refBoxToPolygon(layout, box, shape));
+            const long double stored = field.field().at(cell);
+            ASSERT_LE(stored, exact) << "cell " << value;
+            ASSERT_LE(exact - stored, slack + 1e-6L * exact + 1e-9L) << "cell " << value;
+        }
+        for (const double required : {0.004, 0.011, 0.023}) {
+            const CellLayer<std::uint8_t> inflated = field.inflate({Meters{required}, Meters{0.0}});
+            for (std::uint32_t value = 0; value < layout.cellCount(); ++value) {
+                const double distance = trueClearance(*layout.centre(CellId{value}), shapes, bounds);
+                if (distance < required) {
+                    ASSERT_EQ(inflated.at(CellId{value}), 1) << "cell " << value;
+                }
+                if (distance > required + field.inflationOverreach().value + 1e-7) {
+                    ASSERT_EQ(inflated.at(CellId{value}), 0) << "cell " << value;
                 }
             }
         }

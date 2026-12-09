@@ -75,6 +75,16 @@ g(c)     = field(c) - quantisationMargin()                cellClearance(c), clea
     stops once the gap alone reaches the best distance found. For a disjoint box
     and segment that distance is the smallest endpoint-to-box or
     corner-to-segment distance.
+  - A **crowded** cell, touched by more than `kMaxExactEdgesPerCell` (16) edges,
+    is measured through a `kCrowdedSubCells` × `kCrowdedSubCells` (6 × 6) grid
+    of sub-boxes instead: those its edges touch, enlarged by a negligible pad so
+    rounding never misses one. Each marked sub-box holds every edge point it
+    covers, so its distance stays a lower bound, at most one sub-box diagonal
+    (`cellSize * sqrt(2) / 6`, 0.24 cellSize) below the exact one.
+    `crowdedSlack()` reports that diagonal when any cell was crowded and 0
+    otherwise. This bounds the work per cell when many polygons share
+    boundaries. Ordinary maps never reach 16 edges in one cell and are measured
+    exactly.
 - Values are computed in double, lowered by `kClearanceGuardMeters` (1 pm) and
   `kClearanceGuardRelative` (4 ulp), then rounded down to float by
   `floatAtMost`. A stored value is never above the exact one. Blocking and
@@ -98,18 +108,23 @@ edge distance of p >= e(box(c)) - e >= g(c)
 Every safety comparison uses `g`. `clearanceAt(point)` returns `nullopt`
 outside the closed bounds or for a non-finite coordinate. It never clamps.
 
-**Cost.** On a 250 000-cell grid (the `kMaxGridCells` limit), a Release build on
+**Cost.** On a 250 000-cell grid (the `kMaxGridCells` limit), an `-O2` build on
 the development machine took:
 
 | Obstacles | Build time |
 | --- | --- |
 | None | 7 ms |
-| Small square at the centre | 230 ms |
-| A ring of 64 polygons with 64 vertices each | 370 ms |
-| 256 polygons with 256 vertices each | 245 ms |
+| Small square at the centre | 250 ms |
+| 256 polygons × 256 vertices, scattered | 250 ms |
+| 256 polygons × 256 vertices, stacked on one spot | 360 ms |
+| 256 near-identical 256-vertex polygons | 280 ms |
+| 64 polygons × 64 vertices on a ring around the table | 440 ms |
+| 256 jagged polygons × 256 vertices on a ring around the table | 1.9 s |
 
-A 1 m × 0.6 m table at 5 mm cells with four rectangles took 9 ms. The map-build
-worker (91b) runs this off the planner thread.
+The last row is the slowest arrangement found. Without crowded cells, the stacked
+and near-identical cases took 8 s and 41 s. A 1 m × 0.6 m table at 5 mm cells
+with four rectangles takes 10 ms. The map-build worker (91b) runs this off the
+planner thread.
 
 ## Inflated grid
 
@@ -128,8 +143,9 @@ the field was built from:
   `required() + inflationOverreach()` is inflated. The overreach is `R` (plus
   `2e`), because an inflated box has a point within `required()` of an obstacle
   and the centre lies within `R` of that point. That is 0.71 cellSize: 3.5 mm at
-  5 mm cells and 7.1 mm at 10 mm cells. Against a straight wall the overreach is
-  at most half a cell.
+  5 mm cells and 7.1 mm at 10 mm cells. Against an axis-aligned wall it is at
+  most half a cell. With crowded cells it grows by `crowdedSlack()` to at most
+  0.95 cellSize, still under one cell.
 
 The #331 review fixture is a wall whose face sits 1 mm into a cell, with a 15 mm
 requirement:
@@ -202,6 +218,9 @@ clearance at every point. That is how a #92 path will be validated.
 - the stored field never above, and within float precision of, the exact
   definition, by brute force over every blocking box and over every polygon
   vertex and edge, at 5 mm and 2.1 mm cells; float storage never rounding up;
+- crowded cells (40 jittered copies of two shapes): never above the exact
+  distance, at most `crowdedSlack()` below it, and inflation within the
+  reported overreach, under one cell;
 - analytic edges on all four sides of a whole-multiple table with no boundary
   cells;
 - `g(p)` never above the true distance to random star polygons and table edges,
@@ -232,13 +251,16 @@ Deliberate mutations caught by these tests:
 
 | Mutation | Failing tests |
 | --- | --- |
-| Dropping the edge term | 8 |
-| Measuring the edge term from the cell centre | 6 |
-| Skipping the polygon refinement (box gap only) | 4 |
-| Centre gap instead of box gap (no dilation) | 4 |
-| Starting the edge-cell search one gap too far | 3 |
-| Searching one quadrant only | 7 |
-| Box-to-segment distance without the corner terms | 4 |
+| Dropping the edge term | 9 |
+| Measuring the edge term from the cell centre | 7 |
+| Skipping the polygon refinement (box gap only) | 5 |
+| Centre gap instead of box gap (no dilation) | 5 |
+| Starting the edge-cell search one gap too far | 4 |
+| Searching one quadrant only | 8 |
+| Box-to-segment distance without the corner terms | 5 |
+| Skipping crowded cells in the search | 1 |
+| Marking only the sub-boxes an edge endpoint lies in | 1 |
+| Reporting no crowded slack | 1 |
 | Dropping the half-spacing bound | 1 |
 | Counting the margin twice | 2 |
 | Skipping the last arc sample | 2 |

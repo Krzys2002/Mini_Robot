@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 #include <vector>
 
@@ -174,15 +176,46 @@ struct Segment {
     return result;
 }
 
+// Enlargement of crowded-cell sub-boxes: far above double rounding of box
+// coordinates, far below anything a field value can resolve.
+[[nodiscard]] double subBoxPad(const OccupancyGridLayout& layout) noexcept
+{
+    return kGridToleranceCells * layout.cellSize().value;
+}
+
 // Polygon edges indexed by the cells their supercover touches (compressed rows:
-// the edges of cell i are edges[order[first[i]] .. order[first[i + 1]]]).
+// the edges of cell i are edges[order[first[i]] .. order[first[i + 1]]]). A
+// crowded cell, touched by more than kMaxExactEdgesPerCell edges, is searched
+// through `subBoxes` instead: bit j * kCrowdedSubCells + i is set when an edge
+// touches sub-box (i, j), slightly enlarged so rounding never misses one.
 struct EdgeIndex {
     std::vector<Segment> segments;
     std::vector<std::uint32_t> first;
     std::vector<std::uint32_t> order;
+    std::vector<std::uint64_t> subBoxes;
+    bool anyCrowded{};
 
     [[nodiscard]] bool empty() const noexcept { return segments.empty(); }
+    [[nodiscard]] bool crowded(std::size_t cell) const noexcept
+    {
+        return first[cell + 1] - first[cell] > kMaxExactEdgesPerCell;
+    }
 };
+
+static_assert(kCrowdedSubCells * kCrowdedSubCells <= 64, "sub-box mask must fit 64 bits");
+
+// Sub-box (i, j) of the cell box, enlarged on every side by `pad`.
+[[nodiscard]] Box subBox(const Box& cell, std::uint32_t i, std::uint32_t j, double pad) noexcept
+{
+    const double step = (cell.x1 - cell.x0) / kCrowdedSubCells;
+    return {cell.x0 + i * step - pad, cell.y0 + j * step - pad, cell.x0 + (i + 1) * step + pad,
+            cell.y0 + (j + 1) * step + pad};
+}
+
+[[nodiscard]] double boxToBox(const Box& a, const Box& b) noexcept
+{
+    return std::hypot(std::max({b.x0 - a.x1, 0.0, a.x0 - b.x1}), std::max({b.y0 - a.y1, 0.0, a.y0 - b.y1}));
+}
 
 // Non-negative cell offset (dx, dy) and its squared box gap in cells.
 struct Offset {
@@ -237,6 +270,18 @@ struct Offset {
                 const std::int64_t r = row + sy * static_cast<std::int64_t>(it->dy);
                 if (r < 0 || r >= rows) continue;
                 const auto cell = static_cast<std::size_t>(r * columns + c);
+                if (edges.crowded(cell)) {
+                    // Each marked sub-box holds every edge point it covers, so
+                    // its distance is a lower bound within a sub-box diagonal.
+                    const Box whole = cellBox(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r),
+                                              layout.cellSize().value);
+                    for (std::uint64_t bits = edges.subBoxes[cell]; bits != 0; bits &= bits - 1) {
+                        const auto bit = static_cast<std::uint32_t>(std::countr_zero(bits));
+                        best = std::min(best, boxToBox(box, subBox(whole, bit % kCrowdedSubCells,
+                                                                   bit / kCrowdedSubCells, subBoxPad(layout))));
+                    }
+                    continue;
+                }
                 for (std::uint32_t k = edges.first[cell]; k < edges.first[cell + 1]; ++k) {
                     const std::uint32_t edge = edges.order[k];
                     if (stamp[edge] == tag) continue;
@@ -355,6 +400,25 @@ std::optional<ClearanceField> ClearanceField::build(const OccupancyGridLayout& l
         begin = touchedEnd[edge];
     }
 
+    edges.subBoxes.assign(layout.cellCount(), 0);
+    const double size = layout.cellSize().value;
+    for (std::uint32_t cell = 0; cell < layout.cellCount(); ++cell) {
+        if (!edges.crowded(cell)) continue;
+        edges.anyCrowded = true;
+        const Box whole = cellBox(cell % layout.columns(), cell / layout.columns(), size);
+        std::uint64_t& bits = edges.subBoxes[cell];
+        for (std::uint32_t k = edges.first[cell]; k < edges.first[cell + 1]; ++k) {
+            const Segment& segment = edges.segments[edges.order[k]];
+            for (std::uint32_t bit = 0; bit < kCrowdedSubCells * kCrowdedSubCells; ++bit) {
+                const std::uint64_t flag = std::uint64_t{1} << bit;
+                if ((bits & flag) != 0) continue;
+                if (touches(segment, subBox(whole, bit % kCrowdedSubCells, bit / kCrowdedSubCells, subBoxPad(layout)))) {
+                    bits |= flag;
+                }
+            }
+        }
+    }
+
     // Exact squared box gaps, in cells, to the nearest blocking box and to the
     // nearest edge-touched cell (a lower bound for the polygon edges in it).
     const CellLayer<std::uint64_t> blockedGap = squaredCellDistances(layout, dilated(layout, blocked));
@@ -363,7 +427,6 @@ std::optional<ClearanceField> ClearanceField::build(const OccupancyGridLayout& l
     std::vector<Offset> offsets;
     std::vector<std::uint32_t> stamp(edges.segments.size(), 0);
 
-    const double size = layout.cellSize().value;
     const double width = layout.bounds().width().value;
     const double height = layout.bounds().height().value;
     CellLayer<float> field{layout, 0.0F};
@@ -384,7 +447,11 @@ std::optional<ClearanceField> ClearanceField::build(const OccupancyGridLayout& l
             field.at(cell) = floatAtMost(guarded(best));
         }
     }
-    return ClearanceField{layout, std::move(field)};
+    // A crowded cell's sub-boxes may sit up to their diagonal closer than its edges.
+    const double slack = edges.anyCrowded ? std::nextafter(size * std::numbers::sqrt2 / kCrowdedSubCells + 2 * subBoxPad(layout),
+                                                           std::numeric_limits<double>::infinity())
+                                          : 0.0;
+    return ClearanceField{layout, std::move(field), Meters{slack}};
 }
 
 Meters ClearanceField::quantisationMargin() const noexcept
@@ -397,9 +464,10 @@ Meters ClearanceField::quantisationMargin() const noexcept
 
 Meters ClearanceField::inflationOverreach() const noexcept
 {
-    // An inflated cell has a box point within required() + margin of an obstacle
-    // or edge, and its centre lies within R of that point.
-    return Meters{std::nextafter(layout_.circumradius().value + quantisationMargin().value,
+    // An inflated cell has a box point within required() + margin (+ the
+    // crowded-cell slack) of an obstacle or edge, and its centre lies within R of
+    // that point.
+    return Meters{std::nextafter(layout_.circumradius().value + crowdedSlack_.value + quantisationMargin().value,
                                  std::numeric_limits<double>::infinity())};
 }
 

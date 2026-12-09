@@ -49,6 +49,13 @@ inline constexpr double kClearanceGuardRelative = 4 * std::numeric_limits<double
 [[nodiscard]] CellLayer<std::uint64_t> squaredCellDistances(const OccupancyGridLayout& layout,
                                                             const CellLayer<std::uint8_t>& blocked);
 
+// A cell touched by more than this many polygon edges is measured through a
+// kCrowdedSubCells x kCrowdedSubCells grid of sub-boxes instead of edge by edge,
+// which bounds the build cost when many edges cross the same cells. Such a cell
+// understates distances by at most a sub-box diagonal (0.24 cellSize).
+inline constexpr std::uint32_t kMaxExactEdgesPerCell = 16;
+inline constexpr std::uint32_t kCrowdedSubCells = 6;
+
 // Conservative per-cell clearance for one layout and one obstacle set.
 //
 // field(c) is the exact distance from the closed box of cell c to the nearest
@@ -68,6 +75,9 @@ inline constexpr double kClearanceGuardRelative = 4 * std::numeric_limits<double
 // overlap a polygon (the OccupancyGridLayout::coverPolygon rule) store 0. Every
 // safety comparison uses g. Immutable and safe to read concurrently once built;
 // Qt-free.
+//
+// Where kMaxExactEdgesPerCell is exceeded, field(c) may be up to crowdedSlack()
+// below the exact distance; it never exceeds it.
 class ClearanceField final {
 public:
     // nullopt when `blocked` belongs to another layout (key mismatch) or a polygon
@@ -104,17 +114,23 @@ public:
     // farther than required() + inflationOverreach() is (up to the stored-value
     // guards), measured to the obstacle geometry the field was built from.
     [[nodiscard]] CellLayer<std::uint8_t> inflate(const RobotFootprint& footprint) const;
-    // R + quantisationMargin(), where R is the cell circumradius: the most
-    // inflation can extend beyond required(), measured from cell centres. Below
-    // one cell (0.71 cellSize).
+    // R + crowdedSlack() + quantisationMargin(), where R is the cell
+    // circumradius: the most inflation can extend beyond required(), measured
+    // from cell centres. Below one cell: 0.71 cellSize, or 0.95 cellSize with
+    // crowded cells.
     [[nodiscard]] Meters inflationOverreach() const noexcept;
+    // 0 when every polygon edge was measured exactly; otherwise the sub-box
+    // diagonal (cellSize * sqrt(2) / kCrowdedSubCells, rounded up) by which a
+    // crowded cell may understate distances.
+    [[nodiscard]] Meters crowdedSlack() const noexcept { return crowdedSlack_; }
 
 private:
-    ClearanceField(OccupancyGridLayout layout, CellLayer<float> field)
-        : layout_(std::move(layout)), field_(std::move(field)) {}
+    ClearanceField(OccupancyGridLayout layout, CellLayer<float> field, Meters crowdedSlack)
+        : layout_(std::move(layout)), field_(std::move(field)), crowdedSlack_(crowdedSlack) {}
 
     OccupancyGridLayout layout_;
     CellLayer<float> field_;
+    Meters crowdedSlack_{};
 };
 
 // Largest float not above value, so storing a clearance in float never overstates
