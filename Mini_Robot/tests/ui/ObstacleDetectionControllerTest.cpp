@@ -436,6 +436,46 @@ TEST(ObstacleDetectionControllerTest, PreservesTheV5PlacementReportOfTheMatchedB
     EXPECT_TRUE(f.detection->status().contains(QStringLiteral("references consistent")));
 }
 
+TEST(ObstacleDetectionControllerTest, NewBackgroundCaptureWithdrawsThePreviousResultAndDropsOldBackgroundJobs)
+{
+    Fixture f;
+    ASSERT_TRUE(f.captureBackground());
+    const auto firstBackground = f.detection->diagnostics().backgroundFrame;
+    f.detector->foreground = {{505, 360, 30}};
+    f.feed();
+    ASSERT_TRUE(until([&] { return f.observations.size() == 1; }));
+    ASSERT_TRUE(f.detection->latest());
+    ASSERT_EQ(f.detection->diagnostics().counts.hit, 1U);
+
+    // A job against the old background is still running when the operator recaptures.
+    f.detector->gated = true;
+    f.feed();
+    ASSERT_TRUE(f.detector->waitEntered(2));
+    const int clearsBefore = f.clears;
+    f.detection->requestBackgroundCapture();
+    EXPECT_FALSE(f.detection->latest());
+    EXPECT_FALSE(f.detection->latestForeground());
+    EXPECT_EQ(f.clears, clearsBefore + 1);
+    EXPECT_FALSE(f.detection->diagnostics().frameSequence);
+    EXPECT_EQ(f.detection->diagnostics().counts.hit, 0U);
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("capturing")));
+    f.detector->gated = false;
+    f.detector->release();
+    ASSERT_TRUE(until([&] { return f.detection->diagnostics().discarded == 1; }));
+    EXPECT_EQ(f.observations.size(), 1U);
+    EXPECT_FALSE(f.detection->latest());
+
+    // The next frame becomes the new reference; nothing old is shown beside it.
+    f.feed();
+    ASSERT_TRUE(until([&] { return f.detection->diagnostics().background == BackgroundState::Captured; }));
+    EXPECT_NE(f.detection->diagnostics().backgroundFrame, firstBackground);
+    EXPECT_FALSE(f.detection->latest());
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("waiting for the next frame")));
+    f.feed();
+    ASSERT_TRUE(until([&] { return f.observations.size() == 2; }));
+    EXPECT_EQ(f.detection->latest(), f.observations.back());
+}
+
 TEST(ObstacleDetectionControllerTest, ThrottlesToThePeriodAndKeepsOnlyTheNewestPendingPair)
 {
     Fixture f;

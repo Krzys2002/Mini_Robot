@@ -193,7 +193,9 @@ views, resizing, letterboxing and camera stop cannot lose it:
   is kept and stays editable in the top-down world view. Reinstalling the same
   frame restores the same obstacles and IDs in the model.
 - When a different frame is installed, the draft is kept for its own frame but is
-  read-only, not drawn on the preview and never applied. **Save map** still works;
+  read-only, not drawn on the preview and never applied. Its tool and any
+  unfinished rectangle corner or polygon vertices are kept too, but own no clicks
+  until that frame returns. **Save map** still works;
   **Discard draft** explicitly starts an empty map for the active frame, continuing
   the model's ID allocator so no ID is reissued.
 - **Load map** (active frame only) replaces the draft; the allocator never moves

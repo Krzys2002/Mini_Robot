@@ -117,6 +117,8 @@ public:
     void setRobotStateSource(RobotStateSource source) { robotStates_ = std::move(source); }
     // The next matched frame becomes the empty-table reference (operator action).
     // Ignored until a frame has bound the source. Retries a failed pixel-to-cell map once.
+    // The previous result is withdrawn at once (a null observation is published)
+    // and results still computed against the old background are discarded.
     void requestBackgroundCapture();
     void clearBackground();
 

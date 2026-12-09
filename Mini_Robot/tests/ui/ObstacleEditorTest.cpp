@@ -148,6 +148,42 @@ TEST(ObstacleEditorControllerTest, ADifferentFrameNeverReceivesTheDraftUntilExpl
     EXPECT_TRUE(f.editor->canEdit());
 }
 
+TEST(ObstacleEditorControllerTest, UnfinishedShapeSurvivesAnotherFrameAndReturnsWithItsFrame)
+{
+    ObstacleEditorFixture f;
+    f.install("frame-A");
+    ASSERT_TRUE(f.editor->setTool(ObstacleTool::Rectangle));
+    ASSERT_EQ(f.editor->click(pt(0, 0)), ObstacleClickResult::PointAdded);
+
+    f.install("frame-B");
+    // Kept, but owns no clicks in frame B and cannot be edited there.
+    EXPECT_EQ(f.editor->tool(), ObstacleTool::None);
+    EXPECT_EQ(f.editor->click(pt(0.1, 0.1)), ObstacleClickResult::Ignored);
+    EXPECT_EQ(f.editor->draft()->pendingPoints().size(), 1U);
+    // Path editing in frame B does not reach the kept shape either.
+    f.editor->setInteractionBlocked(true);
+    f.editor->setInteractionBlocked(false);
+
+    f.install("frame-A");
+    EXPECT_EQ(f.editor->tool(), ObstacleTool::Rectangle);
+    ASSERT_EQ(f.editor->draft()->pendingPoints().size(), 1U);
+    EXPECT_EQ(f.editor->click(pt(0.2, 0.1)), ObstacleClickResult::ObstacleAdded);
+    EXPECT_EQ(f.world.obstacleCount(), 1U);
+
+    // The same holds for polygon vertices, and across a save while away.
+    ASSERT_TRUE(f.editor->setTool(ObstacleTool::Polygon));
+    ASSERT_EQ(f.editor->click(pt(0.3, 0)), ObstacleClickResult::PointAdded);
+    ASSERT_EQ(f.editor->click(pt(0.4, 0)), ObstacleClickResult::PointAdded);
+    f.install("frame-B");
+    ASSERT_TRUE(f.editor->save());
+    ASSERT_TRUE(f.waitIdle());
+    f.install("frame-A");
+    EXPECT_EQ(f.editor->tool(), ObstacleTool::Polygon);
+    ASSERT_EQ(f.editor->click(pt(0.35, 0.1)), ObstacleClickResult::PointAdded);
+    EXPECT_EQ(f.editor->finishPolygon(), ObstacleClickResult::ObstacleAdded);
+    EXPECT_EQ(f.world.obstacleCount(), 2U);
+}
+
 TEST(ObstacleEditorControllerTest, DiscardNeverReissuesIdsAlreadyUsedInTheModel)
 {
     ObstacleEditorFixture f;

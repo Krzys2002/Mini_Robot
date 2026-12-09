@@ -59,6 +59,7 @@ struct ObstacleDetectionController::Result {
     bool labelFailure{};
     bool capture{};
     bool captured{};
+    std::uint64_t backgroundEpoch{}; // Of the job; detection results from an older epoch are stale.
     std::uint64_t frameSequence{};
     ObstacleObservationPtr observation;
     std::shared_ptr<const PixelMask> foreground;
@@ -243,8 +244,22 @@ void ObstacleDetectionController::requestBackgroundCapture()
     // An explicit request retries a failed pixel-to-cell map once.
     labelFailure_ = false;
     problem_.clear();
+    // Everything detected against the previous reference is stale from here on:
+    // withdraw the shown result, drop a queued pair, and let a new epoch discard
+    // any job still running against the old background.
+    ++backgroundEpoch_;
+    pending_.reset();
+    diagnostics_.counts = {};
+    diagnostics_.segmentation = {};
+    diagnostics_.frameSequence.reset();
+    diagnostics_.processingTime = {};
+    diagnostics_.placement.clear();
+    const bool hadObservation = latest_ != nullptr;
+    latest_.reset();
+    foreground_.reset();
     describe();
     emit changed();
+    if (hadObservation) emit observationAvailable({});
 }
 
 void ObstacleDetectionController::clearBackground()
@@ -266,6 +281,7 @@ void ObstacleDetectionController::launch(Job job)
             const auto started = MonotonicClock::now();
             auto result = std::make_shared<Result>();
             result->capture = job.captureBackground;
+            result->backgroundEpoch = job.backgroundEpoch;
             result->frameSequence = job.frame->sequence;
             try {
                 const CellLabelMapKey expected{job.sourceId,       job.frame->width, job.frame->height,
@@ -357,7 +373,10 @@ void ObstacleDetectionController::finished(std::uint64_t generation, std::shared
     running_ = false;
     if (shuttingDown_) return;
     bool published = false;
-    if (generation != generation_) {
+    // A detection result computed against a background the operator has since
+    // replaced is discarded like one from an obsolete generation.
+    const bool staleBackground = !result->capture && result->backgroundEpoch != backgroundEpoch_;
+    if (generation != generation_ || staleBackground) {
         ++diagnostics_.discarded;
     } else {
         if (result->labels) {
