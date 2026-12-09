@@ -236,7 +236,9 @@ TEST(StatusReportTest, EveryLineFitsWithWorstCaseValuesAndCarriesOnlyItsKeys)
         "session",  "period_ms",          "task",          "ticks",           "not_ready",      "coalesced",
         "sent",     "session_start",      "state_change",  "periodic",        "notify_failures", "encode_failures",
         "gap_min_us", "gap_max_us",       "periodic_dev_max_us", "battery_mv", "battery_quality", "battery_low",
-        "battery_sensor", "battery_raw_mv", "battery_read_failures", "velocity"};
+        "battery_sensor", "battery_raw_mv", "battery_read_failures", "power_state", "battery_level", "velocity"};
+    expectBoundedWithKeys(telemetryLine(telemetry), "TELEMETRY", telemetryKeys);
+    telemetry.power = telemetry::CodeCellPowerStatus{telemetry::CodeCellPowerState::Initializing, 100};
     expectBoundedWithKeys(telemetryLine(telemetry), "TELEMETRY", telemetryKeys);
     expectBoundedWithKeys(telemetryLine(TelemetryReport{}), "TELEMETRY", telemetryKeys);
 
@@ -262,11 +264,28 @@ TEST(StatusReportTest, UnknownValuesAreSpelledOutNotInvented)
 {
     const auto t = telemetryLine(TelemetryReport{});
     for (const char* field : {"battery_mv=unknown", "battery_quality=not_validated", "battery_low=0", "battery_sensor=none",
-                              "battery_raw_mv=none", "velocity=unknown", "gap_max_us=none", "task=stopped"})
+                              "battery_raw_mv=none", "power_state=none", "battery_level=none", "velocity=unknown",
+                              "gap_max_us=none", "task=stopped"})
         EXPECT_NE(t.view().find(field), std::string::npos) << field;
     EXPECT_NE(identityLine({}).view().find("robot_id=none"), std::string::npos);
     EXPECT_NE(runtimeLine({}).view().find("robot_id=none"), std::string::npos);
     EXPECT_NE(taskLine({}).view().find("stack_free=unknown"), std::string::npos);
+}
+
+TEST(StatusReportTest, CodeCellPowerStatusSpellsOutTheLibraryLevelCodes)
+{
+    using telemetry::CodeCellPowerState;
+    TelemetryReport report;
+    const auto expect = [&](CodeCellPowerState state, std::uint8_t level, const char* text) {
+        report.power = telemetry::CodeCellPowerStatus{state, level};
+        EXPECT_NE(telemetryLine(report).view().find(text), std::string::npos) << text;
+    };
+    expect(CodeCellPowerState::OnBattery, 87, "power_state=on_battery battery_level=87 ");
+    expect(CodeCellPowerState::Charging, 101, "power_state=charging battery_level=charging ");
+    expect(CodeCellPowerState::UsbPower, 102, "power_state=usb_power battery_level=usb ");
+    expect(CodeCellPowerState::Initializing, 255, "power_state=initializing battery_level=unknown ");
+    expect(CodeCellPowerState::BatteryLow, 1, "power_state=battery_low battery_level=1 ");
+    expect(CodeCellPowerState::Charged, 100, "power_state=charged battery_level=100 ");
 }
 
 TEST(StatusReportTest, OverlongContentIsTruncatedSafelyNotOverrun)
