@@ -141,7 +141,11 @@ blocked and no backlog forms.
 
 **Capture empty table** applies to the next frame of the bound source, so it is
 ignored until the camera delivers frames; after a pixel-to-cell map failure it
-retries the map once. Changing the source, the image size, the calibration or
+retries the map once. A new capture request withdraws the previous foreground
+and cell evidence at once (a null observation is published), drops the pending
+pair, and discards any result still computed against the old background, so the
+panel never shows an old result beside the new background's frame number.
+Changing the source, the image size, the calibration or
 the enable switch, or a stopped camera, starts a new input generation: the pending pair is dropped, the
 result of a running job is discarded, the background must be captured again and
 a null observation is published.
