@@ -17,7 +17,11 @@ BLE use this same service API. No radio object or motor algorithm enters a widge
 3. **Connect** or **Disconnect** the selected robot. Pending connections can be
    cancelled. Motion is enabled only for a requested, connected, non-faulted
    session. Battery voltage and reported operating status refer to that selection;
-   unavailable values stay explicitly unknown. Receipt time is monotonic elapsed
+   unavailable values stay explicitly unknown. Next to a known voltage the panel shows an
+   estimated percentage, `3.90 V (79 %)`, from the CodeCell library's linear scale
+   (`mV / 8 − 408`, clamped to 0–100 %; `src/transport/BatteryLevel.hpp`). It is a display
+   estimate, not a measured discharge curve, and is absent whenever the voltage is unknown
+   (for example on USB power). Receipt time is monotonic elapsed
    application time; telemetry is not wheel feedback or a localization estimate.
 4. Set linear/angular speed and hold **Forward**, **Backward**, **Turn CCW** or
    **Turn CW** using the mouse or Space on the focused button. Release to send an
