@@ -48,6 +48,8 @@ public:
     [[nodiscard]] bool canSave() const;
     [[nodiscard]] bool canLoad() const;
     [[nodiscard]] bool canDiscard() const;
+    // The draft's tool, or None while the draft belongs to another installed frame
+    // (its tool and unfinished shape are kept and return with that frame).
     [[nodiscard]] ObstacleTool tool() const;
     [[nodiscard]] QString status() const { return status_; }
     // Increases on every changed() emission; views use it to skip redundant work.

@@ -166,6 +166,21 @@ TEST(ObstacleMapFileTest, OversizedCountsAreRejectedBeforeReadingRecords)
     EXPECT_FALSE(rejectionOf(header(2, 1) + "obstacle 1 18446744073709551615\n").empty());
 }
 
+TEST(ObstacleMapFileTest, EachCoordinateTokenMustParseInFull)
+{
+    // Control: the same triangle with separated coordinates is accepted, signs included.
+    EXPECT_TRUE(parseObstacleMap(header(2, 1) + "obstacle 1 3 0 0 0.5 0 0.2 +0.5\n").map);
+    // A stream read would split these into two valid coordinates.
+    for (const char* vertices : {"0 0 0.5 0 0.2+0.5", "0 0 0.5 0 0.1-0.1 0.5", "0 0 0.5 0 0.2 0.5x"}) {
+        const auto record = std::string("obstacle 1 3 ") + vertices + "\n";
+        EXPECT_FALSE(rejectionOf(header(2, 1) + record).empty()) << vertices;
+    }
+    for (const char* bounds : {"dimensions 1+1\nminimum 0 0", "dimensions 1 1\nminimum 0-0", "dimensions 1 1e0e0\nminimum 0 0"}) {
+        EXPECT_FALSE(rejectionOf(std::string("micro_robot_obstacles 1\nframe \"f\"\n") + bounds + "\nnext_id 1\ncount 0\n").empty())
+            << bounds;
+    }
+}
+
 TEST(ObstacleMapFileTest, InvalidRecordsRejectTheWholeFile)
 {
     const std::string good = "obstacle 1 3 0 0 0.5 0 0 0.5\n";
