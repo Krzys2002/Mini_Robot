@@ -381,15 +381,20 @@ silent while BLE and the runtime kept running. Changing the 0 ms TX timeout to 1
 underflow above) did not cure it. Re-arming the driver with `flush()` when it reports no room
 did. Every later run kept the console alive throughout, including after 30 s without reading.
 
-**Open C13 finding ([#315](https://github.com/Krzys2002/Mini_Robot/issues/315)).** C13 has
-not given one consistent result across images, and the cause is not determined:
+**C13 finding ([#315](https://github.com/Krzys2002/Mini_Robot/issues/315)).** The 47.75 s
+stall was an operator error, not a firmware fault: according to the operator, Bluetooth in the
+VirtualBox guest disconnected unexpectedly during that run. No image has stalled since. C13
+still fails on this VirtualBox host, because the host delivers some frames late (see the
+2026-12-09 reruns):
 
 | Date | Image (build ID) | C13 outcome |
 | --- | --- | --- |
-| 2026-11-20 | `9f7c84106174ebd6` (`ee4e04b`) | FAIL: 47.75 s host-side gap during a 30 s pause (VirtualBox guest, passed-through adapter; [#309 record](../testing/firmware-functions-309-record.md)) |
+| 2026-11-20 | `9f7c84106174ebd6` (`ee4e04b`) | FAIL: 47.75 s host-side gap during a 30 s pause (VirtualBox guest, passed-through adapter; [#309 record](../testing/firmware-functions-309-record.md)). Operator error: Bluetooth in the guest disconnected unexpectedly |
 | 2026-11-23 | `60f36cd6df4fcc19` (#310) | No result: the run log ends when the pause starts, with no reason recorded. The next run, 2 min later, failed C3 (Telemetry Read not empty outside a session) |
 | 2026-11-25 | `dcfbf1b536ccd1b2` (#314 branch) | PASS: largest host-side gap 0.186 s (operator's local log, not committed) |
 | 2026-12-05 | `445660c5aed12fab` (this change) | PASS: 30.09 s pause; 301 frames; largest host-side gap 0.189 s; robot uptime advanced 100 ms across it; 261 host writes, slowest 7 ms; robot-retained worst gap since boot 100.4 ms; worst host tick latency 120 µs (VirtualBox guest, BlueZ, robot 9, 20 cycles; 73/74, see below) |
+| 2026-12-09 | `5fea787d54f26670` (#310 merge `9da4a7d`, rebuilt) | FAIL on this host, no stall: 30.10 s pause; 301 frames; largest host-side gap 0.446 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 219 host writes, slowest 14 ms. Run 70/73; C12 also failed (below) |
+| 2026-12-09 | `03bbd47c7f22c673` (#314 merge `a07322a`, rebuilt) | FAIL on this host, no stall: 30.11 s pause; 301 frames; largest host-side gap 0.650 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 233 host writes, slowest 19 ms. Run 71/73; C5 also failed (below) |
 
 - **What the 47.75 s means.** The gap is longer than the pause, and the script then sent a
   fixed 300 writes at 0.1 s spacing and measured only frames received before the loop ended.
@@ -407,6 +412,13 @@ not given one consistent result across images, and the cause is not determined:
     frames on both sides, and classifies it as `robot_did_not_publish` or
     `published_on_time_delivered_late`.
   - An aborted run now logs its exception.
+  - The C13 pass condition covers the whole pause. It includes the silence from the pause
+    start to the first frame and from the last frame to the pause end, and a pause with no
+    frame fails. Before, only gaps between frames counted, so frames in the first 0.15 s
+    followed by 30 s of silence passed. The PASS results above were judged by that older
+    condition. The 301 frames of the 2026-12-05 run make a long edge silence unlikely, but
+    the edges were not measured. The predicate has host-only tests in
+    `.github/scripts/tests/test_gatt_conformance_c13.py`.
 - **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
   not reproduce. The robot published every frame on time throughout the pause, and the BLE
   host never waited more than 120 µs for a tick, so this image showed no robot-side stall under
@@ -415,6 +427,23 @@ not given one consistent result across images, and the cause is not determined:
   The script labelled that run's largest gap `robot_did_not_publish`. This was a script
   error: it compared the robot gap with half the host gap instead of with the silence
   threshold. It is corrected; a gap below the threshold is now labelled `no_stall`.
+- **Reruns on the #310 and #314 images (2026-12-09, same VirtualBox host, robot 9, 20
+  cycles, script with the whole-pause C13 condition).** Both were rebuilt from their merge
+  commits, so their build IDs differ from the 2026-11-23 and 2026-11-25 runs. Neither stalled:
+  every frame of the pause arrived, and across the largest host-side gap the robot uptime
+  advanced by one period. Both largest gaps were between frames, so the older condition
+  would also have failed them. These images do not report the retained robot-side
+  evidence.
+  - C13 failed on both because the host received one pair of frames 0.446 s and 0.650 s
+    apart, above the 0.3 s silence threshold. The threshold is unchanged: the desktop would
+    report the same gaps as silence.
+  - #310 run, C12: the host received 494 of 500 flood Results, and the flood took 28 s. The
+    robot reported `result_failures=0` and `overloads=0`, so the loss was on the host side.
+  - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry
+    `session=1` arrived with bytes missing; the robot's BLE line showed `state=ready`, and
+    T1 to T5 passed.
+  - Open: a C13 run on a native Linux host would show whether this late delivery comes
+    from VirtualBox USB passthrough or from BlueZ.
 - **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
   that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
   lost bytes in the middle, including the RESOURCES line read after C13. The robot dropped
