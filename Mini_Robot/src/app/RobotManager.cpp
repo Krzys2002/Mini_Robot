@@ -119,6 +119,11 @@ std::optional<TransportSecurityStatus> RobotManager::securityStatus(RobotId id) 
 {
     return transport_.securityStatus(id);
 }
+std::optional<RobotMotionLimits> RobotManager::motionLimits(RobotId id) const
+{
+    if (connectionState(id) != ConnectionState::Connected) return std::nullopt;
+    return transport_.motionLimits(id);
+}
 CommandSubmission RobotManager::sendCommand(RobotId id, const RobotCommand& command)
 {
     if (shuttingDown_) return CommandSubmission::ShuttingDown;

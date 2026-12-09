@@ -121,6 +121,11 @@ std::optional<std::optional<CameraResolution>> parseResolution(std::string_view 
     return CameraResolution{*width, *height};
 }
 
+std::string optionalLimitText(const std::optional<double>& limit)
+{
+    return limit ? std::to_string(*limit) : std::string{"unset (robot-advertised)"};
+}
+
 // Bounds keep the demo timer responsive without allowing a busy loop.
 constexpr milliseconds minInterval{1};
 constexpr milliseconds maxInterval{10'000};
@@ -144,7 +149,7 @@ const std::array settings{
             config.manual.maximumLinearMetersPerSecond = value;
             return true;
         },
-        [](const ApplicationConfig& config) { return std::to_string(config.manual.maximumLinearMetersPerSecond); }},
+        [](const ApplicationConfig& config) { return optionalLimitText(config.manual.maximumLinearMetersPerSecond); }},
     Setting{"manual.maximum_angular_rad_per_s", "a finite positive SI speed limit",
         [](std::string_view text, ApplicationConfig& config) {
             std::istringstream stream{std::string{text}};
@@ -154,7 +159,7 @@ const std::array settings{
             config.manual.maximumAngularRadiansPerSecond = value;
             return true;
         },
-        [](const ApplicationConfig& config) { return std::to_string(config.manual.maximumAngularRadiansPerSecond); }},
+        [](const ApplicationConfig& config) { return optionalLimitText(config.manual.maximumAngularRadiansPerSecond); }},
     Setting{"visual_control.position_gain_per_s", "a finite positive gain",
         [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.visualControl.positionGainPerSecond); },
         [](const ApplicationConfig& config) { return std::to_string(config.visualControl.positionGainPerSecond); }},

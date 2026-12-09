@@ -630,8 +630,14 @@ TEST(DesktopIntegrationTest, ControllerLogsLifecycleStateChangesAndErrors)
     EXPECT_TRUE(sink->contains(LogLevel::Error, "Camera state: Fault"));
 
     transport.publishState(RobotId{1}, ConnectionState::Connected, Timestamp{3s});
-    ASSERT_FALSE(sink->records.empty());
-    EXPECT_EQ(sink->records.back().message, "Connection state: Connected");
+    ASSERT_GE(sink->records.size(), 2U);
+    const auto& connected = sink->records[sink->records.size() - 2];
+    EXPECT_EQ(connected.message, "Connection state: Connected");
+    EXPECT_EQ(connected.robotId, RobotId{1});
+    // #336: the effective velocity ceilings of the new session follow the state change.
+    EXPECT_EQ(sink->records.back().message,
+              "Effective velocity limits: linear 0.100000 m/s (built-in fallback; configured unset, advertised none), "
+              "angular 1.000000 rad/s (built-in fallback; configured unset, advertised none)");
     EXPECT_EQ(sink->records.back().robotId, RobotId{1});
 
     controller.shutdown();

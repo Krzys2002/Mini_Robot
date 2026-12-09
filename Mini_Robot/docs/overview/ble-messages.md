@@ -17,6 +17,9 @@ Errors are asynchronous. Unsupported domain versions, disconnected sessions,
 non-finite/out-of-range values, future timestamps, expired commands and invalid
 durations are rejected. Encoding rounds SI velocities to signed mm/s and mrad/s
 with half-away-from-zero rounding; it never silently clamps velocity.
+`BleTransport::motionLimits` exposes the session's Robot Info limits in SI units
+while Connected (#336), rounded down so that a velocity clamped to them always
+passes this range check; the desktop clamps manual and supervisory commands to them.
 
 Each robot has one pending ordinary intent and one ordinary write in progress.
 New velocity replaces pending velocity; a pending Stop cannot be overwritten by

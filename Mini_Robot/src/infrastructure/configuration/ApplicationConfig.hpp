@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <numbers>
+#include <optional>
 #include <string>
 
 namespace micro_robot {
@@ -45,9 +46,12 @@ struct CameraConfig {
 };
 
 struct ManualControlConfig {
-    // Software bring-up bounds, not physical actuator/supply acceptance (#154).
-    double maximumLinearMetersPerSecond{0.1};
-    double maximumAngularRadiansPerSecond{1.0};
+    // Optional operator ceilings, not physical actuator/supply acceptance (#154). Unset
+    // follows the connected robot's advertised Robot Info limits; a set value is still
+    // lowered to them (resolveVelocityLimits, #336). Without either, the built-in
+    // fallback (control/VelocityLimits.hpp) applies.
+    std::optional<double> maximumLinearMetersPerSecond;
+    std::optional<double> maximumAngularRadiansPerSecond;
     std::chrono::milliseconds refreshInterval{100};
     std::chrono::milliseconds commandValidity{250};
 };

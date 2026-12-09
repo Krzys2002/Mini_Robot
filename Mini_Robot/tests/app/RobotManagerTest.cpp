@@ -19,6 +19,8 @@ public:
     std::vector<std::pair<RobotId, RobotCommand>> commands;
     bool clearSupported{};
     std::uint64_t clearToken{};
+    std::optional<RobotMotionLimits> limits; // Reported for every robot when set.
+    std::optional<RobotMotionLimits> motionLimits(RobotId) const override { return limits; }
     bool supportsEmergencyStop() const noexcept override { return clearSupported; }
     void requestEmergencyStop(RobotId) override {}
     bool supportsEmergencyClear() const noexcept override { return clearSupported; }
@@ -126,6 +128,25 @@ TEST(RobotManagerTest, ExplicitRegistrationPreservesWorldPoseAndRejectsUnknownRe
     EXPECT_TRUE(f.transport.commands.empty());
     f.transport.states[two] = ConnectionState::Connected;
     EXPECT_FALSE(f.robots.addRobot(two, Timestamp{})); // Never silently adopt a live endpoint.
+}
+TEST(RobotManagerTest, ReportsAdvertisedMotionLimitsOnlyForAConnectedSession)
+{
+    // #336: limits from one session must never bound commands for a later one.
+    Fixture f;
+    f.transport.limits = RobotMotionLimits{0.1, 5.0, 200ms};
+    EXPECT_FALSE(f.robots.motionLimits(unknown));
+    ASSERT_TRUE(f.robots.addRobot(one, Timestamp{}));
+    EXPECT_FALSE(f.robots.motionLimits(one));
+    ASSERT_TRUE(f.robots.connect(one));
+    f.transport.state(one, ConnectionState::Connecting, Timestamp{1s});
+    EXPECT_FALSE(f.robots.motionLimits(one));
+    f.transport.state(one, ConnectionState::Connected, Timestamp{1s});
+    ASSERT_TRUE(f.robots.motionLimits(one));
+    EXPECT_DOUBLE_EQ(f.robots.motionLimits(one)->maximumAngularRadiansPerSecond, 5.0);
+    f.transport.state(one, ConnectionState::Disconnected, Timestamp{2s});
+    EXPECT_FALSE(f.robots.motionLimits(one));
+    f.transport.state(one, ConnectionState::Fault, Timestamp{3s});
+    EXPECT_FALSE(f.robots.motionLimits(one));
 }
 TEST(RobotManagerTest, DistinctSessionsRouteCommandsStopTelemetryAndErrorsByRobotId)
 {
