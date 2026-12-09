@@ -16,8 +16,9 @@
 // Telemetry (#164): a priority-5 telemetry task ticks every 1 ms and the BLE host decides
 // and queues Telemetry frames on the shared robot counter. Battery voltage is unknown in the
 // default image, which never reads the battery ADC. Only the `battery-bench` image
-// (CODECELL_PROVISIONAL_BATTERY) reads GPIO4 with the CodeCell conversion and publishes it
-// under provisional bench evidence (#309), not a reference-meter check. Measured velocity is
+// (CODECELL_PROVISIONAL_BATTERY) reads the battery through the CodeCell library and publishes it
+// under provisional bench evidence (#309), not a reference-meter check; it also logs the
+// CodeCell power state and level (diagnostics only, never acted on). Measured velocity is
 // unknown because no velocity sensor exists.
 // USB serial carries status output and the maintenance console only, never motion. Every line
 // goes through a bounded ring drained without blocking at <= 2048 B/s (#156 B12/B13).
@@ -42,6 +43,7 @@
 #include "CodeCellMotorDriver.hpp"
 #if CODECELL_PROVISIONAL_BATTERY
 #include "CodeCellBatterySensor.hpp"
+#include "telemetry/CodeCellBattery.hpp"
 #endif
 #include "EspRuntimeAdapters.hpp"
 #include "NimBlePeripheral.hpp"
@@ -54,6 +56,7 @@
 #include "provisioning/ProvisionedConfiguration.hpp"
 #include "runtime/FirmwareRuntime.hpp"
 #include "telemetry/BatteryMonitor.hpp"
+#include "telemetry/CodeCellPower.hpp"
 #include "telemetry/TelemetryInputs.hpp"
 
 namespace {
@@ -92,8 +95,9 @@ provisioning::ConfigStore configStore{recordStorage};
 provisioning::ProvisionedConfiguration configuration{configStore};
 // The telemetry task's step (priority 5, every 1 ms): ask the host to evaluate the schedule,
 // then, in the battery-bench image only, sample the battery port once per telemetry period
-// (one GPIO4 ADC conversion) after the wake, so the conversion never delays it. It never
-// touches the session or the drive. Defined below, once the BLE
+// (one CodeCell BatteryVoltageRead conversion) after the wake, so the conversion never delays
+// it, and run the CodeCell power check once per second. It never touches the session or the
+// drive. Defined below, once the BLE
 // peripheral exists; until the peripheral is running a tick does nothing.
 class TelemetryTick final : public runtime::IPeriodicStep {
 public:
@@ -103,6 +107,7 @@ private:
     [[nodiscard]] bool hostWakeDue(runtime::Instant now) noexcept;
 
     std::optional<runtime::Instant> lastSample_{};
+    std::optional<runtime::Instant> lastPowerCheck_{};
     std::uint32_t checks_{0};
 };
 TelemetryTick telemetryTick;
@@ -184,12 +189,14 @@ void flushLogBlocking()
 
 // ---- Telemetry inputs (#164) ----
 #if CODECELL_PROVISIONAL_BATTERY
-// battery-bench image only (#309 review): the battery is read through the CodeCell conversion
+// battery-bench image only (#309 review): the battery is read through the CodeCell library
 // and published under the provisional bench evidence (telemetry/CodeCellBattery.hpp). The
 // conversion has not been compared with a reference meter (#154/#238), so a published value is
-// a bring-up reading. batteryLow is informational: there is no low-battery protection.
+// a bring-up reading. batteryLow and the CodeCell power state are informational: there is no
+// low-battery protection, and the library's own sleep/LED/restart behaviour is not run.
 esp::CodeCellBatterySensor batterySensor;
 telemetry::BatteryMonitor battery{telemetry::kProvisionalCodeCellBatteryEvidence, &batterySensor};
+telemetry::CodeCellPowerTracker powerTracker;
 bool batteryWarmUpRead{false};
 constexpr const char* kBatteryBootFields = "battery=provisional battery_low=informational";
 #else
@@ -270,6 +277,14 @@ void TelemetryTick::step() noexcept
         battery.sample(now);
         lastSample_ = now;
     }
+#if CODECELL_PROVISIONAL_BATTERY
+    // Once per second, as CodeCell::Run checks power, on the mean just sampled.
+    const auto millivolts = battery.lastRawMillivolts();
+    if (millivolts && (!lastPowerCheck_ || now - *lastPowerCheck_ >= runtime::Instant{telemetry::kCodeCellPowerCheckPeriod})) {
+        powerTracker.check(*millivolts, batterySensor.chargePinLow());
+        lastPowerCheck_ = now;
+    }
+#endif
 }
 
 class SerialMaintenanceOutput final : public provisioning::IMaintenanceOutput {
@@ -350,6 +365,9 @@ diagnostics::ReportLine telemetryLine()
     report.batterySensor = battery.hasSensor();
     report.batteryRawMillivolts = battery.lastRawMillivolts();
     report.batteryReadFailures = battery.readFailures();
+#if CODECELL_PROVISIONAL_BATTERY
+    if (powerTracker.checks() > 0) report.power = powerTracker.status();
+#endif
     return diagnostics::telemetryLine(report);
 }
 
@@ -512,7 +530,8 @@ void setup()
          static_cast<long>(timing::kTelemetryTickPeriod.count()),
          identity ? static_cast<unsigned>(identity->telemetryPeriodMilliseconds) : 0U, kBatteryBootFields);
 #if CODECELL_PROVISIONAL_BATTERY
-    logf("BATTERY image=battery-bench adc_pin=%u warm_up=%s", esp::CodeCellBatterySensor::kBatteryAdcPin,
+    logf("BATTERY image=battery-bench source=codecell-2.0.4 adc_pin=%u charge_pin=%u warm_up=%s",
+         esp::CodeCellBatterySensor::kBatteryAdcPin, esp::CodeCellBatterySensor::kChargeStatusPin,
          batteryWarmUpRead ? "read" : "failed");
 #endif
     if (!motorsAttached) logLine("DRIVE attach=failed");
