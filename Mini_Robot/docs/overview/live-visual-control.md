@@ -17,11 +17,30 @@ position error, heading error, tracking state/age and operational state. Target
 edits are disabled while running. Launch, target editing, fresh data, reconnect
 and E-stop clear all require an explicit Start before motion can resume.
 
-Live visual command submission is enabled for simulation only. In BLE mode the
-target panel remains visible but Start is disabled until physical acceptance
-gates are complete; this boundary is enforced in the controller and cannot be
-overridden by application tuning. Manual BLE control retains its separate
-limits and acceptance requirements.
+Simulation enables live visual command submission by default. After physical
+validation for a particular robot, launch a supervised BLE session with
+`micro_robot_desktop --ble --ble-visual-control <robot-id>`. The opt-in lasts
+for that process. Start requires the named robot and its advertised Robot Info
+velocity limits in addition to the normal readiness checks. A plain `--ble`
+launch disables visual motion. Manual BLE control retains its separate limits
+and acceptance requirements.
+
+For the bench experiment, add `--ble-visual-linear-step` to that launch.
+A linear request with magnitude strictly above 0.01 m/s becomes
+0.10 m/s in the requested direction, subject to the effective velocity caps.
+The step also applies on approach to the target, so compare overshoot with a
+proportional run. The controller still commands zero linear speed for
+turns in place and stopping. The run export records the configured step,
+the original requested speed and the final submitted speed.
+
+For fixed turn commands, add `--ble-visual-angular-step`. Any nonzero turn
+request becomes 5 rad/s in the requested direction, bounded by the effective
+angular limit. Straight commands keep zero angular speed. The step also
+applies during final heading alignment and is recorded in the run export.
+
+CLion's **Micro Robot Desktop (Robot 9 Bench)** run configuration uses both
+steps with the [bench settings](../../config/robot-9-visual-bench.ini). Enable
+BLE in the Debug CMake profile with `-DMICRO_ROBOT_BUILD_BLE=ON`.
 
 Start requires fresh accepted measurement provenance matching the authoritative
 robot timestamp/frame and current source, plus normal ready session gates.

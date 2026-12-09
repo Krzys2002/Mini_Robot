@@ -3,6 +3,7 @@
 #include "tracking/RobotTracker.hpp"
 
 #include <gtest/gtest.h>
+#include <array>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -96,6 +97,71 @@ TEST_F(ControlLoopTest, PhaseSchedulingSkipsMissedCyclesAndNeverCatchesUpInABurs
     now += 1ms;
     EXPECT_TRUE(loop.poll());
     EXPECT_EQ(loop.lastCycle()->scheduledAt, Timestamp{1080ms});
+}
+
+TEST_F(ControlLoopTest, LinearBenchStepPreservesZeroThresholdAndDirectionAndRespectsTheCap)
+{
+    for (const double cap : {.2, .08}) {
+        auto benchConfig = config;
+        benchConfig.maximumLinearMetersPerSecond = cap;
+        benchConfig.linearVelocityStep = LinearVelocityStep{.01, .1};
+        ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+        ASSERT_TRUE(bench.setTarget(target));
+        now += config.period;
+        ASSERT_TRUE(bench.start());
+        const double step = cap < .1 ? cap : .1;
+        const std::array cases{
+            std::pair{.0, .0}, std::pair{.005, .005}, std::pair{.01, .01},
+            std::pair{.022, step}, std::pair{.12, step},
+            std::pair{-.01, -.01}, std::pair{-.022, -step}};
+        for (const auto& [requested, expected] : cases) {
+            policy.output = VelocityCommand{requested, -.5};
+            observe();
+            ASSERT_TRUE(bench.poll());
+            transport.advanceTo(now);
+            ASSERT_EQ(bench.lastCycle()->submission, CommandSubmission::Submitted);
+            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->linearMetersPerSecond, requested);
+            const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
+            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, expected);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, -.5);
+            now += config.period;
+        }
+        bench.stop();
+        transport.advanceTo(now);
+        EXPECT_TRUE(std::holds_alternative<StopCommand>(transport.lastSentCommand(id)->payload));
+        now += config.period;
+    }
+}
+TEST_F(ControlLoopTest, AngularBenchStepUsesTheRequestedDirectionAndRespectsTheCap)
+{
+    for (const double cap : {5.0, 3.0}) {
+        auto benchConfig = config;
+        benchConfig.maximumAngularRadiansPerSecond = cap;
+        benchConfig.angularStepRadiansPerSecond = 5.0;
+        benchConfig.linearVelocityStep = LinearVelocityStep{.01, .1};
+        ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+        ASSERT_TRUE(bench.setTarget(target));
+        now += config.period;
+        ASSERT_TRUE(bench.start());
+        const std::array cases{
+            std::pair{0.0, 0.0}, std::pair{.03, cap}, std::pair{-3.56, -cap}};
+        for (const auto& [requested, expected] : cases) {
+            policy.output = VelocityCommand{.022, requested};
+            observe();
+            ASSERT_TRUE(bench.poll());
+            transport.advanceTo(now);
+            ASSERT_EQ(bench.lastCycle()->submission, CommandSubmission::Submitted);
+            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->angularRadiansPerSecond, requested);
+            const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
+            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, .1);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, expected);
+            now += config.period;
+        }
+        bench.stop();
+        transport.advanceTo(now);
+        EXPECT_TRUE(std::holds_alternative<StopCommand>(transport.lastSentCommand(id)->payload));
+        now += config.period;
+    }
 }
 TEST_F(ControlLoopTest, AgeLimitInhibitsWithStopAndNeverRestartsOnFreshMeasurementsAlone)
 {

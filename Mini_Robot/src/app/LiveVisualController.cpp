@@ -146,7 +146,7 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
             exportStatusTimer_.stop();
     });
     ControlLoop validate{selected_, world_, robots_, policy_, settings_.loop, clock_};
-    if (!settings_.motionEnabled)
+    if (!settings_.motionEnabled && !settings_.benchRobot)
         status_ = QStringLiteral("Live visual motion is disabled for this transport; physical acceptance is incomplete");
     connect(&desktop_, &DesktopController::motionInterruptRequested, this,
         [this](MotionInterruptReason reason) { stopFor(motionInterruptReason(reason)); });
@@ -313,10 +313,16 @@ std::optional<ImageCorner> LiveVisualController::mapWorldPointToRawImage(WorldPo
         return raw;
     } catch (const std::exception&) { return {}; }
 }
+bool LiveVisualController::motionEnabledForSelection() const
+{
+    return settings_.motionEnabled
+        || (settings_.benchRobot == selected_ && robots_.motionLimits(selected_).has_value());
+}
+
 bool LiveVisualController::ready() const
 {
     const auto robot = world_.robot(selected_);
-    return settings_.motionEnabled && streaming_ && target_ && targetFrame_ == world_.workspaceFrameId()
+    return motionEnabledForSelection() && streaming_ && target_ && targetFrame_ == world_.workspaceFrameId()
         && targetCalibrationRevision_ == workspaceCalibrationRevision()
         && world_.workspaceFrameId() && provenanceFrame_ == world_.workspaceFrameId()
         && provenance_ && robot && robot->poseUpdatedAt == provenance_->capturedAt
@@ -347,8 +353,11 @@ void LiveVisualController::applyVelocityLimits()
 bool LiveVisualController::start()
 {
     if (running()) return true;
-    if (!settings_.motionEnabled) {
-        status_ = QStringLiteral("Live visual control disabled for this transport — physical acceptance is incomplete");
+    if (!motionEnabledForSelection()) {
+        status_ = settings_.benchRobot
+            ? QStringLiteral("Bench visual control requires Robot %1 and its advertised velocity limits")
+                .arg(settings_.benchRobot->value())
+            : QStringLiteral("Live visual control disabled for this transport — use explicit bench opt-in after physical validation");
         publish(); return false;
     }
     if (!ready()) { status_ = QStringLiteral("%1 — explicit Start requires target, fresh measurement and safe session").arg(operationalStateLabel(operationalState())); publish(); return false; }
@@ -492,6 +501,12 @@ bool LiveVisualController::startExperimentRun()
         {"heading_tolerance_rad", goal.headingTolerance.value},
         {"turn_in_place_rad", goal.turnInPlaceAngle.value},
         {"align_final_heading", goal.alignFinalHeading}};
+    if (const auto& step = settings_.loop.linearVelocityStep) {
+        header.insert("linear_step_threshold_m_s", step->thresholdMetersPerSecond);
+        header.insert("linear_step_speed_m_s", step->speedMetersPerSecond);
+    }
+    if (const auto step = settings_.loop.angularStepRadiansPerSecond)
+        header.insert("angular_step_speed_rad_s", *step);
     const auto fileName = runId_ + ".jsonl";
     runExportPath_ = experimentWriter_->beginRun(fileName, QJsonDocument(header).toJson(QJsonDocument::Compact).toStdString());
     experimentActive_ = runExportPath_.has_value();
