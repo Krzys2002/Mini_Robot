@@ -152,6 +152,99 @@ void clickRawPixel(VisionOverlay* overlay, ImageCorner point)
 {
     sendFractionalLeftClick(overlay, overlay->imageToView({point.u, point.v}));
 }
+TEST_F(LiveVisualControlTest, UndistortedPreviewKeepsTargetAndWaypointsInTheDisplayedCoordinateSpace)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    auto preview = debugPreview(PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now);
+    class PreviewDetector final : public IMarkerDetector {
+    public:
+        explicit PreviewDetector(std::vector<MarkerObservation> markers) : markers_(std::move(markers)) {}
+        MarkerDetections detect(const Frame&) override
+        {
+            MarkerDetections result;
+            result.markers = markers_;
+            return result;
+        }
+    private:
+        std::vector<MarkerObservation> markers_;
+    };
+    VisionController cameraPreview{std::make_unique<PreviewDetector>(preview->detections->markers),
+        logger.channel("control-preview")};
+    cameraPreview.setPreviewUndistorter(std::make_unique<OpenCvCalibrationUndistorter>());
+    cameraPreview.setInput("camera-a", true);
+    cameraPreview.setWorkspaceCalibration(profile);
+    cameraPreview.setPreviewCalibration(profile.intrinsics);
+
+    VisualControlPanel panel{visual};
+    panel.resize(520, 800);
+    panel.show();
+    QObject::connect(&cameraPreview, &VisionController::previewAvailable, &panel, &VisualControlPanel::presentPreview);
+    QObject::connect(&panel, &VisualControlPanel::undistortedPreviewRequested,
+        &cameraPreview, &VisionController::setUndistortedPreviewEnabled);
+    auto* overlay = panel.findChild<VisionOverlay*>("visionOverlay");
+    auto* mode = panel.findChild<QCheckBox*>("visualUndistortedPreview");
+    auto* clearTarget = panel.findChild<QPushButton*>("cancelVisualControl");
+    ASSERT_TRUE(overlay && mode && clearTarget);
+    EXPECT_FALSE(mode->isEnabled());
+    cameraPreview.receiveFrame(preview->frame);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return mode->isEnabled(); }));
+    EXPECT_FALSE(overlay->isUndistorted());
+
+    const WorldPoint2D destination{Meters{0.12}, Meters{0.14}};
+    const auto corrected = unprojectWorkspacePoint(*profile.homography, destination);
+    const auto raw = rawPixelForWorld(profile, destination);
+    ASSERT_TRUE(corrected && raw);
+    ASSERT_GT(std::hypot(raw->u - corrected->u, raw->v - corrected->v), 1.0);
+    const auto hasTargetMarker = [&](const ImageCorner& point) {
+        QImage rendered(overlay->size(), QImage::Format_ARGB32);
+        overlay->render(&rendered);
+        const auto center = overlay->imageToView({point.u, point.v}).toPoint();
+        return rendered.valid(center) && rendered.pixelColor(center) == QColor{255, 215, 72};
+    };
+    ASSERT_TRUE(visual.setTarget(destination.x.value, destination.y.value, 0.0));
+    EXPECT_TRUE(hasTargetMarker(*raw));
+    const auto commandCount = transport.commands.size();
+
+    mode->click();
+    auto next = std::make_shared<Frame>(*preview->frame);
+    next->sequence++;
+    now += 1ms;
+    next->capturedAt = now;
+    cameraPreview.receiveFrame(next);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return overlay->isUndistorted(); }));
+    ASSERT_TRUE(overlay->preview()->undistorted);
+    const auto& undistorted = *overlay->preview()->undistorted;
+    EXPECT_EQ(undistorted.frame->sequence, next->sequence);
+    EXPECT_NE(undistorted.frame->pixels, next->pixels);
+    ASSERT_EQ(undistorted.markers.size(), preview->markers.size());
+    EXPECT_NE(undistorted.markers.front().marker.corners[0].u, preview->markers.front().marker.corners[0].u);
+    EXPECT_TRUE(hasTargetMarker(*corrected));
+
+    clickRawPixel(overlay, *corrected);
+    ASSERT_TRUE(visual.targetPose());
+    EXPECT_NEAR(visual.targetPose()->x.value, destination.x.value, 1e-12);
+    EXPECT_NEAR(visual.targetPose()->y.value, destination.y.value, 1e-12);
+    ASSERT_TRUE(panel.beginPathEditing());
+    clickRawPixel(overlay, *corrected);
+    ASSERT_TRUE(panel.finishPathEditing());
+    ASSERT_EQ(panel.finishedPath().size(), 1U);
+    EXPECT_NEAR(panel.finishedPath().points().front().x.value, destination.x.value, 1e-12);
+    EXPECT_NEAR(panel.finishedPath().points().front().y.value, destination.y.value, 1e-12);
+    EXPECT_EQ(transport.commands.size(), commandCount);
+    if (const auto path = qEnvironmentVariable("MICRO_ROBOT_CORRECTED_CONTROL_SCREENSHOT"); !path.isEmpty())
+        EXPECT_TRUE(panel.grab().save(path));
+
+    mode->click();
+    EXPECT_FALSE(overlay->isUndistorted());
+    EXPECT_TRUE(hasTargetMarker(*raw));
+    clearTarget->click();
+    EXPECT_FALSE(hasTargetMarker(*raw));
+
+    cameraPreview.setInput("camera-b", true);
+    EXPECT_FALSE(mode->isEnabled());
+    EXPECT_FALSE(overlay->hasImage());
+}
 TEST_F(LiveVisualControlTest, MetricBridgeUsesFilteredPoseAndLogsOriginalProvenanceAndDomainSequence)
 {
     now += 50ms; sample(1, 0); // Filtered x=.25, not raw x=1 (which would already be at goal).
@@ -323,12 +416,27 @@ TEST_F(LiveVisualControlTest, TargetPanelAppliesCoordinatesStartsStopsAndRenders
     auto* acknowledge = panel.findChild<QPushButton*>("acknowledgeVisualFault");
     auto* pause = panel.findChild<QPushButton*>("pauseVisualControl");
     auto* cancel = panel.findChild<QPushButton*>("cancelVisualControl");
-    ASSERT_TRUE(x && y && h && acknowledge && pause && cancel);
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTarget");
+    const auto* commandStatus = panel.findChild<QLabel*>("visualCommandStatus");
+    ASSERT_TRUE(x && y && h && acknowledge && pause && cancel && apply && commandStatus);
     EXPECT_FALSE(pause->isEnabled());
     EXPECT_TRUE(cancel->isEnabled());
     EXPECT_FALSE(acknowledge->isEnabled());
-    x->setText("1.25"); y->setText("0.5"); h->setText("1.0");
-    panel.findChild<QPushButton*>("applyVisualTarget")->click();
+    x->setText("-");
+    EXPECT_FALSE(apply->isEnabled());
+    panel.activateWindow();
+    QApplication::processEvents();
+    x->setFocus();
+    ASSERT_TRUE(x->hasFocus());
+    x->selectAll();
+    QTest::keyClicks(x, "01.2500");
+    y->setFocus();
+    ASSERT_TRUE(y->hasFocus());
+    EXPECT_EQ(x->text(), QStringLiteral("1.25"));
+    y->setText(".5"); h->setText("1.0");
+    apply->click();
+    EXPECT_EQ(y->text(), QStringLiteral("0.5"));
+    EXPECT_EQ(h->text(), QStringLiteral("1"));
     auto* start = panel.findChild<QPushButton*>("startVisualControl"); ASSERT_TRUE(start->isEnabled()); start->click();
     visual.refresh(); EXPECT_TRUE(visual.running()); EXPECT_FALSE(x->isEnabled());
     EXPECT_TRUE(pause->isEnabled()); EXPECT_TRUE(cancel->isEnabled());
@@ -337,9 +445,13 @@ TEST_F(LiveVisualControlTest, TargetPanelAppliesCoordinatesStartsStopsAndRenders
     EXPECT_TRUE(status->text().contains("Target: x 1.250"));
     EXPECT_TRUE(status->text().contains("Position error: 1346.3 mm · heading error: 57.3°"));
     EXPECT_TRUE(status->text().contains("RUNNING"));
+    EXPECT_TRUE(commandStatus->text().contains("Controller output   0.064 m/s · 1.000 rad/s"));
+    EXPECT_TRUE(commandStatus->text().contains("Velocity submission   #1 · submitted · delivery unconfirmed"));
     if (const auto path = qEnvironmentVariable("MICRO_ROBOT_VISUAL_CONTROL_SCREENSHOT"); !path.isEmpty()) EXPECT_TRUE(panel.grab().save(path));
     pause->click();
     EXPECT_FALSE(visual.running()); EXPECT_TRUE(x->isEnabled());
+    EXPECT_TRUE(commandStatus->text().contains("Controller output   —"));
+    EXPECT_TRUE(commandStatus->text().contains("Stop submission   #2 · submitted · delivery unconfirmed"));
     EXPECT_TRUE(visual.description().contains("Target: x 1.250"));
     EXPECT_TRUE(start->isEnabled()); EXPECT_FALSE(pause->isEnabled()); EXPECT_TRUE(cancel->isEnabled());
     start->click(); visual.refresh(); EXPECT_TRUE(visual.running());

@@ -9,13 +9,20 @@ owns target and control decisions.
 ## Operation and motion ownership
 
 Select/connect the robot with the existing selector and start calibrated camera
-tracking. Apply target X/Y in metres and heading in radians, then explicitly
-Start visual control. A click on the matched calibrated preview sets metric X/Y
-and uses the heading field. Targets must be finite and inside the active metric
+tracking. Apply target X/Y in metres and heading in radians, then select **Start
+visual control**. Each target field takes a number and shows its unit alongside
+the field. The editor normalizes the number when you leave the field or apply
+the target. A click on the matched calibrated preview sets metric X/Y and uses
+the heading field. Targets must be finite and inside the active metric
 workspace with a frame identity. The panel shows actual filtered pose, target,
 position error, heading error, tracking state/age and operational state. Target
 edits are disabled while running. Launch, target editing, fresh data, reconnect
 and E-stop clear all require an explicit Start before motion can resume.
+
+The command readout shows the controller's linear and angular output, the
+velocity request after caps and any enabled bench steps, and the latest cycle's
+velocity and Stop submission results. Request numbers are desktop command
+sequences. A submitted request still has unconfirmed delivery.
 
 Simulation enables live visual command submission by default. After physical
 validation for a particular robot, launch a supervised BLE session with
@@ -63,10 +70,16 @@ an explicit restart. Cancel clears the target and submits a Stop attempt if a
 run is active. You can cancel a paused target. The always-visible robot panel
 provides the global E-stop action.
 
+Select **Undistorted preview** when compatible camera intrinsics are available.
+Lens correction uses the original camera matrix and resolution. Marker overlays
+and the yellow **Target** marker follow the displayed image. The target marker
+represents the applied goal and stays in position when zooming or switching
+preview modes. The detector and tracker keep using their existing inputs.
+
 The preview and click handling share the aspect-fit viewport and pixel-centre
-convention. The injected `OpenCvCalibrationUndistorter` uses the active
-intrinsics to undistort the selected pixel before the workspace homography
-projects it into metres. Clicks in the letterbox margins are ignored. A click
+convention. The workspace homography uses undistorted pixels. Raw image picks
+are corrected first, and picks on the undistorted preview go directly to the
+homography. Clicks in the letterbox margins and unmapped border are ignored. A click
 requires a current preview with the active camera, resolution and calibration
 revision, a matching WorldModel frame and a point-undistortion adapter. The
 preview must meet the control freshness limit and be at least as recent as any
@@ -100,8 +113,8 @@ path** clears the draft during editing or removes the finished path while idle.
 **Finish path** captures the draft as the finished metric path, and **Cancel
 drawing** discards only the draft, preserving the finished path. Robot selection,
 camera source, resolution, workspace frame or calibration revision changes
-discard both paths. The derived raw-pixel overlay is recomputed only after path
-edits or scope changes and is hidden while preview metadata is invalid or stale.
+discard both paths. The pixel overlay is recomputed after path edits, preview
+mode changes or scope changes. It is hidden while preview metadata is invalid or stale.
 It uses the inverse workspace homography and injected OpenCV lens-distortion
 adapter. Paths are for editing and display during the current session. Robot
 motion still uses the separate point-target controls.

@@ -2,6 +2,7 @@
 #include <set>
 #include "vision/VisionDebugFrame.hpp"
 #include "vision/MetricObservation.hpp"
+#include "calibration/CalibrationProfile.hpp"
 #include "infrastructure/logging/Logger.hpp"
 
 #include <QObject>
@@ -32,6 +33,12 @@ public:
     void setQualityGates(LocalizationQualityGates gates);
     [[nodiscard]] const LocalizationQualityGates& qualityGates() const { return qualityGates_; }
     void setDebugEnabled(bool enabled);
+    // Install before streaming. Preview correction runs on the vision worker.
+    void setPreviewUndistorter(std::unique_ptr<ICalibrationUndistorter> undistorter);
+    // Supplied by the camera calibration service for the current input. The
+    // profile may use the persistent camera identity rather than the source ID.
+    void setPreviewCalibration(const std::optional<IntrinsicCalibration>& calibration);
+    void setUndistortedPreviewEnabled(bool enabled);
     void recordTrackingRejection(RobotId id,std::string reason) { metrics_.rejection(id,std::move(reason)); }
     void recordOverlayPaint(Duration d) { metrics_.overlayPaint(d); }
     void recordDiagnostics(Duration d) { metrics_.diagnostics(d); }
@@ -72,6 +79,9 @@ private:
     std::shared_ptr<const std::string> calibrationRevision_;
     std::shared_ptr<IMarkerDetector> detector_;
     std::shared_ptr<IMetricObservationConverter> metricConverter_;
+    std::shared_ptr<ICalibrationUndistorter> previewUndistorter_;
+    std::shared_ptr<const IntrinsicCalibration> previewCalibration_;
+    bool undistortedPreviewEnabled_{};
     std::optional<WorkspaceCalibrationProfile> workspace_;
     std::optional<WorkspaceCalibrationProfile> referenceDraft_;
     std::uint64_t referenceDraftGeneration_{};
