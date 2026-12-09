@@ -15,13 +15,14 @@ namespace micro_robot {
 class ControlTraceWriter;
 struct LiveVisualSettings {
     static constexpr auto period = std::chrono::milliseconds{50};
-    bool motionEnabled{}; // Composition root enables this only for simulation pending physical gates.
+    bool motionEnabled{}; // Unrestricted robot selection for simulation.
     ControlLoopConfig loop;
     GoalPointControllerConfig goal;
     // Per axis, whether an unset operator limit follows the robot's advertised limit (#336).
     // Start bounds the loop/goal caps by the selected robot's advertised limits either way.
     bool followAdvertisedLinearLimit{};
     bool followAdvertisedAngularLimit{};
+    std::optional<RobotId> benchRobot; // Explicit opt-in for one physically validated robot.
     // Software bring-up settings, not physical commissioning or actuator limits.
     static LiveVisualSettings fromApplication(const ApplicationConfig& config);
 };
@@ -91,6 +92,7 @@ private:
     bool startExperimentRun();
     void finishExperimentRun(std::string_view reason);
     void publish();
+    [[nodiscard]] bool motionEnabledForSelection() const;
     bool ready() const;
     void applyVelocityLimits(); // Rebuilds policy/loop when the effective caps changed.
     DesktopController& desktop_;

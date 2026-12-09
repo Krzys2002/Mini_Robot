@@ -7,12 +7,19 @@
 
 namespace micro_robot {
 
+struct LinearVelocityStep {
+    double thresholdMetersPerSecond;
+    double speedMetersPerSecond;
+};
+
 struct ControlLoopConfig {
     std::chrono::milliseconds period;
     std::chrono::milliseconds commandValidity;
     Duration maximumObservationAge;
     double maximumLinearMetersPerSecond;
     double maximumAngularRadiansPerSecond;
+    std::optional<LinearVelocityStep> linearVelocityStep{};
+    std::optional<double> angularStepRadiansPerSecond{};
 };
 
 enum class ControlLoopState { Stopped, Running, Inhibited };

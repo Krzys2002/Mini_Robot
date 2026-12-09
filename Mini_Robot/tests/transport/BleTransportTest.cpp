@@ -1384,14 +1384,18 @@ TEST(BleAuditRegression, FaultFramesConfirmInhibitionAndReportOncePerSession)
 
 #if defined(MICRO_ROBOT_BLE_WITH_DESKTOP)
 namespace {
-TEST(BleTransportTest, VisualMetricFeedbackCannotArmBleBeforePhysicalAcceptance)
+void checkBleVisualMotion(std::optional<RobotId> benchRobot, bool expectMotion)
 {
     Fixture f;
     WorldModel world;
     RobotManager robots{*f.transport, world};
     DesktopController desktop{robots, world, robot, f.logger.channel("desktop")};
     desktop.initialize(MonotonicClock::now());
-    LiveVisualController visual{desktop, world, robots, LiveVisualSettings::fromApplication({})};
+    ApplicationConfig config;
+    config.manual.maximumLinearMetersPerSecond = 0.02;
+    auto settings = LiveVisualSettings::fromApplication(config);
+    settings.benchRobot = benchRobot;
+    LiveVisualController visual{desktop, world, robots, settings};
     ASSERT_TRUE(robots.connect(robot)); drain();
     f.backend->found(); f.backend->finish(); drain();
     ASSERT_TRUE(f.backend->links.contains(robot));
@@ -1407,13 +1411,37 @@ TEST(BleTransportTest, VisualMetricFeedbackCannotArmBleBeforePhysicalAcceptance)
     ingestMetricBatch(tracker, batch, now);
     visual.receiveMeasurements(batch);
     ASSERT_TRUE(visual.setTarget(1, 0, 0));
-    EXPECT_FALSE(visual.start());
-    EXPECT_FALSE(visual.running());
-    for (const auto& write : f.backend->writes) {
+    const auto sentMotion = [&] {
+        return std::any_of(f.backend->writes.begin(), f.backend->writes.end(), [](const auto& write) {
+            const auto* velocity = std::get_if<VelocityCommand>(&write.request.command.payload);
+            return velocity && velocity->linearMetersPerSecond > 0;
+        });
+    };
+    EXPECT_FALSE(sentMotion());
+    EXPECT_EQ(visual.start(), expectMotion);
+    EXPECT_EQ(visual.running(), expectMotion);
+    drain();
+    EXPECT_EQ(sentMotion(), expectMotion);
+    for (const auto& write : f.backend->writes)
         if (const auto* velocity = std::get_if<VelocityCommand>(&write.request.command.payload))
-            EXPECT_DOUBLE_EQ(velocity->linearMetersPerSecond, 0.0);
+            EXPECT_LE(velocity->linearMetersPerSecond, 0.02);
+    if (expectMotion) {
+        desktop.emergencyStop();
+        EXPECT_FALSE(visual.running());
+        EXPECT_FALSE(visual.start());
     }
     desktop.shutdown();
+}
+
+TEST(BleTransportTest, VisualMetricFeedbackCannotArmBleBeforePhysicalAcceptance)
+{
+    checkBleVisualMotion(std::nullopt, false);
+}
+
+TEST(BleTransportTest, VisualControlBenchOptInOnlyAllowsTheSpecifiedRobot)
+{
+    checkBleVisualMotion(RobotId{8}, false);
+    checkBleVisualMotion(robot, true);
 }
 } // namespace
 #endif
