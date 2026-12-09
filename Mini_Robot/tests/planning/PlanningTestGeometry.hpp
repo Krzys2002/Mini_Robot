@@ -92,10 +92,8 @@ inline double trueClearance(WorldPoint2D p, const std::vector<ObstaclePolygon>& 
     return best;
 }
 
-// Field built the way 91b composes it: rasterize with OccupancyMap and block
-// every non-Free cell.
-inline ClearanceField fieldFor(const WorkspaceBounds& bounds, double cellSize,
-                               const std::vector<ObstaclePolygon>& shapes)
+inline OccupancyMap rasterFor(const WorkspaceBounds& bounds, double cellSize,
+                              const std::vector<ObstaclePolygon>& shapes)
 {
     std::map<ObstacleId, Obstacle> obstacles;
     std::uint64_t id = 1;
@@ -106,11 +104,31 @@ inline ClearanceField fieldFor(const WorkspaceBounds& bounds, double cellSize,
     auto built = OccupancyMap::build(ObstacleFrame{"test", bounds}, obstacles, 1,
                                      GridSpec{Meters{cellSize}, GridConnectivity::Eight});
     if (!built) throw std::logic_error("test map rejected");
-    CellLayer<std::uint8_t> blocked{built.map->layout(), 0};
-    for (std::uint32_t value = 0; value < built.map->layout().cellCount(); ++value) {
-        blocked.at(CellId{value}) = built.map->classes().at(CellId{value}) != CellClass::Free ? 1 : 0;
+    return *built.map;
+}
+
+// Field with exact obstacle geometry: the polygons themselves and no blocking
+// cells. The Boundary cells past the maximum edges need no blocking, since the
+// edge term already measures every box to the table edges exactly.
+inline ClearanceField fieldFor(const WorkspaceBounds& bounds, double cellSize,
+                               const std::vector<ObstaclePolygon>& shapes)
+{
+    const OccupancyGridLayout layout = layoutFor(bounds, cellSize);
+    auto field = ClearanceField::build(layout, CellLayer<std::uint8_t>{layout, 0}, shapes);
+    if (!field) throw std::logic_error("test field rejected");
+    return *field;
+}
+
+// Field from the raster alone: every non-Free cell is a solid box.
+inline ClearanceField solidFieldFor(const WorkspaceBounds& bounds, double cellSize,
+                                    const std::vector<ObstaclePolygon>& shapes)
+{
+    const OccupancyMap map = rasterFor(bounds, cellSize, shapes);
+    CellLayer<std::uint8_t> blocked{map.layout(), 0};
+    for (std::uint32_t value = 0; value < map.layout().cellCount(); ++value) {
+        blocked.at(CellId{value}) = map.classes().at(CellId{value}) != CellClass::Free ? 1 : 0;
     }
-    auto field = ClearanceField::build(built.map->layout(), blocked);
+    auto field = ClearanceField::build(map.layout(), blocked);
     if (!field) throw std::logic_error("test field rejected");
     return *field;
 }

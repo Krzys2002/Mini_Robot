@@ -36,12 +36,16 @@ struct PlanningMapKey {
 // boundary cells come from OccupancyMap with their provenance; detected
 // obstacles (#94/#95) will add their own provenance and Unknown cells to that
 // raster. Every non-Free cell (Occupied, and Unknown once it exists) blocks.
-// From the blocked cells it derives one ClearanceField, which gives the inflated
-// grid for any footprint and the shared CollisionChecker.
+// The one ClearanceField, which gives the inflated grid for any footprint and the
+// shared CollisionChecker, measures the manual obstacles from their exact
+// polygons, so inflation stays within one cell of the clearance. Only blocking
+// cells with no polygon behind them are solid boxes for the field; Boundary
+// cells need neither, since the field measures the table edges exactly.
 //
 // Diagnostics: occupancy() is the original (raw) grid with classes and
-// provenance, blocked() the composed blocking cells, inflated(footprint) the
-// configuration-space grid. Qt-free; a built map is never modified and is safe
+// provenance, blocked() the composed blocking cells, solid() the blocking cells
+// the field takes as whole boxes, inflated(footprint) the configuration-space
+// grid. Qt-free; a built map is never modified and is safe
 // to share between threads through shared_ptr<const PlanningMap>.
 class PlanningMap final {
 public:
@@ -55,6 +59,10 @@ public:
     [[nodiscard]] const OccupancyGridLayout& layout() const noexcept { return occupancy_.layout(); }
     [[nodiscard]] const OccupancyMap& occupancy() const noexcept { return occupancy_; }
     [[nodiscard]] const CellLayer<std::uint8_t>& blocked() const noexcept { return blocked_; }
+    // Blocking cells whose provenance is not only Manual and/or Boundary: no
+    // polygon or table edge accounts for them, so the field treats each as solid.
+    // Empty for a manual-only map.
+    [[nodiscard]] const CellLayer<std::uint8_t>& solid() const noexcept { return solid_; }
     [[nodiscard]] const std::shared_ptr<const ClearanceField>& clearance() const noexcept { return clearance_; }
 
     // Binary configuration-space grid for one footprint (1 = not admissible).
@@ -65,13 +73,14 @@ public:
 
 private:
     PlanningMap(PlanningMapKey key, OccupancyMap occupancy, CellLayer<std::uint8_t> blocked,
-                std::shared_ptr<const ClearanceField> clearance)
+                CellLayer<std::uint8_t> solid, std::shared_ptr<const ClearanceField> clearance)
         : key_(std::move(key)), occupancy_(std::move(occupancy)), blocked_(std::move(blocked)),
-          clearance_(std::move(clearance)) {}
+          solid_(std::move(solid)), clearance_(std::move(clearance)) {}
 
     PlanningMapKey key_;
     OccupancyMap occupancy_;
     CellLayer<std::uint8_t> blocked_;
+    CellLayer<std::uint8_t> solid_;
     std::shared_ptr<const ClearanceField> clearance_;
 };
 

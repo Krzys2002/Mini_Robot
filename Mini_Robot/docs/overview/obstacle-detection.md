@@ -148,7 +148,11 @@ blocked and no backlog forms.
 
 **Capture empty table** applies to the next frame of the bound source, so it is
 ignored until the camera delivers frames; after a pixel-to-cell map failure it
-retries the map once. A new capture request withdraws the previous foreground
+retries the map once. A map that cannot be rebuilt for the current source, size
+or calibration is a failure, never a reason to reuse the previous one. The job
+then does no capture or detection, the detector keeps its background and mask,
+and the coverage diagnostics are cleared rather than showing the old map's
+coverage. A new capture request withdraws the previous foreground
 and cell evidence at once (a null observation is published), drops the pending
 pair, and discards any result still computed against the old background, so the
 panel never shows an old result beside the new background's frame number.
@@ -265,7 +269,9 @@ the planning grid, so evidence and planning maps share one layout.
   synthetic foreground masks, the disabled default (manual planning maps
   unchanged, no `Unknown` cells), capture, observation binding, same-frame
   masking, mismatched pairs, placement pass-through, throttling, newest-only
-  replacement, discarded generations, shutdown and the panel.
+  replacement, discarded generations, a failed map rebuild for an incompatible
+  size or source (no capture, reset or detection with the previous map, and
+  empty coverage), shutdown and the panel.
 
 ## Validation
 
