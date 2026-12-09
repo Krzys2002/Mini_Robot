@@ -347,6 +347,26 @@ def explain_largest_gap(times, frames):
     return out
 
 
+def pause_gaps(times, start, end):
+    """#315: host-side gaps that cover the whole pause [start, end], edges included.
+
+    Only receive times inside the pause count. The pause edges are gap endpoints too, so the
+    silence before the first frame and after the last one is measured; a pause with no frame
+    at all is one gap as long as the pause. Returns (gap_s, where) pairs, where `where` is
+    "start", "end", "whole" or the index in the in-pause times of the frame that ends the gap."""
+    inside = [t for t in times if start <= t <= end]
+    if not inside:
+        return [(end - start, "whole")]
+    return ([(inside[0] - start, "start")]
+            + [(inside[i] - inside[i - 1], i) for i in range(1, len(inside))]
+            + [(end - inside[-1], "end")])
+
+
+def c13_silence_ok(times, start, end):
+    """C13 passes only if no part of the pause, edges included, is silent for the threshold."""
+    return max(gap for gap, _ in pause_gaps(times, start, end)) < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0
+
+
 def periodic_deltas(frames):
     """Robot-clock gaps (ms) between consecutive frames that carry the same state and flags."""
     out = []
@@ -642,15 +662,18 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
         i += 1
         time.sleep(max(0.0, PAUSE_WRITE_INTERVAL_S - took))
     watch.paused.clear()
-    paused_s = time.monotonic() - pause_start
+    pause_stop = time.monotonic()
+    paused_s = pause_stop - pause_start
     log.write("host", f"serial reading resumed paused_s={paused_s:.3f} writes={writes} "
                       f"write_max_s={write_max_s:.3f} write_error={write_error}")
     paused_times = telemetry.times[before_telemetry:]
     paused_frames = [parse_telemetry(d) for d in telemetry[before_telemetry:len(paused_times) + before_telemetry]]
-    gaps = [b - a for a, b in zip(paused_times, paused_times[1:])]
     log.write("host", f"C13 frames={len(paused_times)} largest_gap={explain_largest_gap(paused_times, paused_frames)}")
-    checks.check("C13 telemetry unaffected while the serial host does not read", gaps and max(gaps)
-                 < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0, f"max_host_gap_s={max(gaps) if gaps else None}")
+    # #315 review: the silence before the first and after the last frame of the pause counts too.
+    worst_gap, worst_at = max(pause_gaps(paused_times, pause_start, pause_stop), key=lambda g: g[0])
+    checks.check("C13 telemetry unaffected while the serial host does not read",
+                 c13_silence_ok(paused_times, pause_start, pause_stop),
+                 f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
 
     # The next report round after both stresses (one every 5 s).
     since = time.monotonic()
