@@ -228,7 +228,15 @@ immutable map, published as `shared_ptr<const PlanningMap>`:
   boundary provenance. Detected obstacles (#94/#95) will add their own
   provenance and Unknown cells to this raster.
 - `blocked()` marks every non-Free cell, so Unknown cells will block too.
-- `clearance()` is the one `ClearanceField` built from `blocked()`.
+- `clearance()` is the one `ClearanceField`. It takes the manual obstacles from
+  their **polygons**, so published inflation stays within one cell of the
+  configured clearance. The table edges come from the edge term, so Boundary
+  cells need no blocking.
+- `solid()` holds the blocking cells the field takes as whole boxes: those
+  whose provenance is not only Manual and/or Boundary, such as future detector
+  cells. It is empty for a manual-only map. Passing the raster itself as solid
+  cells would stay conservative but inflate the review wall fixture's 21.5 mm
+  cell, so the map never does.
 - `inflated(footprint)` is the configuration-space grid for any footprint, and
   `checker(footprint, discs)` returns the shared collision rule, which keeps the
   field alive.
@@ -310,7 +318,10 @@ draft raster.
 [Planning map tests](../../tests/planning/PlanningMapTest.cpp) cover:
 
 - the original grid equal to the 90b raster;
-- blocked cells, field and inflated grid derived exactly from it;
+- blocked cells derived exactly from it, no solid cells for a manual-only map,
+  and the field and inflated grid equal to a direct build from its polygons;
+- the review wall fixture through the published map at 5 mm and 10 mm cells,
+  inflated within one cell, with the literal 21.5 mm cell free;
 - the checker sharing and keeping the field alive;
 - every build error;
 - keys ignoring robot state and identical edits but following geometry, frame

@@ -48,12 +48,16 @@ TEST(PlanningMapTest, ComposesRasterBlockedCellsAndClearanceForTheFrame)
     EXPECT_GT(map.occupancy().boundaryCells(), 0U);
     EXPECT_GT(map.occupancy().manualCells(), 0U);
 
-    // Every non-Free cell blocks, and the field is built from exactly those cells.
+    // Every non-Free cell blocks. A manual-only map has no solid cells: the field
+    // takes the manual obstacles from their polygons and the boundary from the edges.
+    std::vector<ObstaclePolygon> polygons;
+    for (const auto& entry : obstacles.obstacles) polygons.push_back(entry.second.polygon);
     for (std::uint32_t value = 0; value < map.layout().cellCount(); ++value) {
         const CellId cell{value};
         ASSERT_EQ(map.blocked().at(cell) != 0, map.occupancy().classes().at(cell) != CellClass::Free);
+        ASSERT_EQ(map.solid().at(cell), 0);
     }
-    const auto field = ClearanceField::build(map.layout(), map.blocked());
+    const auto field = ClearanceField::build(map.layout(), map.solid(), polygons);
     ASSERT_TRUE(field);
     EXPECT_EQ(map.clearance()->field().values(), field->field().values());
     EXPECT_EQ(map.inflated(kFootprint).values(), field->inflate(kFootprint).values());
@@ -68,6 +72,40 @@ TEST(PlanningMapTest, ComposesRasterBlockedCellsAndClearanceForTheFrame)
         ASSERT_GE(inflated.values()[i], map.blocked().values()[i]);
     }
     EXPECT_GT(grown, raw);
+}
+
+TEST(PlanningMapTest, PublishedMapInflatesTheReviewWallWithinOneCell)
+{
+    // The #331 review fixture through the published map: a wall whose face sits
+    // 1 mm into a 5 mm cell and a 15 mm requirement.
+    WorldModel world;
+    const WorkspaceBounds bounds{Meters{0.2}, Meters{0.1}};
+    world.setWorkspaceFrame(bounds, "frame-wall");
+    ASSERT_TRUE(world.addObstacle({pt(0.05, 0.0), pt(0.101, 0.0), pt(0.101, 0.1), pt(0.05, 0.1)}));
+    const RobotFootprint footprint{Meters{0.012}, Meters{0.003}};
+    for (const double cellSize : {0.005, 0.01}) {
+        const auto built = PlanningMap::build(world.obstacles(), GridSpec{Meters{cellSize}, GridConnectivity::Eight});
+        ASSERT_TRUE(built);
+        const PlanningMap& map = *built.map;
+        const CellLayer<std::uint8_t> inflated = map.inflated(footprint);
+        for (std::uint32_t value = 0; value < map.layout().cellCount(); ++value) {
+            const WorldPoint2D centre = *map.layout().centre(CellId{value});
+            if (centre.x.value <= 0.101 || centre.x.value >= 0.17) continue;
+            if (centre.y.value <= 0.02 || centre.y.value >= 0.08) continue;
+            const double distance = centre.x.value - 0.101;
+            if (distance < 0.015) {
+                ASSERT_EQ(inflated.at(CellId{value}), 1) << "centre " << distance << " cell " << cellSize;
+            }
+            if (distance >= 0.015 + cellSize) {
+                ASSERT_EQ(inflated.at(CellId{value}), 0) << "centre " << distance << " cell " << cellSize;
+            }
+        }
+    }
+    // The literal review cell: 21.5 mm from the wall at 5 mm cells is free.
+    const auto five = PlanningMap::build(world.obstacles(), kSpec);
+    ASSERT_TRUE(five);
+    EXPECT_EQ(five.map->inflated(footprint).at(*five.map->layout().cellAt(pt(0.1225, 0.0525))), 0);
+    EXPECT_EQ(five.map->inflated(footprint).at(*five.map->layout().cellAt(pt(0.1175, 0.0525))), 1);
 }
 
 TEST(PlanningMapTest, CheckerSharesTheMapFieldAndRule)
