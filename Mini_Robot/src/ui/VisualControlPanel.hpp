@@ -77,6 +77,7 @@ private:
     QPushButton* pathClearButton_{};
     QPushButton* pathFinishButton_{};
     QPushButton* pathCancelButton_{};
+    QPushButton* followPathButton_{};
     QPushButton* startButton_{};
     QTimer previewGateTimer_;
     QString previewSource_, previewWorkspaceRevision_;

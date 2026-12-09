@@ -23,6 +23,7 @@ struct ControlLoopConfig {
 };
 
 enum class ControlLoopState { Stopped, Running, Inhibited };
+enum class VelocityShaping { ConfiguredBenchSteps, Proportional };
 enum class ControlOperationalState { Ready, Running, Paused, LostTracking, LostConnection, EStop, Fault };
 // Shared translation of the authoritative RobotManager session into the
 // control-domain state vocabulary. Tracking and loop lifecycle are layered on top.
@@ -69,7 +70,8 @@ public:
 
     // Target is in the current metric world frame. Invalid values are rejected
     // without modifying the old target. Target changes require a stopped loop.
-    [[nodiscard]] bool setTarget(Pose2D target);
+    // Proportional mode preserves the controller's v/omega ratio before caps.
+    [[nodiscard]] bool setTarget(Pose2D target, VelocityShaping shaping = VelocityShaping::ConfiguredBenchSteps);
     // Explicit start/restart only; failure never arms. First poll is due now.
     [[nodiscard]] bool start();
     // Controller/clock faults remain latched until explicitly acknowledged while
@@ -99,6 +101,7 @@ private:
     Clock clock_;
     Sequence sequence_;
     std::optional<Pose2D> target_;
+    VelocityShaping shaping_{VelocityShaping::ConfiguredBenchSteps};
     std::optional<std::string> frame_;
     ControlLoopState state_{ControlLoopState::Stopped};
     ControlOperationalState operationalState_{ControlOperationalState::Ready};

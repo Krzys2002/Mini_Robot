@@ -2,6 +2,7 @@
 #include "app/DesktopController.hpp"
 #include "app/QtControlLoopScheduler.hpp"
 #include "control/GoalPointController.hpp"
+#include "control/PathTrackingController.hpp"
 #include "vision/MetricObservation.hpp"
 #include "world/Workspace.hpp"
 #include <string_view>
@@ -9,11 +10,16 @@
 #include <QTimer>
 #include <cstdint>
 #include <filesystem>
-#include <string_view>
 
 namespace micro_robot {
 class ControlTraceWriter;
 enum class VisualImageSpace { Raw, Undistorted };
+struct VisualPathScope {
+    RobotId robot;
+    std::string frameId;
+    QString calibrationRevision;
+    QString source;
+};
 struct LiveVisualSettings {
     static constexpr auto period = std::chrono::milliseconds{50};
     bool motionEnabled{}; // Unrestricted robot selection for simulation.
@@ -31,7 +37,7 @@ struct LiveVisualSettings {
 // Same-owner-thread application coordinator. Consumes accepted metric metadata,
 // never images. WorldModel remains authoritative; explicit Start is always needed.
 // Desktop/manager/world, optional trace callback and experiment writer outlive this object.
-class LiveVisualController final : public QObject {
+class LiveVisualController final : public QObject, private IController {
     Q_OBJECT
 public:
     using Trace = std::function<void(std::string)>;
@@ -50,6 +56,9 @@ public:
     void receiveMeasurements(const MetricObservationBatchPtr& batch);
     void refresh();
     [[nodiscard]] bool running() const;
+    [[nodiscard]] bool followingPath() const;
+    [[nodiscard]] bool canStartPath() const;
+    [[nodiscard]] std::optional<WorldPoint2D> pathAimPoint() const;
     [[nodiscard]] ControlOperationalState operationalState() const;
     [[nodiscard]] bool canAcknowledgeControllerFault() const;
     [[nodiscard]] QString description() const { return description_; }
@@ -76,6 +85,9 @@ public:
     bool setTargetFromImage(const QString& source, std::uint32_t width, std::uint32_t height,
                             double u, double v, double headingRadians, Timestamp capturedAt,
                             const QString& workspaceRevision, VisualImageSpace space = VisualImageSpace::Raw);
+    // Copies the finished drawing and starts from its first waypoint. Scope
+    // must still match the selected robot, source and active calibration.
+    bool startPath(std::span<const WorldPoint2D> points, const VisualPathScope& scope);
 public slots:
     bool setTarget(double xMeters, double yMeters, double headingRadians);
     bool start();
@@ -89,10 +101,15 @@ signals:
     void targetAvailabilityChanged(bool available);
     void controllerFaultAcknowledgementChanged(bool available);
 private:
+    [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
+    [[nodiscard]] bool readyForMotion() const;
+    [[nodiscard]] bool pathScopeMatches(const VisualPathScope& scope) const;
+    [[nodiscard]] bool checkStart(bool ready);
+    bool startRun(Pose2D target, VelocityShaping shaping);
     void stopFor(std::string_view reason);
     void afterCycle();
     void record();
-    bool startExperimentRun();
+    bool startExperimentRun(Pose2D target);
     void finishExperimentRun(std::string_view reason);
     void publish();
     [[nodiscard]] bool motionEnabledForSelection() const;
@@ -104,6 +121,8 @@ private:
     LiveVisualSettings settings_;
     VelocityLimits baseLimits_; // Caps from the settings, before any robot bound.
     GoalPointController policy_;
+    std::optional<PathTrackingController> pathController_;
+    std::optional<VisualPathScope> pathScope_;
     Trace trace_;
     ControlTraceWriter* experimentWriter_{}; // Borrowed; must outlive this controller.
     ControlLoop::Clock clock_;
