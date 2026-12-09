@@ -81,11 +81,11 @@ ctest --preset core
 
 For selecting suites, running an individual test executable, and adding tests,
 see [the testing guide](docs/development/testing.md).
-The macOS, Linux, and Windows build/test workflows run once daily on `master`
+The macOS, Linux, and firmware build/test workflows run once daily on `master`
 when new PRs have merged; the badge above shows the latest daily result. Their local
 equivalent commands are in [macOS continuous integration](docs/development/testing.md#macos-continuous-integration),
-[Linux continuous integration](docs/development/testing.md#linux-continuous-integration),
-and [Windows continuous integration](docs/development/testing.md#windows-continuous-integration).
+[Linux continuous integration](docs/development/testing.md#linux-continuous-integration).
+Windows remains a local portability target; see the Windows build instructions below.
 For deployment packaging, see [Windows deployment](docs/development/windows-deployment.md).
 For architectural details, see [the architecture overview](docs/overview/architecture.md).
 
