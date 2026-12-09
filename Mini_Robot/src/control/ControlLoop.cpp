@@ -50,12 +50,13 @@ ControlLoop::ControlLoop(RobotId id, WorldModel& world, RobotManager& robots, IC
         throw std::invalid_argument("Angular velocity step must be positive and finite");
 }
 
-bool ControlLoop::setTarget(Pose2D target)
+bool ControlLoop::setTarget(Pose2D target, VelocityShaping shaping)
 {
     const auto frame = world_.workspaceFrameId();
     if (state_ == ControlLoopState::Running || !finite(target) || !frame) return false;
     target.heading = normalizeAngle(target.heading);
     target_ = target;
+    shaping_ = shaping;
     frame_ = frame;
     return true;
 }
@@ -254,14 +255,16 @@ bool ControlLoop::poll()
     if (!std::isfinite(v.linearMetersPerSecond) || !std::isfinite(v.angularRadiansPerSecond)) {
         inhibit(cycle, ControlCycleResult::InvalidOutput, finished); return true;
     }
-    if (const auto& step = config_.linearVelocityStep; step
-        && std::abs(v.linearMetersPerSecond) > step->thresholdMetersPerSecond) {
-        v.linearMetersPerSecond = std::copysign(
-            std::min(step->speedMetersPerSecond, config_.maximumLinearMetersPerSecond), v.linearMetersPerSecond);
-    }
-    if (const auto step = config_.angularStepRadiansPerSecond; step && v.angularRadiansPerSecond != 0) {
-        v.angularRadiansPerSecond = std::copysign(
-            std::min(*step, config_.maximumAngularRadiansPerSecond), v.angularRadiansPerSecond);
+    if (shaping_ == VelocityShaping::ConfiguredBenchSteps) {
+        if (const auto& step = config_.linearVelocityStep; step
+            && std::abs(v.linearMetersPerSecond) > step->thresholdMetersPerSecond) {
+            v.linearMetersPerSecond = std::copysign(
+                std::min(step->speedMetersPerSecond, config_.maximumLinearMetersPerSecond), v.linearMetersPerSecond);
+        }
+        if (const auto step = config_.angularStepRadiansPerSecond; step && v.angularRadiansPerSecond != 0) {
+            v.angularRadiansPerSecond = std::copysign(
+                std::min(*step, config_.maximumAngularRadiansPerSecond), v.angularRadiansPerSecond);
+        }
     }
     const double scale = std::max({1.0, std::abs(v.linearMetersPerSecond) / config_.maximumLinearMetersPerSecond,
         std::abs(v.angularRadiansPerSecond) / config_.maximumAngularRadiansPerSecond});

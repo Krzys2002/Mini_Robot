@@ -19,7 +19,7 @@ class VisionOverlay final : public CameraImageView {
 public:
     explicit VisionOverlay(QWidget* parent = nullptr);
     void present(VisionDebugFramePtr preview, bool undistorted = false);
-    void setTargetOverlay(std::optional<ImageCorner> point);
+    void setTargetOverlay(std::optional<ImageCorner> point, QString label = QStringLiteral("Target"));
     void setPathOverlay(std::vector<ImagePoint> imagePoints);
     void appendPathStroke(ImagePoint imagePoint);
     void setPathOverlayVisible(bool visible);
@@ -37,6 +37,7 @@ protected:
 private:
     VisionDebugFramePtr preview_;
     std::optional<ImageCorner> targetOverlay_;
+    QString targetLabel_;
     std::vector<ImagePoint> pathOverlay_;
     std::vector<ImagePoint> pathStroke_;
     bool pathOverlayVisible_{true};

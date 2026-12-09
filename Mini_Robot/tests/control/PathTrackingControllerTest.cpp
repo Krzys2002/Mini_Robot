@@ -1,0 +1,108 @@
+#include "common/Angle.hpp"
+#include "control/ControlLoop.hpp"
+#include "control/DifferentialDrive.hpp"
+#include "control/PathTrackingController.hpp"
+#include "simulation/SimulationTransport.hpp"
+#include "tracking/RobotTracker.hpp"
+
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+
+namespace {
+using namespace micro_robot;
+using namespace std::chrono_literals;
+
+const GoalPointControllerConfig config{1.0, 3.0, 2.0, .25, 1.5, Meters{.005}, Radians{.01},
+    Radians{std::numbers::pi / 3.0}, true, Meters{.01}};
+const WorkspaceBounds bounds{Meters{2}, Meters{2}};
+
+WorldPoint2D point(double x, double y) { return {Meters{x}, Meters{y}}; }
+
+TEST(PathTrackingControllerTest, RejectsInvalidGeometryAndDoesNotSkipAShortLoop)
+{
+    PathTrackingController path{config};
+    EXPECT_FALSE(path.setPath(std::array{point(.4, .4), point(.4, .4)}, bounds));
+    EXPECT_FALSE(path.setPath(std::array{point(.4, .4), point(-.1, .4)}, bounds));
+    const std::array loop{point(.4, .4), point(.415, .4), point(.415, .412), point(.4, .412), point(.4, .4)};
+    ASSERT_TRUE(path.setPath(loop, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.4}, Meters{.4}, Radians{0}}, Timestamp{}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{}};
+    const auto command = path.calculate(input);
+    ASSERT_TRUE(command);
+    EXPECT_FALSE(path.arrived());
+    EXPECT_GT(command->linearMetersPerSecond, 0.0);
+    EXPECT_DOUBLE_EQ(command->angularRadiansPerSecond, 0.0);
+    EXPECT_NEAR(path.aimPoint()->x.value, .4135, 1e-12);
+}
+
+TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTransport)
+{
+    const RobotId id{1};
+    Timestamp now{1s};
+    constexpr auto period = 20ms;
+    constexpr double dt = .02;
+    WorldModel world;
+    world.setWorkspaceFrame(bounds, "drawn-path");
+    SimulationTransport transport;
+    RobotManager robots{transport, world};
+    RobotTracker tracker{world, {100ms, 500ms}};
+    ASSERT_TRUE(robots.addRobot(id, Timestamp{}));
+    ASSERT_TRUE(robots.connect(id));
+    transport.advanceTo(now);
+
+    // The start and finish coincide. A successful turn and full lap must
+    // precede the terminal zero command.
+    const std::array sketch{point(.25, .25), point(.48, .25), point(.48, .48),
+        point(.25, .48), point(.25, .25)};
+    PathTrackingController controller{config};
+    ASSERT_TRUE(controller.setPath(sketch, bounds));
+    Pose2D pose{Meters{.20}, Meters{.25}, Radians{0}};
+    ASSERT_EQ(tracker.observe(id, pose, now, now), TrackerUpdate::Applied);
+    ControlLoop loop{id, world, robots, controller,
+        {period, 100ms, 80ms, config.maximumLinearMetersPerSecond, config.maximumAngularRadiansPerSecond,
+            LinearVelocityStep{.01, .20}, 1.5}, [&] { return now; }};
+    ASSERT_TRUE(loop.setTarget(controller.destination(), VelocityShaping::Proportional));
+    ASSERT_TRUE(loop.start());
+    bool movedAndTurned = false;
+    double previousProgress = 0.0;
+    double farthestX = pose.x.value;
+    double farthestY = pose.y.value;
+    for (int step = 0; step < 4000 && !controller.arrived(); ++step) {
+        ASSERT_TRUE(loop.poll());
+        const auto cycle = *loop.lastCycle();
+        ASSERT_EQ(cycle.result, ControlCycleResult::Submitted) << step;
+        transport.advanceTo(now);
+        const auto sent = transport.lastSentCommand(id);
+        ASSERT_TRUE(sent && std::holds_alternative<VelocityCommand>(sent->payload));
+        const auto command = std::get<VelocityCommand>(sent->payload);
+        ASSERT_TRUE(cycle.requested);
+        EXPECT_DOUBLE_EQ(command.linearMetersPerSecond, cycle.requested->linearMetersPerSecond);
+        EXPECT_DOUBLE_EQ(command.angularRadiansPerSecond, cycle.requested->angularRadiansPerSecond);
+        EXPECT_GE(controller.progressMeters(), previousProgress);
+        previousProgress = controller.progressMeters();
+        movedAndTurned |= command.linearMetersPerSecond > 0.0 && std::abs(command.angularRadiansPerSecond) > .05;
+        const auto derivative = unicycleDerivative(pose, command);
+        ASSERT_TRUE(derivative);
+        pose.x.value += dt * derivative->xMetersPerSecond;
+        pose.y.value += dt * derivative->yMetersPerSecond;
+        pose.heading = normalizeAngle(Radians{pose.heading.value + dt * derivative->headingRadiansPerSecond});
+        farthestX = std::max(farthestX, pose.x.value);
+        farthestY = std::max(farthestY, pose.y.value);
+        now += period;
+        ASSERT_EQ(tracker.observe(id, pose, now, now), TrackerUpdate::Applied);
+    }
+    EXPECT_TRUE(movedAndTurned);
+    EXPECT_GT(farthestX, .43);
+    EXPECT_GT(farthestY, .43);
+    ASSERT_TRUE(controller.arrived());
+    EXPECT_LE(std::hypot(pose.x.value - .25, pose.y.value - .25), config.positionTolerance.value);
+    EXPECT_DOUBLE_EQ(loop.lastCycle()->bounded->linearMetersPerSecond, 0.0);
+    EXPECT_DOUBLE_EQ(loop.lastCycle()->bounded->angularRadiansPerSecond, 0.0);
+    loop.stop();
+    transport.advanceTo(now);
+    EXPECT_TRUE(std::holds_alternative<StopCommand>(transport.lastSentCommand(id)->payload));
+}
+} // namespace

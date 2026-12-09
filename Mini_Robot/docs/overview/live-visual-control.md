@@ -116,12 +116,28 @@ camera source, resolution, workspace frame or calibration revision changes
 discard both paths. The pixel overlay is recomputed after path edits, preview
 mode changes or scope changes. It is hidden while preview metadata is invalid or stale.
 It uses the inverse workspace homography and injected OpenCV lens-distortion
-adapter. Paths are for editing and display during the current session. Robot
-motion still uses the separate point-target controls.
+adapter. The drawing is kept for the current session.
+
+### Follow a finished path
+
+Select **Follow path** after finishing a drawing with at least two distinct
+waypoints. The robot approaches the first waypoint, then follows the path in
+drawing order using camera-based pose feedback and pure pursuit. The panel
+shows distance along the path and marks the current lookahead point in the
+preview. The controller aims up to 6 cm ahead and shortens its lookahead on
+short drawings. At the final waypoint it stops within the configured position
+tolerance. The separate point-goal heading field applies to point control.
+
+Path following uses proportional forward and turn requests so the velocity
+ratio follows the curve. The configured and advertised velocity caps and the
+usual tracking, session and Stop checks apply. The optional fixed BLE bench
+steps apply to point-goal runs. **Pause** stops the current run and keeps the
+drawing. Selecting **Follow path** again starts at the first waypoint. The
+simulation and supervised BLE launch rules above apply to both modes.
 
 The panel retains its original constructor and `presentPreview` entry point.
 Automation can identify controls by `pathEditorBegin`, `pathEditorUndo`,
-`pathEditorClear`, `pathEditorFinish` and `pathEditorCancel`.
+`pathEditorClear`, `pathEditorFinish`, `pathEditorCancel` and `followVisualPath`.
 
 The core loop rechecks age/session/E-stop/fault/frame gates before calculation
 and submission. Timer and measurement-driven polls share its phase/deadline.

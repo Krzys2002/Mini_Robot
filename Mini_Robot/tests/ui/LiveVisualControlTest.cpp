@@ -715,6 +715,88 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_EQ(transport.commands.size(), commandCount);
 }
 
+TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackingLossOrArrival)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    ASSERT_FALSE(visual.targetPose());
+
+    VisualControlPanel panel{visual};
+    panel.resize(620, 900);
+    panel.show();
+    auto* overlay = panel.findChild<VisionOverlay*>("visionOverlay");
+    auto* follow = panel.findChild<QPushButton*>("followVisualPath");
+    auto* pause = panel.findChild<QPushButton*>("pauseVisualControl");
+    auto* start = panel.findChild<QPushButton*>("startVisualControl");
+    ASSERT_TRUE(overlay && follow && pause && start);
+    panel.presentPreview("camera-a", debugPreview(PixelFormat::Gray8,
+        profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+
+    const auto commandCount = transport.commands.size();
+    EXPECT_FALSE(follow->isEnabled());
+    ASSERT_TRUE(panel.beginPathEditing());
+    for (const auto point : {WorldPoint2D{Meters{.10}, Meters{.05}}, WorldPoint2D{Meters{.25}, Meters{.12}}}) {
+        const auto pixel = rawPixelForWorld(profile, point);
+        ASSERT_TRUE(pixel);
+        clickRawPixel(overlay, *pixel);
+    }
+    EXPECT_FALSE(follow->isEnabled());
+    ASSERT_TRUE(panel.finishPathEditing());
+    EXPECT_EQ(transport.commands.size(), commandCount);
+    ASSERT_TRUE(follow->isEnabled());
+    EXPECT_FALSE(start->isEnabled());
+    follow->click();
+    ASSERT_TRUE(visual.followingPath());
+    ASSERT_TRUE(visual.lastCycle()->requested);
+    EXPECT_GT(visual.lastCycle()->requested->linearMetersPerSecond, 0.0);
+    EXPECT_GT(visual.lastCycle()->requested->angularRadiansPerSecond, 0.0);
+    EXPECT_TRUE(visual.description().contains("Approaching the first waypoint"));
+    EXPECT_FALSE(follow->isEnabled());
+
+    pause->click();
+    EXPECT_FALSE(visual.running());
+    ASSERT_TRUE(std::holds_alternative<StopCommand>(transport.commands.back().second.payload));
+    ASSERT_TRUE(follow->isEnabled());
+    follow->click();
+    ASSERT_TRUE(visual.followingPath());
+    now += 250ms;
+    visual.refresh();
+    EXPECT_FALSE(visual.running());
+    EXPECT_FALSE(follow->isEnabled());
+    ASSERT_TRUE(std::holds_alternative<StopCommand>(transport.commands.back().second.payload));
+    const auto afterStop = transport.commands.size();
+    now += 1ms;
+    sample(0, 0);
+    EXPECT_FALSE(visual.running());
+    EXPECT_EQ(transport.commands.size(), afterStop);
+    EXPECT_EQ(panel.finishedPath().size(), 2U);
+
+    panel.presentPreview("camera-a", debugPreview(PixelFormat::Gray8,
+        profile.intrinsics.width, profile.intrinsics.height, now));
+    ASSERT_TRUE(follow->isEnabled());
+    follow->click();
+    ASSERT_TRUE(visual.followingPath());
+    for (int step = 0; step < 20; ++step) {
+        now += 50ms;
+        sample(.10, .05);
+    }
+    ASSERT_TRUE(visual.followingPath());
+    EXPECT_TRUE(visual.description().contains("Path progress"));
+    for (int step = 0; step < 25 && visual.running(); ++step) {
+        now += 50ms;
+        sample(.25, .12, 1.2);
+    }
+    EXPECT_FALSE(visual.running());
+    EXPECT_TRUE(visual.description().contains("Path complete"));
+    ASSERT_TRUE(std::holds_alternative<StopCommand>(transport.commands.back().second.payload));
+    ASSERT_GE(transport.commands.size(), 2U);
+    const auto* terminal = std::get_if<VelocityCommand>(&transport.commands[transport.commands.size() - 2].second.payload);
+    ASSERT_TRUE(terminal);
+    EXPECT_DOUBLE_EQ(terminal->linearMetersPerSecond, 0.0);
+    EXPECT_DOUBLE_EQ(terminal->angularRadiansPerSecond, 0.0);
+}
+
 TEST_F(LiveVisualControlTest, PathGeometryAndRawOverlayProjectionSurviveResize)
 {
     const auto profile = calibratedPathProfile();

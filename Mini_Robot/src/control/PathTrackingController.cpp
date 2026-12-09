@@ -1,0 +1,157 @@
+#include "control/PathTrackingController.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <limits>
+#include <utility>
+
+namespace micro_robot {
+namespace {
+GoalPointControllerConfig positionOnly(GoalPointControllerConfig config)
+{
+    config.alignFinalHeading = false;
+    return config;
+}
+
+Pose2D asPointGoal(WorldPoint2D point)
+{
+    return {point.x, point.y, Radians{0.0}};
+}
+}
+
+PathTrackingController::PathTrackingController(GoalPointControllerConfig config)
+    : pointController_(positionOnly(config))
+{
+}
+
+bool PathTrackingController::setPath(std::span<const WorldPoint2D> points, const WorkspaceBounds& bounds)
+{
+    std::vector<Knot> path;
+    path.reserve(points.size());
+    for (const auto point : points) {
+        if (!bounds.contains(point)) return false;
+        if (path.empty()) {
+            path.push_back({point, 0.0});
+            continue;
+        }
+        const auto& previous = path.back();
+        const auto length = std::hypot(point.x.value - previous.point.x.value,
+                                       point.y.value - previous.point.y.value);
+        const double distance = previous.distance + length;
+        if (!std::isfinite(distance)) return false;
+        if (length >= MinimumSegmentMeters && distance > previous.distance)
+            path.push_back({point, distance});
+    }
+    if (path.size() < 2) return false;
+    path_ = std::move(path);
+    progress_ = 0.0;
+    approachingStart_ = true;
+    arrived_ = false;
+    aimPoint_ = path_.front().point;
+    return true;
+}
+
+Pose2D PathTrackingController::destination() const noexcept
+{
+    return path_.empty() ? Pose2D{} : asPointGoal(path_.back().point);
+}
+double PathTrackingController::lookaheadMeters() const noexcept
+{
+    constexpr double ShortPathLookaheadFraction = 0.25;
+    return std::min(LookaheadMeters, lengthMeters() * ShortPathLookaheadFraction);
+}
+
+std::size_t PathTrackingController::segmentAt(double distance) const
+{
+    const auto next = std::ranges::upper_bound(path_, distance, {}, &Knot::distance);
+    return next == path_.end() ? path_.size() - 2
+                               : static_cast<std::size_t>(std::distance(path_.begin(), next) - 1);
+}
+
+WorldPoint2D PathTrackingController::pointAt(double distance) const
+{
+    const auto index = segmentAt(distance);
+    const auto& a = path_[index];
+    const auto& b = path_[index + 1];
+    const double t = (distance - a.distance) / (b.distance - a.distance);
+    return {Meters{std::lerp(a.point.x.value, b.point.x.value, t)},
+            Meters{std::lerp(a.point.y.value, b.point.y.value, t)}};
+}
+
+void PathTrackingController::updateProgress(WorldPoint2D position, double lookahead)
+{
+    // Restrict projection to the contiguous section ahead. A crossing or a
+    // nearby endpoint further along the sketch cannot select a distant segment.
+    const double end = std::min(progress_ + lookahead, lengthMeters());
+    double bestDistance = std::numeric_limits<double>::infinity();
+    double bestProgress = progress_;
+    for (auto index = segmentAt(progress_); index + 1 < path_.size() && path_[index].distance < end; ++index) {
+        const auto& a = path_[index];
+        const auto& b = path_[index + 1];
+        const double length = b.distance - a.distance;
+        const double directionX = (b.point.x.value - a.point.x.value) / length;
+        const double directionY = (b.point.y.value - a.point.y.value) / length;
+        const double projection = (position.x.value - a.point.x.value) * directionX
+            + (position.y.value - a.point.y.value) * directionY;
+        const double along = std::clamp(a.distance + projection, std::max(a.distance, progress_),
+                                        std::min(b.distance, end));
+        const double offset = along - a.distance;
+        const double error = std::hypot(position.x.value - (a.point.x.value + offset * directionX),
+                                        position.y.value - (a.point.y.value + offset * directionY));
+        if (error < bestDistance) {
+            bestDistance = error;
+            bestProgress = along;
+        }
+    }
+    progress_ = bestProgress;
+}
+
+std::optional<VelocityCommand> PathTrackingController::calculate(const ControlInput& input)
+{
+    if (path_.empty() || !input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
+    if (arrived_) return VelocityCommand{};
+    const auto& pose = *input.robot.pose;
+    if (approachingStart_) {
+        const auto approach = pointController_.evaluate(pose, asPointGoal(path_.front().point));
+        if (!approach) return {};
+        if (approach->state != GoalControlState::Arrived) return approach->command;
+        approachingStart_ = false;
+    }
+
+    const auto& config = pointController_.config();
+    const double lookahead = lookaheadMeters();
+    updateProgress({pose.x, pose.y}, lookahead);
+    const double remaining = lengthMeters() - progress_;
+    aimPoint_ = pointAt(std::min(progress_ + lookahead, lengthMeters()));
+    const auto approach = pointController_.evaluate(pose, asPointGoal(*aimPoint_));
+    if (!approach) return {};
+    if (remaining <= lookahead && approach->state == GoalControlState::Arrived) {
+        progress_ = lengthMeters();
+        arrived_ = true;
+        return VelocityCommand{};
+    }
+    if (remaining <= lookahead) return approach->command;
+
+    const double bearing = approach->error.bearingRadians;
+    const double distance = approach->error.distanceMeters;
+    if (distance == 0.0) return {};
+    if (std::abs(bearing) >= config.turnInPlaceAngle.value) {
+        const double angular = std::clamp(config.bearingGainPerSecond * bearing,
+            -config.maximumAngularRadiansPerSecond, config.maximumAngularRadiansPerSecond);
+        return VelocityCommand{0.0, angular};
+    }
+
+    const double speedForDistance = std::min(config.maximumLinearMetersPerSecond,
+        config.positionGainPerSecond * distance);
+    const double turnScale = 1.0 - std::abs(bearing) / config.turnInPlaceAngle.value;
+    const double curvatureNumerator = 2.0 * std::sin(bearing);
+    const double speedForTurn = curvatureNumerator == 0.0 ? config.maximumLinearMetersPerSecond
+        : (config.maximumAngularRadiansPerSecond / std::abs(curvatureNumerator)) * distance;
+    const double linear = std::min(speedForDistance * turnScale, speedForTurn);
+    const double angular = std::clamp((linear / distance) * curvatureNumerator,
+        -config.maximumAngularRadiansPerSecond, config.maximumAngularRadiansPerSecond);
+    return VelocityCommand{linear, angular};
+}
+
+} // namespace micro_robot

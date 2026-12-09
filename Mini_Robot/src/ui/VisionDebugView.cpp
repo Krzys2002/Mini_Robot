@@ -145,11 +145,13 @@ void VisionOverlay::mouseReleaseEvent(QMouseEvent* event)
     if (event->button() == Qt::LeftButton) emit strokeReleased(event->position());
 }
 
-void VisionOverlay::setTargetOverlay(std::optional<ImageCorner> point)
+void VisionOverlay::setTargetOverlay(std::optional<ImageCorner> point, QString label)
 {
     if ((!targetOverlay_ && !point)
-        || (targetOverlay_ && point && targetOverlay_->u == point->u && targetOverlay_->v == point->v)) return;
+        || (targetOverlay_ && point && targetOverlay_->u == point->u && targetOverlay_->v == point->v
+            && targetLabel_ == label)) return;
     targetOverlay_ = point;
+    targetLabel_ = std::move(label);
     update();
 }
 
@@ -218,12 +220,11 @@ void VisionOverlay::paintImageOverlay(QPainter& painter)
         painter.save();
         painter.setClipRect(imageRect());
         const auto center = CameraImageView::imageToView(*targetOverlay_);
-        const auto label = QStringLiteral("Target");
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(Qt::black, 4));
-        paintCameraPoint(painter, center, 7, label, {11, -9});
+        paintCameraPoint(painter, center, 7, targetLabel_, {11, -9});
         painter.setPen(QPen(QColor{255, 215, 72}, 2));
-        paintCameraPoint(painter, center, 7, label, {11, -9});
+        paintCameraPoint(painter, center, 7, targetLabel_, {11, -9});
         painter.drawLine(center - QPointF{3, 0}, center + QPointF{3, 0});
         painter.drawLine(center - QPointF{0, 3}, center + QPointF{0, 3});
         painter.restore();

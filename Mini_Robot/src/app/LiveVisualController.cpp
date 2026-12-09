@@ -157,6 +157,8 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
             scheduler_.reset();
             loop_.reset();
             policy_.reset();
+            pathController_.reset();
+            pathScope_.reset();
             selected_ = RobotId{id}; target_.reset(); provenance_.reset();
             targetFrame_.reset(); targetCalibrationRevision_.clear(); provenanceFrame_.reset();
             status_ = QStringLiteral("Idle — apply a target and Start");
@@ -168,6 +170,15 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
 }
 LiveVisualController::~LiveVisualController() { stop(); }
 bool LiveVisualController::running() const { return loop_ && loop_->state() == ControlLoopState::Running; }
+bool LiveVisualController::followingPath() const { return running() && pathController_.has_value(); }
+bool LiveVisualController::canStartPath() const
+{
+    return !running() && readyForMotion() && !(loop_ && loop_->hasLatchedControllerFault());
+}
+std::optional<WorldPoint2D> LiveVisualController::pathAimPoint() const
+{
+    return followingPath() ? pathController_->aimPoint() : std::nullopt;
+}
 ControlOperationalState LiveVisualController::operationalState() const
 {
     const auto sessionState = classifySessionOperationalState(robots_.session(selected_));
@@ -186,7 +197,7 @@ bool LiveVisualController::canAcknowledgeControllerFault() const
 {
     return loop_ && loop_->hasLatchedControllerFault()
         && classifySessionOperationalState(robots_.session(selected_)) == ControlOperationalState::Ready
-        && ready();
+        && (ready() || (pathScope_ && pathScopeMatches(*pathScope_) && readyForMotion()));
 }
 std::optional<ControlCycle> LiveVisualController::lastCycle() const { return loop_ ? loop_->lastCycle() : std::nullopt; }
 QString LiveVisualController::commandDescription() const
@@ -354,13 +365,23 @@ bool LiveVisualController::motionEnabledForSelection() const
 
 bool LiveVisualController::ready() const
 {
+    return target_ && targetFrame_ == world_.workspaceFrameId()
+        && targetCalibrationRevision_ == workspaceCalibrationRevision() && readyForMotion();
+}
+bool LiveVisualController::readyForMotion() const
+{
     const auto robot = world_.robot(selected_);
-    return motionEnabledForSelection() && streaming_ && target_ && targetFrame_ == world_.workspaceFrameId()
-        && targetCalibrationRevision_ == workspaceCalibrationRevision()
+    return motionEnabledForSelection() && streaming_
         && world_.workspaceFrameId() && provenanceFrame_ == world_.workspaceFrameId()
         && provenance_ && robot && robot->poseUpdatedAt == provenance_->capturedAt
         && world_.tracking(selected_, clock_()).status == TrackingStatus::Fresh
         && desktop_.externalControlPermitted();
+}
+bool LiveVisualController::pathScopeMatches(const VisualPathScope& scope) const
+{
+    return scope.robot == selected_ && !scope.source.isEmpty() && scope.source == source_
+        && world_.workspaceFrameId() == scope.frameId && !scope.calibrationRevision.isEmpty()
+        && scope.calibrationRevision == workspaceCalibrationRevision();
 }
 void LiveVisualController::applyVelocityLimits()
 {
@@ -383,9 +404,8 @@ void LiveVisualController::applyVelocityLimits()
     loop_.reset(); // Holds the policy and loop caps; rebuilt by start().
     policy_ = GoalPointController{settings_.goal};
 }
-bool LiveVisualController::start()
+bool LiveVisualController::checkStart(bool readyToStart)
 {
-    if (running()) return true;
     if (!motionEnabledForSelection()) {
         status_ = settings_.benchRobot
             ? QStringLiteral("Bench visual control requires Robot %1 and its advertised velocity limits")
@@ -393,19 +413,60 @@ bool LiveVisualController::start()
             : QStringLiteral("Live visual control disabled for this transport — use explicit bench opt-in after physical validation");
         publish(); return false;
     }
-    if (!ready()) { status_ = QStringLiteral("%1 — explicit Start requires target, fresh measurement and safe session").arg(operationalStateLabel(operationalState())); publish(); return false; }
-    desktop_.cancelManualDrive();
+    if (loop_ && loop_->hasLatchedControllerFault()) {
+        status_ = QStringLiteral("Acknowledge the controller fault before starting");
+        publish(); return false;
+    }
+    if (!readyToStart) {
+        status_ = QStringLiteral("%1 — Start requires a current goal or path, fresh tracking and a ready robot")
+            .arg(operationalStateLabel(operationalState()));
+        publish(); return false;
+    }
+    return true;
+}
+bool LiveVisualController::start()
+{
+    if (running()) return !followingPath();
+    if (!checkStart(ready())) return false;
     scheduler_.reset();
     applyVelocityLimits();
+    pathController_.reset();
+    pathScope_.reset();
     policy_.reset();
-    if (!loop_) loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, policy_, settings_.loop, clock_,
+    return startRun(*target_, VelocityShaping::ConfiguredBenchSteps);
+}
+bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const VisualPathScope& scope)
+{
+    if (running()) return false;
+    const auto bounds = world_.workspaceBounds();
+    if (!checkStart(bounds && pathScopeMatches(scope) && readyForMotion())) return false;
+    scheduler_.reset();
+    applyVelocityLimits();
+    PathTrackingController path{settings_.goal};
+    if (!path.setPath(points, *bounds)) {
+        status_ = QStringLiteral("Draw a path with at least two distinct points inside the active workspace");
+        publish(); return false;
+    }
+    pathScope_ = scope;
+    pathController_ = std::move(path);
+    return startRun(pathController_->destination(), VelocityShaping::Proportional);
+}
+std::optional<VelocityCommand> LiveVisualController::calculate(const ControlInput& input)
+{
+    return pathController_ ? pathController_->calculate(input) : policy_.calculate(input);
+}
+bool LiveVisualController::startRun(Pose2D target, VelocityShaping shaping)
+{
+    desktop_.cancelManualDrive();
+    if (!loop_) loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, static_cast<IController&>(*this),
+        settings_.loop, clock_,
         [this] { return nextSequence_++; });
-    if (!loop_->setTarget(*target_) || !loop_->start()) { publish(); return false; }
+    if (!loop_->setTarget(target, shaping) || !loop_->start()) { publish(); return false; }
     desktop_.setExternalControlActive(true);
     scheduler_ = std::make_unique<QtControlLoopScheduler>(*loop_);
     connect(scheduler_.get(), &QtControlLoopScheduler::cycleCompleted, this, &LiveVisualController::afterCycle);
-    status_ = QStringLiteral("Running");
-    if (!startExperimentRun()) status_ = QStringLiteral("Running — experiment export unavailable");
+    status_ = pathController_ ? QStringLiteral("Following drawn path") : QStringLiteral("Running");
+    if (!startExperimentRun(target)) status_ += QStringLiteral(" — experiment export unavailable");
     if (!scheduler_->start()) {
         finishExperimentRun("scheduler_start_failed");
         desktop_.setExternalControlActive(false);
@@ -430,8 +491,10 @@ void LiveVisualController::stop()
 void LiveVisualController::pause()
 {
     if (!running()) return;
+    const bool path = followingPath();
     stopFor("operator_stop");
-    status_ = QStringLiteral("Paused — target retained; explicit Start required");
+    status_ = path ? QStringLiteral("Paused — select Follow path to begin again")
+                   : QStringLiteral("Paused — target retained; explicit Start required");
     publish();
 }
 void LiveVisualController::cancel()
@@ -440,6 +503,8 @@ void LiveVisualController::cancel()
     target_.reset();
     targetFrame_.reset();
     targetCalibrationRevision_.clear();
+    pathController_.reset();
+    pathScope_.reset();
     status_ = QStringLiteral("Cancelled — target cleared");
     publish();
 }
@@ -451,7 +516,11 @@ void LiveVisualController::stopFor(std::string_view reason)
     else if (state == ControlOperationalState::Fault) reason = "safety_fault";
     else if (reason.empty()) reason = active ? "operator_stop" : "interrupted";
     if (scheduler_) scheduler_->stop();
-    if (active) { record(); status_ = QStringLiteral("Stopped — explicit Start required"); }
+    if (active) {
+        record();
+        status_ = pathController_ ? QStringLiteral("Path stopped — select Follow path to begin again")
+                                  : QStringLiteral("Stopped — explicit Start required");
+    }
     finishExperimentRun(reason);
     desktop_.setExternalControlActive(false);
     publish();
@@ -460,11 +529,13 @@ void LiveVisualController::refresh()
 {
     if (target_ && (targetFrame_ != world_.workspaceFrameId()
         || targetCalibrationRevision_ != workspaceCalibrationRevision())) {
-        stopFor("workspace_change"); target_.reset(); targetFrame_.reset(); targetCalibrationRevision_.clear();
+        if (!followingPath()) stopFor("workspace_change");
+        target_.reset(); targetFrame_.reset(); targetCalibrationRevision_.clear();
     }
     if (provenanceFrame_ != world_.workspaceFrameId()) provenance_.reset();
     if (running()) {
-        if (!streaming_) stopFor("camera_stopped");
+        if (pathScope_ && !pathScopeMatches(*pathScope_)) stopFor("workspace_change");
+        else if (!streaming_) stopFor("camera_stopped");
         else if (!desktop_.externalControlPermitted()) {
             const auto state = operationalState();
             stopFor(state == ControlOperationalState::EStop ? "emergency_stop"
@@ -492,12 +563,14 @@ void LiveVisualController::afterCycle()
         const auto state = operationalState();
         const auto cycle = loop_->lastCycle();
         finishExperimentRun(cycle ? cycleStopReason(*cycle, state) : "control_inhibited");
-    } else if (policy_.controlState() == GoalControlState::Arrived) {
-        stopFor("arrival"); status_ = QStringLiteral("Arrived — zero/Stop submitted");
+    } else if (pathController_ ? pathController_->arrived() : policy_.controlState() == GoalControlState::Arrived) {
+        stopFor("arrival");
+        status_ = pathController_ ? QStringLiteral("Path complete — zero/Stop submitted")
+                                  : QStringLiteral("Arrived — zero/Stop submitted");
     }
     publish();
 }
-bool LiveVisualController::startExperimentRun()
+bool LiveVisualController::startExperimentRun(Pose2D target)
 {
     experimentActive_ = false;
     runExportPath_.reset();
@@ -519,8 +592,8 @@ bool LiveVisualController::startExperimentRun()
         {"started_monotonic_ns", QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count())},
         {"clock", QStringLiteral("std::chrono::steady_clock")},
         {"coordinate_units", QStringLiteral("metres; radians")},
-        {"controller", QStringLiteral("goal_point")},
-        {"target_x_m", target_->x.value}, {"target_y_m", target_->y.value}, {"target_heading_rad", target_->heading.value},
+        {"controller", pathController_ ? QStringLiteral("path_tracking") : QStringLiteral("goal_point")},
+        {"target_x_m", target.x.value}, {"target_y_m", target.y.value}, {"target_heading_rad", target.heading.value},
         {"control_period_ms", static_cast<qint64>(settings_.loop.period.count())},
         {"command_validity_ms", static_cast<qint64>(settings_.loop.commandValidity.count())},
         {"maximum_observation_age_ns", QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(settings_.loop.maximumObservationAge).count())},
@@ -533,12 +606,16 @@ bool LiveVisualController::startExperimentRun()
         {"position_exit_tolerance_m", goal.positionExitTolerance.value},
         {"heading_tolerance_rad", goal.headingTolerance.value},
         {"turn_in_place_rad", goal.turnInPlaceAngle.value},
-        {"align_final_heading", goal.alignFinalHeading}};
-    if (const auto& step = settings_.loop.linearVelocityStep) {
+        {"align_final_heading", !pathController_ && goal.alignFinalHeading}};
+    if (pathController_) {
+        header.insert("path_length_m", pathController_->lengthMeters());
+        header.insert("path_lookahead_m", pathController_->lookaheadMeters());
+    }
+    if (const auto& step = settings_.loop.linearVelocityStep; !pathController_ && step) {
         header.insert("linear_step_threshold_m_s", step->thresholdMetersPerSecond);
         header.insert("linear_step_speed_m_s", step->speedMetersPerSecond);
     }
-    if (const auto step = settings_.loop.angularStepRadiansPerSecond)
+    if (const auto step = settings_.loop.angularStepRadiansPerSecond; !pathController_ && step)
         header.insert("angular_step_speed_rad_s", *step);
     const auto fileName = runId_ + ".jsonl";
     runExportPath_ = experimentWriter_->beginRun(fileName, QJsonDocument(header).toJson(QJsonDocument::Compact).toStdString());
@@ -595,6 +672,13 @@ void LiveVisualController::record()
     o["stop_submission"] = c.stopSubmission ? QJsonValue(submissionLabel(*c.stopSubmission)) : QJsonValue();
     o["stop_command"] = c.stopSequence.has_value();
     o["command_type"] = c.bounded ? QStringLiteral("velocity") : QStringLiteral("stop");
+    if (pathController_) {
+        o["path_progress_m"] = pathController_->progressMeters();
+        if (const auto& aim = pathController_->aimPoint()) {
+            o["path_aim_x_m"] = aim->x.value;
+            o["path_aim_y_m"] = aim->y.value;
+        }
+    }
     if (c.trackingConfidence) o["tracking_confidence"] = *c.trackingConfidence;
     if (c.measurementQuality) o["measurement_quality"] = *c.measurementQuality;
     if (c.rawPose) {
@@ -652,9 +736,13 @@ void LiveVisualController::publish()
     description_ += QStringLiteral("\nTracking: %1").arg(trackingText);
     if (tracking.age) description_ += QStringLiteral(" · observation age %1 ms")
         .arg(std::chrono::duration<double, std::milli>(*tracking.age).count(), 0, 'f', 0);
-    if (target_) description_ += QStringLiteral("\nTarget: x %1 m · y %2 m · heading %3 rad")
+    if (followingPath()) {
+        description_ += pathController_->approachingStart() ? QStringLiteral("\nApproaching the first waypoint")
+            : QStringLiteral("\nPath progress: %1 / %2 m")
+                .arg(pathController_->progressMeters(), 0, 'f', 3).arg(pathController_->lengthMeters(), 0, 'f', 3);
+    } else if (target_) description_ += QStringLiteral("\nTarget: x %1 m · y %2 m · heading %3 rad")
         .arg(target_->x.value, 0, 'f', 3).arg(target_->y.value, 0, 'f', 3).arg(target_->heading.value, 0, 'f', 3);
-    if (target_ && robot && robot->pose) {
+    if (!followingPath() && target_ && robot && robot->pose) {
         const double dx = target_->x.value - robot->pose->x.value;
         const double dy = target_->y.value - robot->pose->y.value;
         const double headingError = normalizeAngle(Radians{

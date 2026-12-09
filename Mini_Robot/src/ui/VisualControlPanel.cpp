@@ -82,11 +82,16 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     pathFinishButton_->setObjectName(QStringLiteral("pathEditorFinish")); pathFinishButton_->setEnabled(false);
     pathCancelButton_ = new QPushButton(QStringLiteral("Cancel drawing"), group);
     pathCancelButton_->setObjectName(QStringLiteral("pathEditorCancel")); pathCancelButton_->setEnabled(false);
+    followPathButton_ = new QPushButton(QStringLiteral("Follow path"), group);
+    followPathButton_->setObjectName(QStringLiteral("followVisualPath"));
+    followPathButton_->setToolTip(QStringLiteral("Approach the first waypoint, then follow the path in drawing order."));
+    followPathButton_->setEnabled(false);
     pathButtons->addWidget(pathBeginButton_, 0, 0);
     pathButtons->addWidget(pathUndoButton_, 0, 1);
     pathButtons->addWidget(pathClearButton_, 0, 2);
     pathButtons->addWidget(pathFinishButton_, 1, 0);
-    pathButtons->addWidget(pathCancelButton_, 1, 1, 1, 2);
+    pathButtons->addWidget(pathCancelButton_, 1, 1);
+    pathButtons->addWidget(followPathButton_, 1, 2);
     previewContent->addLayout(pathButtons);
     const auto field = [group](const char* name) {
         auto* edit = new QLineEdit(QStringLiteral("0"), group);
@@ -185,6 +190,11 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(pathCancelButton_, &QPushButton::clicked, this, [this, updatePathButtons] {
         cancelPathEditing(); updatePathButtons();
     });
+    connect(followPathButton_, &QPushButton::clicked, this, [this] {
+        invalidatePathScopeIfChanged();
+        if (!pathEditing_ && pathRobot_ && pathFrame_ && currentPreviewCanEditPath())
+            (void)control_.startPath(finishedPath_.points(), {*pathRobot_, *pathFrame_, pathRevision_, pathSource_});
+    });
     connect(&control, &LiveVisualController::actionsChanged, this,
         [this, updatePathButtons](bool canStart, bool) { controlCanStart_ = canStart; updatePathButtons(); });
     connect(view_, &VisionOverlay::imagePicked, this, [this, x, y, h, updatePathButtons](double u, double v) {
@@ -230,7 +240,8 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
         refreshApply();
         view_->setPointPickingEnabled(!canStop);
     });
-    connect(&control, &LiveVisualController::targetAvailabilityChanged, cancel, &QPushButton::setEnabled);
+    connect(&control, &LiveVisualController::targetAvailabilityChanged, cancel,
+        [&control, cancel](bool available) { cancel->setEnabled(available && !control.followingPath()); });
     connect(&control, &LiveVisualController::controllerFaultAcknowledgementChanged,
             acknowledge, &QPushButton::setEnabled);
     control.refresh();
@@ -356,6 +367,7 @@ bool VisualControlPanel::undoPathPoint()
 }
 void VisualControlPanel::clearPath()
 {
+    if (control_.running()) return;
     stroke_.clear();
     if (pathEditing_) draftPath_.clear();
     else finishedPath_.clear();
@@ -410,9 +422,10 @@ void VisualControlPanel::refreshPathControls()
     fullScreenButton_->setEnabled(fullScreen_ || (view_->hasImage() && !control_.running()));
     pathBeginButton_->setEnabled(!editing && !control_.running() && previewCanEdit);
     pathUndoButton_->setEnabled(editing && !draftPath_.empty());
-    pathClearButton_->setEnabled(editing ? !draftPath_.empty() : !finishedPath_.empty());
+    pathClearButton_->setEnabled(!control_.running() && (editing ? !draftPath_.empty() : !finishedPath_.empty()));
     pathFinishButton_->setEnabled(editing && !draftPath_.empty());
     pathCancelButton_->setEnabled(editing);
+    followPathButton_->setEnabled(!editing && finishedPath_.size() >= 2 && previewCanEdit && control_.canStartPath());
     startButton_->setEnabled(controlCanStart_ && !editing);
     const auto preview = view_->preview();
     QString instruction = editing ? QStringLiteral("Click to place a waypoint or drag to draw a smoothed path.")
@@ -492,9 +505,12 @@ void VisualControlPanel::refreshTargetOverlay()
 {
     const auto preview = view_->preview();
     const auto target = control_.targetPose();
-    const auto pixel = preview && target && control_.canMapImage(previewSource_, preview->frame->width,
+    const bool following = control_.followingPath();
+    const auto point = following ? control_.pathAimPoint()
+        : target ? std::optional{WorldPoint2D{target->x, target->y}} : std::nullopt;
+    const auto pixel = preview && point && control_.canMapImage(previewSource_, preview->frame->width,
         preview->frame->height, preview->frame->capturedAt, previewWorkspaceRevision_)
-        ? control_.mapWorldPointToImage({target->x, target->y}, imageSpace()) : std::nullopt;
-    view_->setTargetOverlay(pixel);
+        ? control_.mapWorldPointToImage(*point, imageSpace()) : std::nullopt;
+    view_->setTargetOverlay(pixel, following ? QStringLiteral("Lookahead") : QStringLiteral("Target"));
 }
 } // namespace micro_robot
