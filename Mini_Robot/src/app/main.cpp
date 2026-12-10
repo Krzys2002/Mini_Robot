@@ -318,6 +318,7 @@ int main(int argc, char* argv[])
     obstacleDetection.setRobotStateSource([&world] { return world.snapshot().robots; });
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
+    window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);
     window.bindObstacleDetection(obstacleDetection);
     window.bindRobotKeepOuts(keepOuts);

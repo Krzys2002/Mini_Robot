@@ -177,8 +177,18 @@ void MainWindow::bindVisualControl(LiveVisualController& control, VisionControll
 {
     auto* panel = new VisualControlPanel(control, this, obstacles);
     contentLayout_->insertWidget(contentLayout_->count() - 1, panel);
-    if (obstacles) contentLayout_->insertWidget(contentLayout_->count() - 1, new ObstacleEditorPanel(*obstacles, this));
+    if (obstacles) {
+        obstaclePanel_ = new ObstacleEditorPanel(*obstacles, this);
+        if (planningMaps_) obstaclePanel_->bindPlanningMaps(*planningMaps_);
+        contentLayout_->insertWidget(contentLayout_->count() - 1, obstaclePanel_);
+    }
     connect(&vision, &VisionController::previewAvailable, panel, &VisualControlPanel::presentPreview);
+}
+
+void MainWindow::bindPlanningMaps(const PlanningMapController& maps)
+{
+    planningMaps_ = &maps;
+    if (obstaclePanel_) obstaclePanel_->bindPlanningMaps(maps);
 }
 
 void MainWindow::bindObstacleDetection(ObstacleDetectionController& detection)
