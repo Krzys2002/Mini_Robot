@@ -297,6 +297,7 @@ int main(int argc, char* argv[])
                      &ObstacleDetectionController::receiveMatched);
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
+    window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);
     window.bindObstacleDetection(obstacleDetection);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
