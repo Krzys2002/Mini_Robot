@@ -272,6 +272,7 @@ int main(int argc, char* argv[])
     planningMaps.update(world.obstacles());
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
+    window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
