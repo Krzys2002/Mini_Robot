@@ -60,7 +60,9 @@ for identifiers, replacement rules, logging, and manual checks.
    See [operator editing](world-model.md#operator-editing) and the
    [occupancy grid](world-model.md#occupancy-grid). Every applied edit or frame
    change also queues a [planning map](clearance.md#planning-map-publication)
-   rebuild on its own worker; nothing draws or plans from it yet.
+   rebuild on its own worker. **Planning map** draws the published map's
+   blocked cells (red) and the cells inflated for the robot footprint (blue),
+   with its status under the panel; nothing plans from it yet.
    The **Obstacle detection** panel (off by default) runs
    [camera obstacle detection](obstacle-detection.md) after **Capture empty
    table** and shows its background, coverage and cell evidence; its results do

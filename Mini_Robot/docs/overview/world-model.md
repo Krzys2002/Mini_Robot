@@ -352,7 +352,9 @@ workspace, coloured by provenance: manual orange, boundary grey, both purple.
 A legend is drawn under the view, and a summary line reports the cell size,
 dimensions, occupied/manual/boundary counts and `unknown 0`. When the spec would
 exceed `kMaxGridCells`, the summary says the layer is unavailable. It is
-presentation only; nothing reads the preview for planning.
+presentation only; nothing reads the preview for planning. The **Planning map**
+check box next to it shows the published, inflated
+[planning map](clearance.md#planning-map-publication) instead.
 
 [Grid tests](../../tests/world/OccupancyGridTest.cpp) cover:
 

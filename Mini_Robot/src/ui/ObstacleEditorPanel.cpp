@@ -1,6 +1,7 @@
 #include "ui/ObstacleEditorPanel.hpp"
 
 #include "app/ObstacleEditorController.hpp"
+#include "app/PlanningMapController.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -86,7 +87,8 @@ void ObstacleWorldView::paintEvent(QPaintEvent*)
     painter.fillRect(area, editor_.draftForOtherFrame() ? QColor{40, 40, 40} : QColor{45, 50, 55});
     painter.setPen(Qt::white);
     painter.drawRect(area);
-    paintOccupancy(painter, area);
+    if (planningLayer_) paintPlanningMap(painter, area);
+    else paintOccupancy(painter, area);
     const auto outline = [this](const std::vector<WorldPoint2D>& points) {
         QPolygonF polygon;
         for (const auto& point : points)
@@ -116,7 +118,17 @@ void ObstacleWorldView::paintEvent(QPaintEvent*)
                      QStringLiteral("X %1…%2 m").arg(bounds.minimum().x.value).arg(bounds.maximum().x.value));
     painter.drawText(QPointF{area.left(), area.top() - 6},
                      QStringLiteral("Y %1…%2 m (+Y up)").arg(bounds.minimum().y.value).arg(bounds.maximum().y.value));
-    if (editor_.occupancyPreview()) {
+    if (showsPlanningMap()) {
+        // Legend for the published planning-map layer.
+        double x = area.center().x();
+        const double y = area.bottom() + 6;
+        for (const bool blocked : {true, false}) {
+            const QString label = blocked ? QStringLiteral("blocked") : QStringLiteral("inflation");
+            painter.fillRect(QRectF{x, y, 10, 10}, planningMapColor(blocked));
+            painter.drawText(QPointF{x + 14, y + 10}, label);
+            x += 22 + painter.fontMetrics().horizontalAdvance(label);
+        }
+    } else if (!planningLayer_ && editor_.occupancyPreview()) {
         // Provenance legend for the occupancy layer.
         struct Entry {
             QString label;
@@ -182,6 +194,76 @@ void ObstacleWorldView::paintOccupancy(QPainter& painter, const QRectF& area)
     painter.restore();
 }
 
+void ObstacleWorldView::setPlanningMaps(const PlanningMapController* maps)
+{
+    if (maps_ == maps) return;
+    if (maps_) disconnect(maps_, nullptr, this, nullptr);
+    maps_ = maps;
+    planningImage_ = {};
+    planningImageSource_.reset();
+    if (maps_) connect(maps_, &PlanningMapController::changed, this, qOverload<>(&QWidget::update));
+    update();
+}
+
+void ObstacleWorldView::setPlanningMapLayer(bool enabled)
+{
+    if (planningLayer_ == enabled) return;
+    planningLayer_ = enabled;
+    update();
+}
+
+bool ObstacleWorldView::showsPlanningMap() const
+{
+    if (!planningLayer_ || !maps_ || !maps_->current() || !maps_->currentInflated()) return false;
+    const auto& draft = editor_.draft();
+    if (!draft || editor_.draftForOtherFrame()) return false;
+    // The published map is keyed by the frame installed in WorldModel; draw it
+    // only over a draft of that same frame and bounds.
+    const auto& key = maps_->current()->key();
+    return key.frameId == draft->map().frameId && key.bounds == draft->map().bounds;
+}
+
+QColor ObstacleWorldView::planningMapColor(bool blocked)
+{
+    return blocked ? QColor{220, 40, 40, 190} : QColor{70, 150, 255, 120};
+}
+
+void ObstacleWorldView::paintPlanningMap(QPainter& painter, const QRectF& area)
+{
+    if (!showsPlanningMap()) return;
+    const auto& map = *maps_->current();
+    const auto& inflated = maps_->currentInflated();
+    const auto& layout = map.layout();
+    if (planningImage_.isNull() || planningImageSource_ != inflated) {
+        // One pixel per cell; image row 0 is the top (maximum Y) grid row.
+        QImage image(static_cast<int>(layout.columns()), static_cast<int>(layout.rows()), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        const auto& blocked = map.blocked().values();
+        const auto& admissible = inflated->values();
+        for (std::uint32_t row = 0; row < layout.rows(); ++row) {
+            for (std::uint32_t column = 0; column < layout.columns(); ++column) {
+                const std::size_t index = static_cast<std::size_t>(row) * layout.columns() + column;
+                if (blocked[index] != 0 || admissible[index] != 0) {
+                    image.setPixelColor(static_cast<int>(column), static_cast<int>(layout.rows() - 1 - row),
+                                        planningMapColor(blocked[index] != 0));
+                }
+            }
+        }
+        planningImage_ = std::move(image);
+        planningImageSource_ = inflated;
+    }
+    // Same placement as the draft raster: clip the partial last column/row.
+    const auto& bounds = layout.bounds();
+    const double size = layout.cellSize().value;
+    const double width = layout.columns() * size * area.width() / bounds.width().value;
+    const double height = layout.rows() * size * area.height() / bounds.height().value;
+    painter.save();
+    painter.setClipRect(area);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawImage(QRectF{area.left(), area.bottom() - height, width, height}, planningImage_);
+    painter.restore();
+}
+
 ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidget* parent)
     : QGroupBox(QStringLiteral("Obstacles — world frame"), parent), editor_(editor)
 {
@@ -221,6 +303,12 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
         occupancyGrid_->addItem(QStringLiteral("Grid %1 mm").arg(size * kMillimetresPerMetre), size);
     }
     grid->addWidget(occupancyGrid_, 2, 3);
+    planningMap_ = new QCheckBox(QStringLiteral("Planning map"), this);
+    planningMap_->setObjectName(QStringLiteral("obstaclePlanningMapLayer"));
+    planningMap_->setToolTip(QStringLiteral(
+        "Debug layer: the published planning map's blocked cells and the cells inflated for the robot footprint"));
+    planningMap_->setEnabled(false);
+    grid->addWidget(planningMap_, 2, 4);
     layout->addLayout(grid);
     status_ = new QLabel(this);
     status_->setObjectName(QStringLiteral("obstacleStatus"));
@@ -232,6 +320,12 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     occupancySummary_->setWordWrap(true);
     occupancySummary_->setTextFormat(Qt::PlainText);
     layout->addWidget(occupancySummary_);
+    planningSummary_ = new QLabel(this);
+    planningSummary_->setObjectName(QStringLiteral("obstaclePlanningMapSummary"));
+    planningSummary_->setWordWrap(true);
+    planningSummary_->setTextFormat(Qt::PlainText);
+    planningSummary_->setVisible(false);
+    layout->addWidget(planningSummary_);
 
     connect(off_, &QPushButton::clicked, this, [this] { (void)editor_.setTool(ObstacleTool::None); });
     connect(select_, &QPushButton::clicked, this, [this] { (void)editor_.setTool(ObstacleTool::Select); });
@@ -252,7 +346,22 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
                                              : std::nullopt);
     });
     connect(redraw_, &QCheckBox::toggled, this, &ObstacleEditorPanel::refresh);
+    connect(planningMap_, &QCheckBox::toggled, this, [this](bool checked) {
+        view_->setPlanningMapLayer(checked);
+        refresh();
+    });
     connect(&editor_, &ObstacleEditorController::changed, this, &ObstacleEditorPanel::refresh);
+    refresh();
+}
+
+void ObstacleEditorPanel::bindPlanningMaps(const PlanningMapController& maps)
+{
+    if (maps_) disconnect(maps_, nullptr, this, nullptr);
+    maps_ = &maps;
+    view_->setPlanningMaps(maps_);
+    planningMap_->setEnabled(true);
+    planningSummary_->setVisible(true);
+    connect(maps_, &PlanningMapController::changed, this, &ObstacleEditorPanel::refresh);
     refresh();
 }
 
@@ -293,6 +402,12 @@ void ObstacleEditorPanel::refresh()
         occupancyGrid_->setCurrentIndex(index);
     }
     occupancySummary_->setText(editor_.occupancyPreviewSummary());
+    if (maps_) {
+        QString planning = maps_->status();
+        if (view_->planningMapLayer() && maps_->current() && !view_->showsPlanningMap())
+            planning += QStringLiteral(" Not drawn: the draft belongs to another frame or bounds.");
+        planningSummary_->setText(planning);
+    }
     view_->update();
 }
 

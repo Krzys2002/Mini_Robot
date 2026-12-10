@@ -273,9 +273,17 @@ on its own `QThread`, independent of any planner. It holds the grid spec
   finishes the running build and then stops (`stopped()`, `isStopped()`). The
   desktop includes it in the shutdown sequence.
 
-Nothing consumes the published map yet; A\* (#92) will. The desktop does not
-draw the inflated grid. The obstacle editor's debug layer still shows the raw
-draft raster.
+Nothing plans from the published map yet; A\* (#92) will.
+
+**Desktop diagnostics.** The obstacle editor panel's **Planning map** check box
+draws the published map in the top-down view in place of the draft raster:
+`blocked()` cells in red and the cells `currentInflated()` adds for the
+configured footprint in blue, with a legend. A status line under the panel
+shows `status()`. The layer follows `changed()`, so it is empty while a new key
+is building and after the frame is lost. It is drawn only over a draft of the
+published map's frame and bounds, never over a draft kept for another frame.
+It is presentation only. Native X11 and Wayland checks of the layer are
+pending.
 
 ## Tests
 
