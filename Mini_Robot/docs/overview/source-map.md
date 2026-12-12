@@ -29,6 +29,7 @@ reports are scope/history, not evidence that future modules are present.
 | [src/ui/VisualControlPanel.hpp](../../src/ui/VisualControlPanel.hpp) | [Target/status presentation](live-visual-control.md) |
 | [src/ui/VisualControlPanel.cpp](../../src/ui/VisualControlPanel.cpp) | [Target/status presentation](live-visual-control.md) |
 | [src/planning/MetricPath.hpp](../../src/planning/MetricPath.hpp), [src/planning/MetricPath.cpp](../../src/planning/MetricPath.cpp) | [Metric-only path geometry and editing](live-visual-control.md#metric-path-editing-81) |
+| [src/control/PathTrackingController.hpp](../../src/control/PathTrackingController.hpp), [src/control/PathTrackingController.cpp](../../src/control/PathTrackingController.cpp) | [Pure pursuit for a finished drawing](live-visual-control.md#follow-a-finished-path) |
 | [src/ui/VisionDebugView.hpp](../../src/ui/VisionDebugView.hpp), [src/ui/VisionDebugView.cpp](../../src/ui/VisionDebugView.cpp) | [Shared preview input mode and raw path overlay](live-visual-control.md#metric-path-editing-81) |
 | [src/app/CalibrationController.hpp](../../src/app/CalibrationController.hpp) | [Calibration capture](calibration-capture.md) |
 | [src/app/CalibrationController.cpp](../../src/app/CalibrationController.cpp) | [Calibration capture](calibration-capture.md) |

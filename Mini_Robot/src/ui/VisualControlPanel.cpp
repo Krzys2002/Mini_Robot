@@ -12,11 +12,15 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTimer>
+#include <QToolButton>
 #include <QResizeEvent>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
+#include <utility>
+#include <vector>
 
 namespace micro_robot {
 namespace {
@@ -27,6 +31,133 @@ QString targetNumber(double value)
     while (text.endsWith(u'0')) text.chop(1);
     if (text.endsWith(u'.')) text.chop(1);
     return text == QStringLiteral("-0") ? QStringLiteral("0") : text;
+}
+
+QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
+{
+    constexpr double RadiansPerDegree = std::numbers::pi / 180.0;
+    constexpr int TuningSignificantDigits = 12;
+    auto* section = new QWidget(parent);
+    auto* layout = new QVBoxLayout(section);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* toggle = new QToolButton(section);
+    toggle->setObjectName(QStringLiteral("visualTuningToggle"));
+    toggle->setText(QStringLiteral("Controller tuning"));
+    toggle->setCheckable(true);
+    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toggle->setArrowType(Qt::RightArrow);
+    layout->addWidget(toggle, 0, Qt::AlignLeft);
+
+    auto* editor = new QWidget(section);
+    auto* form = new QFormLayout(editor);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    editor->hide();
+    layout->addWidget(editor);
+    QObject::connect(toggle, &QToolButton::toggled, editor, [editor, toggle](bool open) {
+        editor->setVisible(open);
+        toggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    });
+
+    std::vector<std::pair<QLineEdit*, QString>> startupFields;
+    const auto addField = [&](const QString& name, const QString& label, const QString& unit,
+                              const QString& help, std::optional<double> value) {
+        auto* edit = new QLineEdit(editor);
+        edit->setObjectName(name);
+        edit->setAlignment(Qt::AlignRight);
+        edit->setMaximumWidth(edit->fontMetrics().horizontalAdvance(QStringLiteral("000.000000000000")) + 16);
+        edit->setToolTip(help);
+        auto* validator = new QDoubleValidator(edit);
+        auto locale = QLocale::c();
+        locale.setNumberOptions(QLocale::RejectGroupSeparator | QLocale::OmitGroupSeparator);
+        validator->setLocale(locale);
+        edit->setValidator(validator);
+        const auto text = [locale](double number) {
+            return locale.toString(number, 'g', TuningSignificantDigits);
+        };
+        if (value) edit->setText(text(*value));
+        QObject::connect(edit, &QLineEdit::editingFinished, edit, [edit, text] {
+            if (edit->hasAcceptableInput()) edit->setText(text(edit->text().toDouble()));
+        });
+        auto* fieldLabel = new QLabel(label, editor);
+        fieldLabel->setBuddy(edit);
+        auto* row = new QHBoxLayout;
+        row->addWidget(edit);
+        row->addWidget(new QLabel(unit, editor));
+        row->addStretch();
+        form->addRow(fieldLabel, row);
+        startupFields.emplace_back(edit, edit->text());
+        return edit;
+    };
+
+    const auto startup = control.tuning();
+    auto* forwardGain = addField("visualForwardGain", "Forward gain", "s⁻¹",
+        "How quickly forward speed rises with distance error.", startup.positionGainPerSecond);
+    auto* bearingGain = addField("visualBearingGain", "Bearing gain", "s⁻¹",
+        "How strongly the robot turns toward the target. Must exceed forward gain.", startup.bearingGainPerSecond);
+    auto* finalGain = addField("visualFinalHeadingGain", "Final heading gain", "s⁻¹",
+        "How strongly the robot turns to match the point goal's final heading.", startup.finalHeadingGainPerSecond);
+    auto* turnAngle = addField("visualTurnInPlaceAngle", "Turn-in-place angle", "°",
+        "Bearing error at which the robot stops driving forward and turns in place.",
+        startup.turnInPlaceRadians / RadiansPerDegree);
+    auto* lookahead = addField("visualPathLookahead", "Path lookahead", "m",
+        "Distance ahead on the sketch used to steer. Short drawings can use less.", startup.pathLookaheadMeters);
+    auto* linearCap = addField("visualLinearCap", "Forward speed cap", "m/s",
+        "An additional visual-control cap. The launch and robot limits still apply.", startup.maximumLinearMetersPerSecond);
+    auto* angularCap = addField("visualAngularCap", "Turn speed cap", "rad/s",
+        "An additional visual-control cap. The launch and robot limits still apply.", startup.maximumAngularRadiansPerSecond);
+    for (auto* cap : {linearCap, angularCap})
+        cap->setPlaceholderText(QStringLiteral("Use current limits"));
+    auto* linearMinimum = startup.benchLinearMinimumMetersPerSecond
+        ? addField("visualBenchLinearMinimum", "Bench forward minimum", "m/s",
+            "Point-goal motion only. Enter 0 to disable the minimum.", startup.benchLinearMinimumMetersPerSecond)
+        : nullptr;
+    auto* angularMinimum = startup.benchAngularMinimumRadiansPerSecond
+        ? addField("visualBenchAngularMinimum", "Bench turn minimum", "rad/s",
+            "In-place turns only. Enter 0 to disable the minimum.", startup.benchAngularMinimumRadiansPerSecond)
+        : nullptr;
+
+    auto* apply = new QPushButton(QStringLiteral("Apply tuning"), editor);
+    apply->setObjectName(QStringLiteral("applyVisualTuning"));
+    auto* restore = new QPushButton(QStringLiteral("Restore startup values"), editor);
+    restore->setObjectName(QStringLiteral("restoreVisualTuning"));
+    auto* buttons = new QHBoxLayout;
+    buttons->addWidget(apply);
+    buttons->addWidget(restore);
+    form->addRow(buttons);
+    auto* feedback = new QLabel(editor);
+    feedback->setObjectName(QStringLiteral("visualTuningStatus"));
+    feedback->setTextFormat(Qt::PlainText);
+    feedback->setWordWrap(true);
+    form->addRow(feedback);
+
+    QObject::connect(apply, &QPushButton::clicked, editor, [=, &control] {
+        for (const auto& [field, initial] : startupFields) {
+            if (!field->hasAcceptableInput()
+                && !(field->text().isEmpty() && (field == linearCap || field == angularCap))) {
+                feedback->setText(QStringLiteral("Enter a number in each field. The speed caps may be blank."));
+                field->setFocus();
+                return;
+            }
+        }
+        const auto optionalNumber = [](const QLineEdit* edit) -> std::optional<double> {
+            if (!edit || edit->text().isEmpty()) return {};
+            return edit->text().toDouble();
+        };
+        const auto error = control.applyTuning({
+            forwardGain->text().toDouble(), bearingGain->text().toDouble(), finalGain->text().toDouble(),
+            turnAngle->text().toDouble() * RadiansPerDegree, lookahead->text().toDouble(), optionalNumber(linearCap),
+            optionalNumber(angularCap), optionalNumber(linearMinimum), optionalNumber(angularMinimum)});
+        feedback->setText(error.isEmpty() ? QStringLiteral("Tuning applied for the next run.") : error);
+    });
+    QObject::connect(restore, &QPushButton::clicked, apply, [startupFields, apply] {
+        for (const auto& [field, initial] : startupFields) field->setText(initial);
+        apply->click();
+    });
+    editor->setEnabled(!control.running());
+    QObject::connect(&control, &LiveVisualController::actionsChanged, editor,
+        [editor](bool, bool running) { editor->setEnabled(!running); });
+    return section;
 }
 }
 
@@ -82,11 +213,16 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     pathFinishButton_->setObjectName(QStringLiteral("pathEditorFinish")); pathFinishButton_->setEnabled(false);
     pathCancelButton_ = new QPushButton(QStringLiteral("Cancel drawing"), group);
     pathCancelButton_->setObjectName(QStringLiteral("pathEditorCancel")); pathCancelButton_->setEnabled(false);
+    followPathButton_ = new QPushButton(QStringLiteral("Follow path"), group);
+    followPathButton_->setObjectName(QStringLiteral("followVisualPath"));
+    followPathButton_->setToolTip(QStringLiteral("Approach the first waypoint, then follow the path in drawing order."));
+    followPathButton_->setEnabled(false);
     pathButtons->addWidget(pathBeginButton_, 0, 0);
     pathButtons->addWidget(pathUndoButton_, 0, 1);
     pathButtons->addWidget(pathClearButton_, 0, 2);
     pathButtons->addWidget(pathFinishButton_, 1, 0);
-    pathButtons->addWidget(pathCancelButton_, 1, 1, 1, 2);
+    pathButtons->addWidget(pathCancelButton_, 1, 1);
+    pathButtons->addWidget(followPathButton_, 1, 2);
     previewContent->addLayout(pathButtons);
     const auto field = [group](const char* name) {
         auto* edit = new QLineEdit(QStringLiteral("0"), group);
@@ -147,6 +283,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     commands->setWordWrap(true);
     commands->setTextFormat(Qt::PlainText);
     form->addRow(commands);
+    form->addRow(createControllerTuning(control, group));
     form->addRow(previewHost);
     layout->addWidget(group);
     const auto refreshApply = [&control, apply, x, y, h] {
@@ -184,6 +321,11 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     });
     connect(pathCancelButton_, &QPushButton::clicked, this, [this, updatePathButtons] {
         cancelPathEditing(); updatePathButtons();
+    });
+    connect(followPathButton_, &QPushButton::clicked, this, [this] {
+        invalidatePathScopeIfChanged();
+        if (!pathEditing_ && pathRobot_ && pathFrame_ && currentPreviewCanEditPath())
+            (void)control_.startPath(finishedPath_.points(), {*pathRobot_, *pathFrame_, pathRevision_, pathSource_});
     });
     connect(&control, &LiveVisualController::actionsChanged, this,
         [this, updatePathButtons](bool canStart, bool) { controlCanStart_ = canStart; updatePathButtons(); });
@@ -230,7 +372,8 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
         refreshApply();
         view_->setPointPickingEnabled(!canStop);
     });
-    connect(&control, &LiveVisualController::targetAvailabilityChanged, cancel, &QPushButton::setEnabled);
+    connect(&control, &LiveVisualController::targetAvailabilityChanged, cancel,
+        [&control, cancel](bool available) { cancel->setEnabled(available && !control.followingPath()); });
     connect(&control, &LiveVisualController::controllerFaultAcknowledgementChanged,
             acknowledge, &QPushButton::setEnabled);
     control.refresh();
@@ -356,6 +499,7 @@ bool VisualControlPanel::undoPathPoint()
 }
 void VisualControlPanel::clearPath()
 {
+    if (control_.running()) return;
     stroke_.clear();
     if (pathEditing_) draftPath_.clear();
     else finishedPath_.clear();
@@ -410,9 +554,10 @@ void VisualControlPanel::refreshPathControls()
     fullScreenButton_->setEnabled(fullScreen_ || (view_->hasImage() && !control_.running()));
     pathBeginButton_->setEnabled(!editing && !control_.running() && previewCanEdit);
     pathUndoButton_->setEnabled(editing && !draftPath_.empty());
-    pathClearButton_->setEnabled(editing ? !draftPath_.empty() : !finishedPath_.empty());
+    pathClearButton_->setEnabled(!control_.running() && (editing ? !draftPath_.empty() : !finishedPath_.empty()));
     pathFinishButton_->setEnabled(editing && !draftPath_.empty());
     pathCancelButton_->setEnabled(editing);
+    followPathButton_->setEnabled(!editing && finishedPath_.size() >= 2 && previewCanEdit && control_.canStartPath());
     startButton_->setEnabled(controlCanStart_ && !editing);
     const auto preview = view_->preview();
     QString instruction = editing ? QStringLiteral("Click to place a waypoint or drag to draw a smoothed path.")
@@ -492,9 +637,12 @@ void VisualControlPanel::refreshTargetOverlay()
 {
     const auto preview = view_->preview();
     const auto target = control_.targetPose();
-    const auto pixel = preview && target && control_.canMapImage(previewSource_, preview->frame->width,
+    const bool following = control_.followingPath();
+    const auto point = following ? control_.pathAimPoint()
+        : target ? std::optional{WorldPoint2D{target->x, target->y}} : std::nullopt;
+    const auto pixel = preview && point && control_.canMapImage(previewSource_, preview->frame->width,
         preview->frame->height, preview->frame->capturedAt, previewWorkspaceRevision_)
-        ? control_.mapWorldPointToImage({target->x, target->y}, imageSpace()) : std::nullopt;
-    view_->setTargetOverlay(pixel);
+        ? control_.mapWorldPointToImage(*point, imageSpace()) : std::nullopt;
+    view_->setTargetOverlay(pixel, following ? QStringLiteral("Lookahead") : QStringLiteral("Target"));
 }
 } // namespace micro_robot
