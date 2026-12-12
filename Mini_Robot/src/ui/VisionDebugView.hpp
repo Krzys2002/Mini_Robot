@@ -63,7 +63,9 @@ protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
 private:
+    static constexpr auto DiagnosticsInterval = std::chrono::milliseconds{200};
     void present(const QString& sourceId, VisionDebugFramePtr preview);
+    bool expirePreview(Timestamp now);
     void refreshDiagnostics();
     VisionController& vision_; // Must outlive this dialog, like other injected UI services.
     VisionOverlay* overlay_{};
@@ -71,7 +73,7 @@ private:
     QString sourceId_;
     VisionDebugFramePtr preview_;
     MetricObservationBatchPtr metric_;
-    QTimer ageTimer_;
+    QTimer diagnosticsTimer_;
     bool previewExpired_{};
 };
 } // namespace micro_robot

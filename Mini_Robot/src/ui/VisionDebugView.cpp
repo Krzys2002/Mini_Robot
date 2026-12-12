@@ -310,6 +310,7 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     auto* copy = buttons->addButton(QStringLiteral("Copy snapshot"), QDialogButtonBox::ActionRole);
     connect(copy, &QPushButton::clicked, this, [this] {
+        refreshDiagnostics();
         QApplication::clipboard()->setText(diagnostics_->toPlainText());
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
@@ -320,8 +321,8 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
         if(batch && batch->provenance.inputGeneration!=vision_.inputGeneration()) return;
         metric_=std::move(batch);
     });
-    ageTimer_.setInterval(200);
-    connect(&ageTimer_, &QTimer::timeout, this, [this] { refreshDiagnostics(); });
+    diagnosticsTimer_.setInterval(DiagnosticsInterval);
+    connect(&diagnosticsTimer_, &QTimer::timeout, this, &VisionDebugDialog::refreshDiagnostics);
     present({}, {});
 }
 void VisionDebugDialog::present(const QString& sourceId, VisionDebugFramePtr preview)
@@ -329,29 +330,41 @@ void VisionDebugDialog::present(const QString& sourceId, VisionDebugFramePtr pre
     // A previous direct signal observer can invalidate the service and publish a
     // clear before this observer receives the outer (old) signal invocation.
     if (preview && preview->inputGeneration != vision_.inputGeneration()) return;
+    const bool hadPreview = bool(preview_);
+    const bool wasExpired = previewExpired_;
     sourceId_ = sourceId;
     previewExpired_ = false;
     preview_ = drawableFrame(preview) ? std::move(preview) : VisionDebugFramePtr{};
+    if (isVisible()) expirePreview(MonotonicClock::now());
     overlay_->present(preview_);
-    if (isVisible()) ageTimer_.start();
-    refreshDiagnostics();
+    if (hadPreview != bool(preview_) || wasExpired != previewExpired_) refreshDiagnostics();
 }
 void VisionDebugDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
     refreshDiagnostics(); // Recheck age before displaying a retained hidden preview.
-    ageTimer_.start();
+    diagnosticsTimer_.start();
 }
 void VisionDebugDialog::hideEvent(QHideEvent* event)
 {
-    ageTimer_.stop();
+    diagnosticsTimer_.stop();
     QDialog::hideEvent(event);
 }
+
+bool VisionDebugDialog::expirePreview(Timestamp now)
+{
+    if (!preview_ || now - preview_->frame->capturedAt < CameraFrameTimeout) return false;
+    preview_.reset();
+    previewExpired_ = true;
+    return true;
+}
+
 void VisionDebugDialog::refreshDiagnostics()
 {
     if (!isVisible()) return;
     const auto diagnosticsStart=MonotonicClock::now();
-    const auto report=vision_.localizationReport(MonotonicClock::now());
+    if (expirePreview(diagnosticsStart)) overlay_->present({});
+    const auto report=vision_.localizationReport(diagnosticsStart);
     const auto number=[](std::optional<double> v) {return v?QString::number(*v,'f',2):QStringLiteral("unavailable");};
     const auto latency=[&](const QString& name,const LatencyDistribution& d) {
         return QStringLiteral("\n%1 ms p50/p95/p99: %2 / %3 / %4 (n=%5)").arg(name,number(d.p50Milliseconds),number(d.p95Milliseconds),number(d.p99Milliseconds)).arg(d.samples);
@@ -379,20 +392,13 @@ void VisionDebugDialog::refreshDiagnostics()
         scroll->setValue(position);
         vision_.recordDiagnostics(MonotonicClock::now() - diagnosticsStart);
     };
-    const auto now = MonotonicClock::now();
-    const auto age = preview_ && now >= preview_->frame->capturedAt
-        ? now - preview_->frame->capturedAt : Duration::zero();
-    if (preview_ && age >= CameraFrameTimeout) {
-        preview_.reset();
-        overlay_->present({});
-        previewExpired_ = true;
-    }
     if (!preview_) {
         updateText(previewExpired_ ? QStringLiteral("Preview expired: no current processed frame")
                                    : QStringLiteral("No current processed frame"));
         return;
     }
     const auto& detections = *preview_->detections;
+    const auto age = std::max(Duration::zero(), diagnosticsStart - preview_->frame->capturedAt);
     QString text = QStringLiteral("Source %1 · frame %2 · %3 × %4 raw pixels\nObservation age %5 ms · detector %6 ms · output FPS %7")
         .arg(sourceId_).arg(detections.frameSequence).arg(detections.width).arg(detections.height)
         .arg(std::chrono::duration<double, std::milli>(age).count(), 0, 'f', 1)

@@ -66,6 +66,37 @@ TEST(OpenCvCalibrationUndistorterTest, MatchesAnalyticalBrownConradySampling)
         EXPECT_NEAR(value, 3*sampleU, 1.0);
     }
 }
+TEST(OpenCvCalibrationUndistorterTest, CachedMapsFollowNativeGeometryChanges)
+{
+    auto frame = image(PixelFormat::Rgb8);
+    auto model = smallModel();
+    OpenCvCalibrationUndistorter reused;
+    const auto original = reused.undistort(frame, model);
+    ASSERT_TRUE(original.frame) << original.error;
+
+    model.distortion[0] += 0.6;
+    const auto changedDistortion = reused.undistort(frame, model);
+    ASSERT_TRUE(changedDistortion.frame) << changedDistortion.error;
+    EXPECT_NE(*changedDistortion.frame->pixels, *original.frame->pixels);
+
+    model.cameraMatrix[0] += 12;
+    const auto changedMatrix = reused.undistort(frame, model);
+    ASSERT_TRUE(changedMatrix.frame) << changedMatrix.error;
+    EXPECT_NE(*changedMatrix.frame->pixels, *changedDistortion.frame->pixels);
+    OpenCvCalibrationUndistorter fresh;
+    const auto expected = fresh.undistort(frame, model);
+    ASSERT_TRUE(expected.frame) << expected.error;
+    EXPECT_EQ(*changedMatrix.frame->pixels, *expected.frame->pixels);
+
+    // Keep K and distortion identical so only native dimensions invalidate the map.
+    --frame.width;
+    model.width = frame.width;
+    const auto smaller = reused.undistort(frame, model);
+    const auto expectedSmaller = fresh.undistort(frame, model);
+    ASSERT_TRUE(smaller.frame && expectedSmaller.frame);
+    ASSERT_EQ(smaller.frame->strideBytes, frame.width * 3);
+    EXPECT_EQ(*smaller.frame->pixels, *expectedSmaller.frame->pixels);
+}
 TEST(OpenCvCalibrationUndistorterTest, CornerOverlayInvertsAnalyticalBrownConradyProjection)
 {
     const auto model = smallModel();

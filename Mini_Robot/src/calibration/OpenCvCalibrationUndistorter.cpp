@@ -8,12 +8,21 @@
 #endif
 #include <opencv2/imgproc.hpp>
 
-#include <cstring>
 #include <cmath>
 #include <exception>
 #include <vector>
 
 namespace micro_robot {
+struct OpenCvCalibrationUndistorter::Remap {
+    std::array<double, 9> cameraMatrix;
+    std::vector<double> distortion;
+    cv::Mat coordinates;
+    cv::Mat weights;
+};
+
+OpenCvCalibrationUndistorter::OpenCvCalibrationUndistorter() = default;
+OpenCvCalibrationUndistorter::~OpenCvCalibrationUndistorter() = default;
+
 std::optional<ImageCorner> OpenCvCalibrationUndistorter::undistortPoint(ImageCorner point,
     const IntrinsicCalibration& c)
 {
@@ -124,16 +133,21 @@ UndistortedPreviewOutcome OpenCvCalibrationUndistorter::undistort(const Frame& f
         // InputArray is read-only; output is a separate allocation.
         const cv::Mat source(static_cast<int>(frame.height), static_cast<int>(frame.width), CV_MAKETYPE(CV_8U, channels),
             const_cast<std::byte*>(frame.pixels->data()), frame.strideBytes);
-        const cv::Mat k(3, 3, CV_64F, const_cast<double*>(c.cameraMatrix.data()));
-        const cv::Mat d(1, 5, CV_64F, const_cast<double*>(c.distortion.data()));
-        cv::Mat output;
-        // Keep the original K and full resolution; black border pixels are expected.
-        cv::undistort(source, output, k, d, k);
+        if (!remap_ || remap_->coordinates.size() != source.size()
+            || remap_->cameraMatrix != c.cameraMatrix || remap_->distortion != c.distortion) {
+            const cv::Mat k(3, 3, CV_64F, const_cast<double*>(c.cameraMatrix.data()));
+            const cv::Mat d(1, 5, CV_64F, const_cast<double*>(c.distortion.data()));
+            auto maps = std::make_unique<Remap>(Remap{c.cameraMatrix, c.distortion, {}, {}});
+            // Keep the original K and native resolution for geometry and picking.
+            cv::initUndistortRectifyMap(k, d, cv::noArray(), k, source.size(), CV_16SC2,
+                maps->coordinates, maps->weights);
+            remap_ = std::move(maps);
+        }
         auto result = std::make_shared<Frame>(frame);
         result->strideBytes = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(channels);
         auto pixels = std::make_shared<std::vector<std::byte>>(result->strideBytes * frame.height);
-        for (std::uint32_t y = 0; y < frame.height; ++y)
-            std::memcpy(pixels->data() + y * result->strideBytes, output.ptr(static_cast<int>(y)), result->strideBytes);
+        cv::Mat output(source.rows, source.cols, source.type(), pixels->data(), result->strideBytes);
+        cv::remap(source, output, remap_->coordinates, remap_->weights, cv::INTER_LINEAR, cv::BORDER_CONSTANT);
         result->pixels = std::move(pixels);
         return {std::move(result), {}};
     } catch (const std::exception& error) { return {{}, std::string{"Undistortion failed: "} + error.what()}; }
