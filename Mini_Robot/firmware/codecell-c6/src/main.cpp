@@ -152,6 +152,8 @@ public:
 diagnostics::LogRing logRing;
 diagnostics::ByteBudget logBudget{timing::kLogBytesPerSecondMax, diagnostics::kLogBurstBytes};
 SerialLogSink logSink;
+// Serial back-pressure evidence (#315), printed in RESOURCES once the host reads again.
+diagnostics::SerialDrainMonitor serialDrain;
 
 void logLine(std::string_view text) { (void)logRing.push(text); }
 void logLine(const diagnostics::ReportLine& line) { logLine(line.view()); }
@@ -169,7 +171,13 @@ void logf(const char* format, ...)
     line.length = std::min(static_cast<std::size_t>(written), line.text.size() - 1);
     logLine(line);
 }
-void drainLog() { (void)diagnostics::drainLog(logRing, logBudget, logSink, firmwareClock.nowMicroseconds()); }
+void drainLog()
+{
+    const auto start = firmwareClock.nowMicroseconds();
+    const bool pending = !logRing.empty();
+    const auto written = diagnostics::drainLog(logRing, logBudget, logSink, start);
+    serialDrain.record(start, firmwareClock.nowMicroseconds(), pending, written);
+}
 
 // Restart path only: write out what the ring holds, then the USB buffer.
 void flushLogBlocking()
@@ -240,7 +248,7 @@ BleStart startBle()
                           blePeripheral, firmwareClock, telemetryInputs,
                           std::chrono::milliseconds{info->telemetryPeriodMilliseconds}, bleSecurity,
                           ble::kSecurityMode);
-    if (!blePeripheral.begin(info->robotId, *record, *bleController)) return BleStart::StackFailed;
+    if (!blePeripheral.begin(info->robotId, *record, *bleController, firmwareClock)) return BleStart::StackFailed;
     bleController->start();
     bleControllerRunning.store(&*bleController, std::memory_order_release);
     if (bleController->state() == ble::LinkState::SecurityRefused) return BleStart::SecurityRefused;
@@ -345,7 +353,10 @@ diagnostics::ReportLine telemetryLine()
     if (bleController) {
         report.counters = bleController->telemetryCounters();
         report.window = bleController->takeTelemetryWindow();
+        report.worstGap = bleController->telemetryWorstGap();
     }
+    report.hostTickMaxUs = blePeripheral.takeHostTickWindowMaxUs();
+    report.hostTickWorstUs = blePeripheral.hostTickWorstUs();
     report.battery = battery.assess(firmwareClock.nowMicroseconds());
     report.batterySensor = battery.hasSensor();
     report.batteryRawMillivolts = battery.lastRawMillivolts();
@@ -361,7 +372,7 @@ diagnostics::ReportLine resourcesLine()
     return diagnostics::resourcesLine({heap_caps_get_free_size(MALLOC_CAP_8BIT),
                                        heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
                                        heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)},
-                                      logRing.stats());
+                                      logRing.stats(), serialDrain.stats());
 }
 
 std::chrono::milliseconds lastReport{};

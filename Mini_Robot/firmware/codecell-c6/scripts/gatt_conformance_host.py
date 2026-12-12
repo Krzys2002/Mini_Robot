@@ -39,6 +39,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 
 import serial  # pyserial
@@ -85,6 +86,8 @@ RESULT_WAIT_S = 1.5
 QUIET_S = 0.6
 SERIAL_WAIT_S = 3.0
 NOTIFY_READ_BYTES = 64
+PAUSE_WRITE_INTERVAL_S = 0.1       # C13: one Stop per interval keeps the radio side busy.
+SLOW_WRITE_S = 1.0                 # C13: a host write slower than this is logged individually.
 
 
 class Log:
@@ -346,6 +349,53 @@ def wait_telemetry(sink, predicate, start, timeout=RESULT_WAIT_S):
                 return i, t
         time.sleep(0.02)
     return None, None
+
+
+def explain_largest_gap(times, frames):
+    """#315: split the largest host-side gap into robot time and host time.
+
+    `frames` are the parsed Telemetry frames received at `times`. The robot stamps every frame
+    with its uptime and the shared counter, so the frames on both sides of the gap show whether
+    the robot stopped publishing (its uptime advanced past the desktop silence threshold) or the
+    frames were published on time and reached the host late (uptime advanced by about one
+    period). A host gap below the threshold is not a stall on either side."""
+    if len(times) < 2:
+        return None
+    index = max(range(1, len(times)), key=lambda i: times[i] - times[i - 1])
+    before, after = frames[index - 1], frames[index]
+    out = {"host_gap_s": round(times[index] - times[index - 1], 6), "frame_index": index}
+    if before and after:
+        out["robot_gap_ms"] = (after["uptime"] - before["uptime"]) & 0xFFFFFFFF
+        out["seq_before"], out["seq_after"] = before["seq"], after["seq"]
+        out["uptime_before_ms"], out["uptime_after_ms"] = before["uptime"], after["uptime"]
+        threshold_ms = SILENCE_PERIODS * TELEMETRY_PERIOD_MS
+        if out["host_gap_s"] * 1000 < threshold_ms:
+            out["side"] = "no_stall"
+        elif out["robot_gap_ms"] >= threshold_ms:
+            out["side"] = "robot_did_not_publish"
+        else:
+            out["side"] = "published_on_time_delivered_late"
+    return out
+
+
+def pause_gaps(times, start, end):
+    """#315: host-side gaps that cover the whole pause [start, end], edges included.
+
+    Only receive times inside the pause count. The pause edges are gap endpoints too, so the
+    silence before the first frame and after the last one is measured; a pause with no frame
+    at all is one gap as long as the pause. Returns (gap_s, where) pairs, where `where` is
+    "start", "end", "whole" or the index in the in-pause times of the frame that ends the gap."""
+    inside = [t for t in times if start <= t <= end]
+    if not inside:
+        return [(end - start, "whole")]
+    return ([(inside[0] - start, "start")]
+            + [(inside[i] - inside[i - 1], i) for i in range(1, len(inside))]
+            + [(end - inside[-1], "end")])
+
+
+def c13_silence_ok(times, start, end):
+    """C13 passes only if no part of the pause, edges included, is silent for the threshold."""
+    return max(gap for gap, _ in pause_gaps(times, start, end)) < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0
 
 
 def periodic_deltas(frames):
@@ -622,15 +672,39 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     watch.paused.set()
     log.write("host", f"serial reading paused for {args.serial_pause_s} s")
     before_telemetry = len(telemetry)
-    for i in range(int(args.serial_pause_s * 10)):  # Keep the radio side busy meanwhile.
-        central.write(COMMAND, header(STOP, 6000 + i), request=False)
-        time.sleep(0.1)
+    # #315: the pause is bounded by the host clock, not by a write count, and every write is
+    # timed, so a host write that blocks shows up as host time rather than as a robot gap.
+    pause_start = time.monotonic()
+    pause_end = pause_start + args.serial_pause_s
+    writes, write_max_s, write_error, i = 0, 0.0, None, 0
+    while time.monotonic() < pause_end:  # Keep the radio side busy meanwhile.
+        started = time.monotonic()
+        if write_error is None:
+            try:
+                central.write(COMMAND, header(STOP, 6000 + i), request=False)
+                writes += 1
+            except Exception as error:  # Recorded; the pause still runs to its end.
+                write_error = f"{type(error).__name__}: {error}"
+                log.write("host", f"C13 write {i} failed after {time.monotonic() - started:.3f} s: {write_error}")
+        took = time.monotonic() - started
+        write_max_s = max(write_max_s, took)
+        if took >= SLOW_WRITE_S:
+            log.write("host", f"C13 write {i} took {took:.3f} s")
+        i += 1
+        time.sleep(max(0.0, PAUSE_WRITE_INTERVAL_S - took))
     watch.paused.clear()
-    log.write("host", "serial reading resumed")
+    pause_stop = time.monotonic()
+    paused_s = pause_stop - pause_start
+    log.write("host", f"serial reading resumed paused_s={paused_s:.3f} writes={writes} "
+                      f"write_max_s={write_max_s:.3f} write_error={write_error}")
     paused_times = telemetry.times[before_telemetry:]
-    gaps = [b - a for a, b in zip(paused_times, paused_times[1:])]
-    checks.check("C13 telemetry unaffected while the serial host does not read", gaps and max(gaps)
-                 < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0, f"max_host_gap_s={max(gaps) if gaps else None}")
+    paused_frames = [parse_telemetry(d) for d in telemetry[before_telemetry:len(paused_times) + before_telemetry]]
+    log.write("host", f"C13 frames={len(paused_times)} largest_gap={explain_largest_gap(paused_times, paused_frames)}")
+    # #315 review: the silence before the first and after the last frame of the pause counts too.
+    worst_gap, worst_at = max(pause_gaps(paused_times, pause_start, pause_stop), key=lambda g: g[0])
+    checks.check("C13 telemetry unaffected while the serial host does not read",
+                 c13_silence_ok(paused_times, pause_start, pause_stop),
+                 f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
 
     # The next report round after both stresses (one every 5 s).
     since = time.monotonic()
@@ -640,6 +714,20 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     tasks = [watch.wait_for("TASK", {"name": n}, since, timeout=1.0)
              for n in ("mr_safety", "mr_control", "mr_telemetry", "nimble_host", "loopTask")]
     log.write("host", f"robot report telemetry={report} safety={safety} resources={resources}")
+    # #315: the robot keeps its own evidence across the pause. Images before #315 do not report
+    # these fields; they are then logged as not reported rather than failed.
+    if report is not None and "gap_worst_us" in report:
+        log.write("host", "C13 robot retained gap_worst_us={} gap_worst_at_ms={} host_tick_worst_us={}".format(
+            report.get("gap_worst_us"), report.get("gap_worst_at_ms"), report.get("host_tick_worst_us")))
+        checks.check("C13 robot-side worst telemetry gap since boot below the silence threshold",
+                     report["gap_worst_us"] != "none" and int(report["gap_worst_us"])
+                     < SILENCE_PERIODS * TELEMETRY_PERIOD_MS * 1000, str(report.get("gap_worst_us")))
+    else:
+        log.write("host", "C13 robot retained telemetry evidence not reported by this image")
+    if resources is not None and "serial_stall_worst_ms" in resources:
+        log.write("host", "C13 robot serial blocked_passes={} stall_worst_ms={} drain_worst_us={}".format(
+            resources.get("serial_blocked_passes"), resources.get("serial_stall_worst_ms"),
+            resources.get("serial_drain_worst_us")))
     checks.check("C14 robot TELEMETRY line reports unknown battery and velocity", report is not None
                  and report.get("battery_mv") == "unknown" and report.get("velocity") == "unknown", str(report))
     # #309: across every frame of this session, not only T1, the battery stays unknown and
@@ -741,6 +829,11 @@ def main():
     checks = Checks(log)
     try:
         run(args, log, watch, checks)
+    except BaseException as error:  # #315: an aborted run must say why in its own log.
+        log.write("host", f"ABORTED {type(error).__name__}: {error}")
+        for line in traceback.format_exc().splitlines():
+            log.write("host", f"  {line}")
+        checks.failed.append(f"aborted: {type(error).__name__}")
     finally:
         watch.stop.set()
     log.write("host", f"SUMMARY passed={checks.passed} failed={len(checks.failed)} {' | '.join(checks.failed)}")

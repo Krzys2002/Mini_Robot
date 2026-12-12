@@ -246,12 +246,26 @@ RESOURCES heap_free=330572 heap_min_free=329012 heap_largest=311284 log_lines=11
 | `BOOT`, `IDENTITY` | Reset reason, firmware version, build (ELF SHA-256 prefix), RobotId, session number (sessions since boot), uptime |
 | `RUNTIME` | State, fault, readiness, session, `commandExpired`, reset reason, provisioning, RobotId; accepted/rejected/expired Velocity, mailbox overwrites, E-stops, sessions opened/ended, overloads, blocked stale setpoints |
 | `BLE` | Link state, CCCDs, MTU, link-parameter request and negotiated values, last disconnect and time since the last write, connection/result/E-stop/foreign/advertising counters |
-| `TELEMETRY` | Frames by reason, notify and encode failures, coalesced ticks, gap extremes and the largest periodic deviation of the window (#156 I11), battery quality and availability, `velocity=unknown` |
+| `TELEMETRY` | Frames by reason, notify and encode failures, coalesced ticks, gap extremes and the largest periodic deviation of the window (#156 I11); the worst gap since boot and the uptime it ended at (`gap_worst_us`, `gap_worst_at_ms`); host tick latency for the window and since boot (`host_tick_max_us`, `host_tick_worst_us`, #315); battery quality and availability, `velocity=unknown` |
 | `TASK` | For `mr_safety`, `mr_control` and `mr_telemetry`: steps, overruns, wake lateness against the tick grid (I6) and step wall time (window maximum and worst since boot). For every task including `nimble_host` and `loopTask`: least free stack (B16) |
-| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water |
+| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water; serial drain passes that found lines waiting and wrote none, the longest such stall and the longest single drain call (`serial_blocked_passes`, `serial_stall_worst_ms`, `serial_drain_worst_us`, #315) |
 
 Counters are 32-bit and wrap. Window maxima reset at each report. Step times are wall time,
 including preemption by higher-priority tasks.
+
+**Evidence that outlives a serial pause (#315).** While the USB host does not read, no report
+round runs (it waits for the ring to drain), so nothing about the pause can be printed during
+it. The worst-since-boot values above are kept until reset and appear in the first report after
+reading resumes:
+
+- `gap_worst_us`, `gap_worst_at_ms`: the longest time between two queued Telemetry frames of one
+  session, and the robot uptime (the same clock as the frame's uptime field) of the frame that
+  ended it. A robot that stopped publishing during the pause shows it here.
+- `host_tick_*`: time from the telemetry task posting a tick to `nimble_host` handling it. A
+  blocked or starved BLE host shows here as a latency far above the 1 ms tick, while the
+  `mr_telemetry` `TASK` line stays on time.
+- `serial_*`: whether the USB driver ever held `loopTask` in a write or flush, and how long the
+  serial port made no progress.
 
 **No credentials.** The restricted-lab v1 profile has no controller keys (#157). BLE stores no
 bond keys (#163). The image has no Wi-Fi (#158). Lines carry only the fields above, formatted
@@ -390,6 +404,78 @@ all five full runs, and run 5 had two such windows:
 silent while BLE and the runtime kept running. Changing the 0 ms TX timeout to 1 ms (for the
 underflow above) did not cure it. Re-arming the driver with `flush()` when it reports no room
 did. Every later run kept the console alive throughout, including after 30 s without reading.
+
+**C13 finding ([#315](https://github.com/Krzys2002/Mini_Robot/issues/315)).** The 47.75 s
+stall was an operator error, not a firmware fault: according to the operator, Bluetooth in the
+VirtualBox guest disconnected unexpectedly during that run. No image has stalled since. C13
+still fails on this VirtualBox host, because the host delivers some frames late (see the
+2026-12-09 reruns):
+
+| Date | Image (build ID) | C13 outcome |
+| --- | --- | --- |
+| 2026-11-20 | `9f7c84106174ebd6` (`ee4e04b`) | FAIL: 47.75 s host-side gap during a 30 s pause (VirtualBox guest, passed-through adapter; [#309 record](../testing/firmware-functions-309-record.md)). Operator error: Bluetooth in the guest disconnected unexpectedly |
+| 2026-11-23 | `60f36cd6df4fcc19` (#310) | No result: the run log ends when the pause starts, with no reason recorded. The next run, 2 min later, failed C3 (Telemetry Read not empty outside a session) |
+| 2026-11-25 | `dcfbf1b536ccd1b2` (#314 branch) | PASS: largest host-side gap 0.186 s (operator's local log, not committed) |
+| 2026-12-05 | `445660c5aed12fab` (this change) | PASS: 30.09 s pause; 301 frames; largest host-side gap 0.189 s; robot uptime advanced 100 ms across it; 261 host writes, slowest 7 ms; robot-retained worst gap since boot 100.4 ms; worst host tick latency 120 µs (VirtualBox guest, BlueZ, robot 9, 20 cycles; 73/74, see below) |
+| 2026-12-09 | `5fea787d54f26670` (#310 merge `9da4a7d`, rebuilt) | FAIL on this host, no stall: 30.10 s pause; 301 frames; largest host-side gap 0.446 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 219 host writes, slowest 14 ms. Run 70/73; C12 also failed (below) |
+| 2026-12-09 | `03bbd47c7f22c673` (#314 merge `a07322a`, rebuilt) | FAIL on this host, no stall: 30.11 s pause; 301 frames; largest host-side gap 0.650 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 233 host writes, slowest 19 ms. Run 71/73; C5 also failed (below) |
+
+- **What the 47.75 s means.** The gap is longer than the pause, and the script then sent a
+  fixed 300 writes at 0.1 s spacing and measured only frames received before the loop ended.
+  So the loop itself ran at least 47.75 s, and some host writes took far longer than 0.1 s.
+  The script did not time them, so the stall could have been in the robot or in the host
+  (BlueZ, VirtualBox USB passthrough).
+- **Code reading, not a proof.** In this image only `loopTask` (priority 1) calls `Serial`,
+  with a 1 ms TX timeout. `nimble_host` and `mr_telemetry` never log. The prebuilt
+  configuration filters ESP-IDF and NimBLE logs to errors at run time. No path was found by
+  which a USB host that stops reading can block the BLE host or the telemetry task.
+- **What changed.**
+  - The robot keeps the evidence listed under [Local diagnostics](#local-diagnostics).
+  - The script bounds the pause by time and times every write.
+  - For the largest host-side gap, the script logs the robot uptime and sequence of the
+    frames on both sides, and classifies it as `robot_did_not_publish` or
+    `published_on_time_delivered_late`.
+  - An aborted run now logs its exception.
+  - The C13 pass condition covers the whole pause. It includes the silence from the pause
+    start to the first frame and from the last frame to the pause end, and a pause with no
+    frame fails. Before, only gaps between frames counted, so frames in the first 0.15 s
+    followed by 30 s of silence passed. The PASS results above were judged by that older
+    condition. The 301 frames of the 2026-12-05 run make a long edge silence unlikely, but
+    the edges were not measured. The predicate has host-only tests in
+    `.github/scripts/tests/test_gatt_conformance_c13.py`.
+- **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
+  not reproduce. The robot published every frame on time throughout the pause, and the BLE
+  host never waited more than 120 µs for a tick, so this image showed no robot-side stall under
+  serial back-pressure. That supports the host-side explanation of the 2026-11-20 failure, but
+  it was not observed directly: the earlier stall has not been reproduced on any host.
+  The script labelled that run's largest gap `robot_did_not_publish`. This was a script
+  error: it compared the robot gap with half the host gap instead of with the silence
+  threshold. It is corrected; a gap below the threshold is now labelled `no_stall`.
+- **Reruns on the #310 and #314 images (2026-12-09, same VirtualBox host, robot 9, 20
+  cycles, script with the whole-pause C13 condition).** Both were rebuilt from their merge
+  commits, so their build IDs differ from the 2026-11-23 and 2026-11-25 runs. Neither stalled:
+  every frame of the pause arrived, and across the largest host-side gap the robot uptime
+  advanced by one period. Both largest gaps were between frames, so the older condition
+  would also have failed them. These images do not report the retained robot-side
+  evidence.
+  - C13 failed on both because the host received one pair of frames 0.446 s and 0.650 s
+    apart, above the 0.3 s silence threshold. The threshold is unchanged: the desktop would
+    report the same gaps as silence.
+  - #310 run, C12: the host received 494 of 500 flood Results, and the flood took 28 s. The
+    robot reported `result_failures=0` and `overloads=0`, so the loss was on the host side.
+  - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry
+    `session=1` arrived with bytes missing; the robot's BLE line showed `state=ready`, and
+    T1 to T5 passed.
+  - Open: a C13 run on a native Linux host would show whether this late delivery comes
+    from VirtualBox USB passthrough or from BlueZ.
+- **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
+  that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
+  lost bytes in the middle, including the RESOURCES line read after C13. The robot dropped
+  no lines itself (`log_dropped_lines=0`); T5 confirmed the expiry from Telemetry. The loss
+  sits between the USB-JTAG driver and the host. A plausible cause, not verified: the 1 ms TX
+  timeout lets the Arduino HWCDC driver mark the port disconnected and discard its queue
+  when the host polls late, as it may through VirtualBox USB passthrough. Serial-based checks
+  are flaky on this host until that is resolved.
 
 **NOT RUN.** These belong to #166 and #238:
 

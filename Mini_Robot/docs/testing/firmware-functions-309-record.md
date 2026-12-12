@@ -42,7 +42,7 @@ if its precondition is not approved.
 | B. Board identification, USB enumeration, upload, banner at 115200, reset reason | #240 | PASS, operator-reported; board revision and photos not recorded |
 | C. Unprovisioned `Fault`; provisioning accepted; invalid record refused | #159 | PARTIAL: provisioning accepted and restarts `Provisioned`/`Idle` (observed); unprovisioned `Fault` operator-reported; invalid record NOT RUN |
 | D. Boot electrical levels, zero output, no wheel motion at reset | #238 / #154 | BLOCKED: no approved bench configuration recorded; no electrical measurement |
-| E. BLE: one central, second refused, Robot Info 0.1.0, Telemetry, CCCD gating | #163/#164 (#166) | PARTIAL: conformance 72/73; C13 FAIL, open in [#315](https://github.com/Krzys2002/Mini_Robot/issues/315); second central NOT RUN |
+| E. BLE: one central, second refused, Robot Info 0.1.0, Telemetry, CCCD gating | #163/#164 (#166) | PARTIAL: conformance 72/73; C13 FAIL, operator error (guest Bluetooth disconnected), see [#315](https://github.com/Krzys2002/Mini_Robot/issues/315); second central NOT RUN |
 | F. Drive polarity and measured output bound | #160 (#217) | BLOCKED for acceptance (no approved supply limit, wiring or disconnect point). Observed only: forward, backward and both turns move the lifted wheels (operator-observed); per-wheel sign table and measured output NOT RUN |
 | G. Expiry, E-stop latch and clear, disconnect stop, no replay after reconnect | #162 (#228) | BLOCKED with motion (no approved bench configuration); expiry and E-stop checked at zero output in E |
 | H. Task-watchdog expiry or fault powers the bridges down | #162 | BLOCKED (no approved bench configuration) |
@@ -75,9 +75,20 @@ as `robot_id` 7 by an earlier session. Committed record: generation 3, slot A.
 C3 and C6 (×2) by configuration and C14 B3 (`mr_safety` worst wake lateness 14.1 ms
 since boot, bound 2 ms). After reprovisioning to 200 ms: **72 passed, 1 failed**. C14 passed.
 
-- **C13 FAIL, open:** BLE telemetry gap of 47.75 s while the serial host stopped reading for
+- **C13 FAIL:** BLE telemetry gap of 47.75 s while the serial host stopped reading for
   30 s. Cause not determined; the robot's side was not observable during the pause.
   Remediation is tracked in [#315](https://github.com/Krzys2002/Mini_Robot/issues/315).
+  - **Later analysis (#315), not a rerun.** The gap is longer than the pause. The script then
+    sent 300 writes at 0.1 s spacing and counted only frames received before the loop ended,
+    so the loop ran at least 47.75 s, which means host writes blocked. That points to the host
+    side (BlueZ, VirtualBox USB passthrough), but the script did not time its writes, so a
+    robot-side stall is not excluded.
+  - The #314 image later passed C13 (largest gap 0.186 s, 2026-11-25).
+  - **Cause (#315):** according to the operator, Bluetooth in the VirtualBox guest
+    disconnected unexpectedly during this run. It was an operator error, not a firmware fault.
+  - Reruns on the #310 and #314 images (2026-12-09) did not stall, but failed C13 on this
+    host: the host received frames up to 0.650 s apart while the robot published on time.
+    See [firmware-telemetry.md](../overview/firmware-telemetry.md) (C13 finding).
 
 **Desktop app over BLE** (`micro_robot_desktop --ble`, Qt 6.10.2, BlueZ 5.85, VirtualBox
 guest with a passed-through USB adapter). Discovery found `MR-7`. The first connect timed out
