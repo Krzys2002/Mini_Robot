@@ -105,6 +105,8 @@ reports are scope/history, not evidence that future modules are present.
 | [src/ui/MainWindow.cpp](../../src/ui/MainWindow.cpp) | [ui](desktop-demo.md) |
 | [src/ui/MainWindow.hpp](../../src/ui/MainWindow.hpp) | [ui](desktop-demo.md) |
 | [src/world/Obstacle.hpp](../../src/world/Obstacle.hpp), [Obstacle.cpp](../../src/world/Obstacle.cpp) | [obstacles](world-model.md#obstacles) |
+| [src/world/ObstacleMapFile.hpp](../../src/world/ObstacleMapFile.hpp), [ObstacleMapFile.cpp](../../src/world/ObstacleMapFile.cpp) | [obstacle save/load](world-model.md#save-and-load) |
+| [src/world/QtObstacleMapStore.hpp](../../src/world/QtObstacleMapStore.hpp), [QtObstacleMapStore.cpp](../../src/world/QtObstacleMapStore.cpp) | `micro_robot_obstacle_store`: [atomic obstacle map storage](world-model.md#save-and-load) |
 | [src/world/RobotState.hpp](../../src/world/RobotState.hpp) | [world](world-model.md) |
 | [src/world/WorldModel.cpp](../../src/world/WorldModel.cpp) | [world](world-model.md) |
 | [src/world/WorldModel.hpp](../../src/world/WorldModel.hpp) | [world](world-model.md) |
@@ -150,6 +152,7 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_camera_v4l2 | camera API, Qt6::Core, private OpenCV core/imgproc/videoio; Linux only, when `MICRO_ROBOT_CAMERA_BACKEND=V4L2` |
 | micro_robot_camera_replay | camera API, private OpenCV core/imgproc/videoio |
 | micro_robot_world | micro_robot_common |
+| micro_robot_obstacle_store | world, Qt6::Core; desktop builds only |
 | micro_robot_planning | micro_robot_world; Qt-free metric path geometry only |
 | micro_robot_logging | micro_robot_common |
 | micro_robot_configuration | micro_robot_common, camera API (value types), micro_robot_logging |
