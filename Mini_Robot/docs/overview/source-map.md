@@ -31,6 +31,8 @@ reports are scope/history, not evidence that future modules are present.
 | [src/app/ObstacleEditorController.hpp](../../src/app/ObstacleEditorController.hpp), [ObstacleEditorController.cpp](../../src/app/ObstacleEditorController.cpp) | [Obstacle draft ownership, frame sync and save/load](world-model.md#operator-editing) |
 | [src/ui/ObstacleEditorPanel.hpp](../../src/ui/ObstacleEditorPanel.hpp), [ObstacleEditorPanel.cpp](../../src/ui/ObstacleEditorPanel.cpp) | [Obstacle tools and top-down world view](world-model.md#operator-editing) |
 | [src/planning/MetricPath.hpp](../../src/planning/MetricPath.hpp), [src/planning/MetricPath.cpp](../../src/planning/MetricPath.cpp) | [Metric-only path geometry and editing](live-visual-control.md#metric-path-editing-81) |
+| [src/planning/ClearanceField.hpp](../../src/planning/ClearanceField.hpp), [ClearanceField.cpp](../../src/planning/ClearanceField.cpp) | [Robot footprint, conservative clearance field and inflated grid](clearance.md) |
+| [src/planning/CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp), [CollisionChecker.cpp](../../src/planning/CollisionChecker.cpp) | [Shared point, segment and arc collision rule](clearance.md#collision-checker) |
 | [src/ui/VisionDebugView.hpp](../../src/ui/VisionDebugView.hpp), [src/ui/VisionDebugView.cpp](../../src/ui/VisionDebugView.cpp) | [Shared preview input mode and raw path overlay](live-visual-control.md#metric-path-editing-81) |
 | [src/app/CalibrationController.hpp](../../src/app/CalibrationController.hpp) | [Calibration capture](calibration-capture.md) |
 | [src/app/CalibrationController.cpp](../../src/app/CalibrationController.cpp) | [Calibration capture](calibration-capture.md) |
@@ -158,7 +160,7 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_camera_replay | camera API, private OpenCV core/imgproc/videoio |
 | micro_robot_world | micro_robot_common |
 | micro_robot_obstacle_store | world, Qt6::Core; desktop builds only |
-| micro_robot_planning | micro_robot_world; Qt-free metric path geometry only |
+| micro_robot_planning | micro_robot_world; Qt-free metric path geometry, clearance field and collision checker |
 | micro_robot_logging | micro_robot_common |
 | micro_robot_configuration | micro_robot_common, camera API (value types), micro_robot_logging |
 | micro_robot_simulation | camera and transport API targets, logging |

@@ -239,7 +239,7 @@ Source: [OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp) and
 [OccupancyMap.hpp](../../src/world/OccupancyMap.hpp) (Qt-free, in
 `micro_robot_world`). #90 adds the square cell layout (task 90a) and the
 manual-only obstacle raster with its desktop debug layer (task 90b), which
-clearance (#91) and grid planning (#92) build on. The layout itself holds no
+[clearance](clearance.md) (#91) and grid planning (#92) build on. The layout itself holds no
 obstacles, cell states or GUI drawing.
 
 **Layout.** `OccupancyGridLayout::create(bounds, spec)` tessellates one
