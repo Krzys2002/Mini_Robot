@@ -65,10 +65,11 @@ OccupancyGridLayout tableLayout()
     return planning_test::layoutFor(kTable, kCell);
 }
 
-// A detected map whose every cell has `cell`, observed at `observedAt`.
-KeepOutCoverage coverage(DetectedCell cell, Timestamp observedAt, bool valid = true)
+// A detected map of `bounds` whose every cell has `cell`, observed at `observedAt`.
+KeepOutCoverage coverage(DetectedCell cell, Timestamp observedAt, bool valid = true,
+                         const WorkspaceBounds& bounds = kTable)
 {
-    auto layout = std::make_shared<const OccupancyGridLayout>(tableLayout());
+    auto layout = std::make_shared<const OccupancyGridLayout>(planning_test::layoutFor(bounds, kCell));
     auto occupancy = std::make_shared<DetectedOccupancy>(DetectedOccupancy{
         layout->key(), std::vector<DetectedCell>(layout->cellCount(), cell), {}, 1, observedAt, std::nullopt});
     return KeepOutCoverage{kFrame, valid, layout, occupancy};
@@ -460,6 +461,26 @@ TEST(RobotKeepOutCoverageTest, StaleInvalidManualOnlyOrForeignMapsNeverRelease)
     otherGrid.layout = std::make_shared<const OccupancyGridLayout>(planning_test::layoutFor(kTable, 0.02));
     EXPECT_TRUE(tracker.releaseCovered(otherGrid).empty());
     EXPECT_EQ(tracker.lostCount(), 1U);
+
+    // Another workspace under the same frame ID: occupancy and layout agree with
+    // each other, but their bounds are not the bound 0.60 m x 0.40 m table's.
+    const WorkspaceBounds wider{Meters{0.7}, Meters{0.4}};
+    const WorkspaceBounds shifted{Meters{0.6}, Meters{0.4}, {Meters{0.05}, Meters{0.0}}};
+    for (const auto& [name, bounds] : {std::pair{"wider", wider}, std::pair{"shifted", shifted}}) {
+        RobotKeepOutTracker bounded;
+        ASSERT_TRUE(bounded.bindFrame(kFrame, kTable).empty());
+        bounded.update(robots({tracked(RobotId{1}, 0.3, 0.2, at(0s))}), at(2s));
+        ASSERT_EQ(bounded.lostCount(), 1U);
+        const auto otherWorkspace = coverage(confirmed(), at(1200ms), true, bounds);
+        ASSERT_EQ(otherWorkspace.occupancy->layout, otherWorkspace.layout->key()) << name;
+        ASSERT_TRUE(RobotKeepOutTracker::coverageVerifies(*otherWorkspace.layout, *otherWorkspace.occupancy,
+                                                          keepOutOf(bounded, RobotId{1})->disc))
+            << name << ": the disc itself is covered, so only the bounds can reject it";
+        EXPECT_TRUE(bounded.releaseCovered(otherWorkspace).empty()) << name;
+        EXPECT_EQ(bounded.lostCount(), 1U) << name;
+        // The bound table's own map still releases it.
+        EXPECT_EQ(bounded.releaseCovered(coverage(confirmed(), at(1200ms))).size(), 1U) << name;
+    }
 }
 
 TEST(RobotKeepOutCoverageTest, ALostDiscWhoseCoverageNeverBecomesValidStaysForever)
