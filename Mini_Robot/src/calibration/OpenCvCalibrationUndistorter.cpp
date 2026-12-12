@@ -145,7 +145,7 @@ UndistortedPreviewOutcome OpenCvCalibrationUndistorter::undistort(const Frame& f
         }
         auto result = std::make_shared<Frame>(frame);
         result->strideBytes = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(channels);
-        auto pixels = std::make_shared<std::vector<std::byte>>(result->strideBytes * frame.height);
+        auto pixels = pixelBuffers_.acquire(result->strideBytes * frame.height);
         cv::Mat output(source.rows, source.cols, source.type(), pixels->data(), result->strideBytes);
         cv::remap(source, output, remap_->coordinates, remap_->weights, cv::INTER_LINEAR, cv::BORDER_CONSTANT);
         result->pixels = std::move(pixels);

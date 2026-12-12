@@ -154,6 +154,45 @@ void clickRawPixel(VisionOverlay* overlay, ImageCorner point)
 {
     sendFractionalLeftClick(overlay, overlay->imageToView({point.u, point.v}));
 }
+TEST_F(LiveVisualControlTest, PreviewHoldsMatchedFrameDuringMarkerGapInBothModes)
+{
+    VisualControlPanel panel{visual};
+    panel.show();
+    auto* overlay = panel.findChild<VisionOverlay*>("visionOverlay");
+    auto* mode = panel.findChild<QCheckBox*>("visualUndistortedPreview");
+    ASSERT_TRUE(overlay && mode);
+
+    const auto snapshot = [](bool hasMarkers) {
+        auto preview = debugPreview();
+        if (!hasMarkers) preview->markers.clear();
+        preview->canUndistort = true;
+        preview->undistorted = UndistortedVisionPreview{preview->frame, preview->markers};
+        return preview;
+    };
+    for (const bool corrected : {false, true}) {
+        const auto good = snapshot(true);
+        panel.presentPreview("camera-a", good);
+        mode->setChecked(corrected);
+        ASSERT_EQ(overlay->isUndistorted(), corrected);
+        const auto missed = snapshot(false);
+        panel.presentPreview("camera-a", missed);
+        EXPECT_EQ(overlay->preview(), good);
+
+        const auto recovered = snapshot(true);
+        panel.presentPreview("camera-a", recovered);
+        EXPECT_EQ(overlay->preview(), recovered);
+        const auto stillMissing = snapshot(false);
+        panel.presentPreview("camera-a", stillMissing);
+        EXPECT_EQ(overlay->preview(), recovered);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return overlay->preview() == stillMissing; }, 500));
+    }
+    const auto good = snapshot(true);
+    panel.presentPreview("camera-a", good);
+    panel.presentPreview("camera-a", snapshot(false));
+    panel.presentPreview("camera-b", {});
+    EXPECT_FALSE(overlay->preview());
+}
+
 TEST_F(LiveVisualControlTest, UndistortedPreviewKeepsTargetAndWaypointsInTheDisplayedCoordinateSpace)
 {
     const auto profile = calibratedPathProfile();

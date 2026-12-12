@@ -190,7 +190,11 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     undistorted_->setObjectName(QStringLiteral("visualUndistortedPreview"));
     undistorted_->setToolTip(QStringLiteral("Use compatible camera intrinsics to correct the preview."));
     imageTools->addWidget(undistorted_);
-    imageTools->addWidget(view_->createMarkerToggle(previewPanel_));
+    auto* markerToggle = view_->createMarkerToggle(previewPanel_);
+    imageTools->addWidget(markerToggle);
+    connect(markerToggle, &QCheckBox::toggled, this, [this](bool visible) {
+        if (!visible && markerDropoutTimer_.isActive()) showPreview(latestPreview_);
+    });
     imageTools->addStretch();
     fullScreenButton_ = new QPushButton(QStringLiteral("Full screen"), previewPanel_);
     fullScreenButton_->setObjectName(QStringLiteral("controlPreviewFullScreen"));
@@ -202,7 +206,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
         finishStroke();
         requestedUndistortion_ = enabled;
         emit undistortedPreviewRequested(enabled);
-        showPreview(view_->preview());
+        showPreview(latestPreview_);
     });
     previewContent->addLayout(imageTools);
     previewContent->addWidget(view_, 1);
@@ -406,6 +410,10 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
             refreshPathControls();
         });
     }
+    markerDropoutTimer_.setInterval(VisionOverlay::MarkerDropoutGrace);
+    markerDropoutTimer_.setSingleShot(true);
+    markerDropoutTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&markerDropoutTimer_, &QTimer::timeout, this, [this] { showPreview(latestPreview_); });
     previewGateTimer_.setInterval(PreviewGateRefreshIntervalMs);
     connect(&previewGateTimer_, &QTimer::timeout, this, [this] {
         invalidatePathScopeIfChanged();
@@ -471,19 +479,30 @@ void VisualControlPanel::toggleFullScreen()
 
 void VisualControlPanel::hideEvent(QHideEvent* event)
 {
+    if (markerDropoutTimer_.isActive()) showPreview(latestPreview_);
     if (fullScreen_) fullScreen_->reject();
     QWidget::hideEvent(event);
 }
 
 void VisualControlPanel::presentPreview(const QString& source, VisionDebugFramePtr preview)
 {
+    const auto revision = control_.workspaceCalibrationRevision();
+    const bool sameContext = source == previewSource_ && revision == previewWorkspaceRevision_;
     previewSource_ = source;
-    previewWorkspaceRevision_ = control_.workspaceCalibrationRevision();
-    showPreview(std::move(preview));
+    previewWorkspaceRevision_ = revision;
+    latestPreview_ = std::move(preview);
+    const bool corrected = undistorted_->isChecked() && latestPreview_ && latestPreview_->canUndistort
+        && latestPreview_->undistorted.has_value();
+    if (sameContext && view_->shouldHoldForMarkerDropout(latestPreview_, corrected)) {
+        if (!markerDropoutTimer_.isActive()) markerDropoutTimer_.start();
+        return;
+    }
+    showPreview(latestPreview_);
 }
 
 void VisualControlPanel::showPreview(VisionDebugFramePtr preview)
 {
+    markerDropoutTimer_.stop();
     const bool available = preview && preview->canUndistort;
     const bool requested = requestedUndistortion_;
     const bool useUndistorted = available && requested && preview->undistorted.has_value();

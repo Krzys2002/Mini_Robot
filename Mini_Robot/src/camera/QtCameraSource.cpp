@@ -1,4 +1,5 @@
 #include "camera/QtCameraSource.hpp"
+#include "camera/FramePixelBufferPool.hpp"
 
 #include <QCamera>
 #include <QCameraDevice>
@@ -227,12 +228,12 @@ private:
         }
         watchdog_->start(CameraFrameTimeout);
         const auto stride = static_cast<std::size_t>(image.bytesPerLine());
-        std::vector<std::byte> pixels(stride * static_cast<std::size_t>(image.height()));
-        std::memcpy(pixels.data(), image.constBits(), pixels.size());
+        auto pixels = pixelBuffers_.acquire(stride * static_cast<std::size_t>(image.height()));
+        std::memcpy(pixels->data(), image.constBits(), pixels->size());
         auto frame = std::make_shared<const Frame>(Frame{
             sequence_++, capturedAt, static_cast<std::uint32_t>(image.width()),
             static_cast<std::uint32_t>(image.height()), stride, PixelFormat::Rgba8,
-            std::make_shared<const std::vector<std::byte>>(std::move(pixels)),
+            std::move(pixels),
             FrameTiming{.receivedAt = capturedAt, .observationSource = ObservationTimeSource::Receipt}});
         const auto mailbox = mailbox_;
         {
@@ -262,6 +263,7 @@ private:
     std::unique_ptr<QMediaCaptureSession> session_;
     std::shared_ptr<NativeMailbox> nativeMailbox_;
     std::shared_ptr<Mailbox> mailbox_;
+    FramePixelBufferPool pixelBuffers_;
     std::optional<CameraState> lastState_;
     std::uint64_t generation_{};
     std::uint64_t sequence_{};
