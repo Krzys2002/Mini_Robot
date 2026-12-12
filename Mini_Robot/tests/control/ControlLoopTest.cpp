@@ -99,23 +99,23 @@ TEST_F(ControlLoopTest, PhaseSchedulingSkipsMissedCyclesAndNeverCatchesUpInABurs
     EXPECT_EQ(loop.lastCycle()->scheduledAt, Timestamp{1080ms});
 }
 
-TEST_F(ControlLoopTest, LinearBenchStepPreservesZeroThresholdAndDirectionAndRespectsTheCap)
+TEST_F(ControlLoopTest, LinearBenchMinimumOnlyRaisesEligibleRequests)
 {
-    for (const double cap : {.2, .08}) {
+    for (const double cap : {.2, .04}) {
         auto benchConfig = config;
         benchConfig.maximumLinearMetersPerSecond = cap;
-        benchConfig.linearVelocityStep = LinearVelocityStep{.01, .1};
+        benchConfig.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
         ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
         ASSERT_TRUE(bench.setTarget(target));
         now += config.period;
         ASSERT_TRUE(bench.start());
-        const double step = cap < .1 ? cap : .1;
+        const double floor = std::min(cap, .06);
         const std::array cases{
             std::pair{.0, .0}, std::pair{.005, .005}, std::pair{.01, .01},
-            std::pair{.022, step}, std::pair{.12, step},
-            std::pair{-.01, -.01}, std::pair{-.022, -step}};
+            std::pair{.022, floor}, std::pair{.06, floor}, std::pair{.12, std::min(cap, .12)},
+            std::pair{-.01, -.01}, std::pair{-.022, -floor}, std::pair{-.09, -std::min(cap, .09)}};
         for (const auto& [requested, expected] : cases) {
-            policy.output = VelocityCommand{requested, -.5};
+            policy.output = VelocityCommand{requested, 0.0};
             observe();
             ASSERT_TRUE(bench.poll());
             transport.advanceTo(now);
@@ -123,7 +123,7 @@ TEST_F(ControlLoopTest, LinearBenchStepPreservesZeroThresholdAndDirectionAndResp
             EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->linearMetersPerSecond, requested);
             const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
             EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, expected);
-            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, -.5);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, 0.0);
             now += config.period;
         }
         bench.stop();
@@ -132,29 +132,40 @@ TEST_F(ControlLoopTest, LinearBenchStepPreservesZeroThresholdAndDirectionAndResp
         now += config.period;
     }
 }
-TEST_F(ControlLoopTest, AngularBenchStepUsesTheRequestedDirectionAndRespectsTheCap)
+TEST_F(ControlLoopTest, AngularBenchMinimumOnlyRaisesInPlaceTurns)
 {
-    for (const double cap : {5.0, 3.0}) {
+    for (const auto [shaping, cap] : {std::pair{VelocityShaping::ConfiguredBenchMinimums, 5.0},
+             std::pair{VelocityShaping::InPlaceBenchMinimumOnly, 1.5}}) {
         auto benchConfig = config;
         benchConfig.maximumAngularRadiansPerSecond = cap;
-        benchConfig.angularStepRadiansPerSecond = 5.0;
-        benchConfig.linearVelocityStep = LinearVelocityStep{.01, .1};
+        benchConfig.inPlaceAngularMinimumRadiansPerSecond = 2.5;
+        benchConfig.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
         ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
-        ASSERT_TRUE(bench.setTarget(target));
+        ASSERT_TRUE(bench.setTarget(target, shaping));
         now += config.period;
         ASSERT_TRUE(bench.start());
+        const double movingSpeed = shaping == VelocityShaping::ConfiguredBenchMinimums ? .06 : .022;
+        const double turnFloor = std::min(cap, 2.5);
+        const double fastTurn = std::min(cap, 3.5);
         const std::array cases{
-            std::pair{0.0, 0.0}, std::pair{.03, cap}, std::pair{-3.56, -cap}};
+            std::pair{VelocityCommand{0.0, 0.0}, VelocityCommand{0.0, 0.0}},
+            std::pair{VelocityCommand{0.0, .03}, VelocityCommand{0.0, turnFloor}},
+            std::pair{VelocityCommand{-0.0, -.03}, VelocityCommand{0.0, -turnFloor}},
+            std::pair{VelocityCommand{0.0, 3.5}, VelocityCommand{0.0, fastTurn}},
+            std::pair{VelocityCommand{0.0, -3.5}, VelocityCommand{0.0, -fastTurn}},
+            std::pair{VelocityCommand{.022, .03}, VelocityCommand{movingSpeed, .03}},
+            std::pair{VelocityCommand{-.022, -.03}, VelocityCommand{-movingSpeed, -.03}},
+            std::pair{VelocityCommand{.005, -.03}, VelocityCommand{.005, -.03}}};
         for (const auto& [requested, expected] : cases) {
-            policy.output = VelocityCommand{.022, requested};
+            policy.output = requested;
             observe();
             ASSERT_TRUE(bench.poll());
             transport.advanceTo(now);
             ASSERT_EQ(bench.lastCycle()->submission, CommandSubmission::Submitted);
-            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->angularRadiansPerSecond, requested);
+            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->angularRadiansPerSecond, requested.angularRadiansPerSecond);
             const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
-            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, .1);
-            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, expected);
+            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, expected.linearMetersPerSecond);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, expected.angularRadiansPerSecond);
             now += config.period;
         }
         bench.stop();
