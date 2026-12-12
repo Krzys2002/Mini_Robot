@@ -8,6 +8,8 @@ bounds, with snapshots preserving ownership and timestamp semantics.
   monotonic ordering and detached snapshots.
 - [Tabletop workspace](../workspace.md): physical origin, axes, heading, SI bounds,
   world-view presentation, versioned workspace-calibration data and test coverage.
+- [Occupancy grid](../world-model.md#occupancy-grid): square cell layout, world/grid
+  conversion, neighbours, segment supercover and layout-keyed cell layers.
 
 Workspace profiles are separate calibration data. Current dimensions do not imply
 calibrated localization, collision clearance, fresh tracking or safe control.
