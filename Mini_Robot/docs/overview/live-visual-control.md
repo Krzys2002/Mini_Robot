@@ -70,7 +70,8 @@ run is active. You can cancel a paused target. The always-visible robot panel
 provides the global E-stop action.
 
 Select **Undistorted preview** when compatible camera intrinsics are available.
-Lens correction uses the original camera matrix and resolution. Marker overlays
+Lens correction uses the original camera matrix and resolution, with a remap
+reused across frames with the same lens geometry. Marker overlays
 and the yellow **Target** marker follow the displayed image. The target marker
 represents the applied goal and stays in position when zooming or switching
 preview modes. The detector and tracker keep using their existing inputs.

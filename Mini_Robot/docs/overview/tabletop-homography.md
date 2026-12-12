@@ -112,8 +112,10 @@ for practising point placement, zoom, pan, flips and full screen. Sample points
 stay in the preview.
 
 **Top View** rectifies live camera pixels over the accepted tabletop bounds.
-It is a display view with +X right and +Y up. Objects above the tabletop will
-show parallax distortion. Select **World View…** next to **Top View…** in the
+The worker processes the newest pending frame up to about 30 times per second.
+If rectification fails, the status reports the error and the last good picture
+stays visible until its camera-frame timeout. The view shows +X right and +Y up.
+Objects above the tabletop will show parallax distortion. Select **World View…** next to **Top View…** in the
 main window to open the **World Model View** with the same overhead workspace map
 used in the distance preview. It shows current robot positions and headings in
 the signed workspace coordinates. Tracking and control use the calibrated observation pipeline.
