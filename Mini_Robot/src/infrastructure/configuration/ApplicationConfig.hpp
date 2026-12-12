@@ -78,12 +78,27 @@ struct VisualControlConfig {
 // centre. It is not a measured footprint or rotation centre (#238).
 inline constexpr double kDefaultRobotRadiusMeters = 0.036;
 inline constexpr double kDefaultRobotSafetyMarginMeters = 0.010;
+// PROVISIONAL robot masking and keep-out geometry (#320): chassis/marker height
+// from the case, localization uncertainty floor (#224 measures it), and a speed
+// bound above the manual limit for motion growth; measure on the robot (#238).
+inline constexpr double kDefaultRobotHeightMeters = 0.050;
+inline constexpr double kDefaultRobotLocalizationUncertaintyMeters = 0.005;
+inline constexpr double kDefaultRobotFootprintMaxSpeedMetersPerSecond = 0.15;
+inline constexpr double kDefaultRobotKeepOutMaxGrowthMeters = 0.050;
 
 struct RobotFootprintConfig {
-    // Disc around the robot centre that contains the whole chassis.
+    // Disc around the pose reference point that contains the whole chassis.
     double radiusMeters{kDefaultRobotRadiusMeters};
     // Extra clearance required between that disc and obstacles or table edges.
     double safetyMarginMeters{kDefaultRobotSafetyMarginMeters};
+    // Highest chassis or marker point above the tabletop (robot silhouettes).
+    double heightMeters{kDefaultRobotHeightMeters};
+    // Added to every robot mask and keep-out.
+    double localizationUncertaintyMeters{kDefaultRobotLocalizationUncertaintyMeters};
+    // Grows masks and keep-outs over pose age; the desktop raises it to the manual limit.
+    double maxSpeedMetersPerSecond{kDefaultRobotFootprintMaxSpeedMetersPerSecond};
+    // Cap on that growth for a stale keep-out; a lost robot keeps the full cap.
+    double keepOutMaxGrowthMeters{kDefaultRobotKeepOutMaxGrowthMeters};
 };
 
 // Camera obstacle detection (#94). Every threshold is a PROVISIONAL bring-up
@@ -98,9 +113,12 @@ inline constexpr std::uint32_t kDefaultObstacleMinPixelsPerCell = 6;
 inline constexpr std::uint32_t kDefaultObstacleMinHitPixels = 2;
 inline constexpr double kDefaultObstacleHitFraction = 0.20;
 inline constexpr double kDefaultObstacleFreeFraction = 0.05;
-// Robot footprint radius plus margin: cells this close to a robot measured in
-// the same frame are masked (approximate ground disc; #320 refines it).
-inline constexpr double kDefaultObstacleRobotMaskRadiusMeters = kDefaultRobotRadiusMeters + kDefaultRobotSafetyMarginMeters;
+// PROVISIONAL robot masking (#320): table-plane margin beyond the localization
+// uncertainty, fallback limits for a missed tag, and the lost-robot mask hold.
+inline constexpr double kDefaultObstacleRobotMaskMarginMeters = 0.010;
+inline constexpr std::chrono::milliseconds kDefaultObstacleMaxMaskPoseSkew{250};
+inline constexpr double kDefaultObstacleMaxMaskMotionGrowthMeters = 0.050;
+inline constexpr std::chrono::milliseconds kDefaultObstacleLostRobotHold{3000};
 
 struct ObstacleDetectionConfig {
     bool enabled{false};
@@ -115,7 +133,13 @@ struct ObstacleDetectionConfig {
     std::uint32_t minHitPixels{kDefaultObstacleMinHitPixels};
     double hitFraction{kDefaultObstacleHitFraction};
     double freeFraction{kDefaultObstacleFreeFraction};
-    double robotMaskRadiusMeters{kDefaultObstacleRobotMaskRadiusMeters};
+    // Robot masks (#320): extra dilation, the largest skew between a missed tag's
+    // frame and its fallback pose, the cap on fallback motion growth, and how
+    // long a lost robot may still be masked.
+    double robotMaskMarginMeters{kDefaultObstacleRobotMaskMarginMeters};
+    std::chrono::milliseconds maxMaskPoseSkew{kDefaultObstacleMaxMaskPoseSkew};
+    double maxMaskMotionGrowthMeters{kDefaultObstacleMaxMaskMotionGrowthMeters};
+    std::chrono::milliseconds lostRobotHold{kDefaultObstacleLostRobotHold};
 };
 
 struct ApplicationConfig {

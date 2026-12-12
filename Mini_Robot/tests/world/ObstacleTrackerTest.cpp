@@ -388,6 +388,62 @@ TEST_F(ObstacleTrackerTest, MaskingKeepsAConfirmedObstacle)
     EXPECT_EQ(stateOf(tracker, kCellA), State::Confirmed);
 }
 
+// --- Verified Free evidence (#320 keep-out release) -----------------------
+
+TEST_F(ObstacleTrackerTest, VerifiedFreeSinceMarksTheStartOfTheCertifyingRun)
+{
+    const auto first = stream.nextCapture();
+    ASSERT_TRUE(stream.push({{kCellA, Kind::Free}}).applied());
+    EXPECT_FALSE(tracker.cell(kCellA)->verifiedFreeSince) << "one miss does not certify";
+    stream.repeat(kCellA, Kind::Free, kDefaultObstacleInitFreeMisses - 1);
+    ASSERT_EQ(stateOf(tracker, kCellA), State::Free);
+    EXPECT_EQ(tracker.cell(kCellA)->verifiedFreeSince, first);
+    stream.repeat(kCellA, Kind::Free, 3);
+    EXPECT_EQ(tracker.cell(kCellA)->verifiedFreeSince, first) << "the run start does not move";
+}
+
+TEST_F(ObstacleTrackerTest, MaskingEndsTheVerifiedFreeRunButKeepsTheFreeState)
+{
+    makeFree();
+    ASSERT_TRUE(tracker.cell(kCellA)->verifiedFreeSince);
+    stream.repeat(kCellA, Kind::Masked, 5);
+    EXPECT_EQ(stateOf(tracker, kCellA), State::Free) << "masked cells keep their state";
+    EXPECT_FALSE(tracker.cell(kCellA)->verifiedFreeSince);
+
+    // The first Free after unmasking continues the 95a miss run, but a new
+    // verification needs initFreeMisses Free observations after the mask.
+    const auto unmasked = stream.nextCapture();
+    ASSERT_TRUE(stream.push({{kCellA, Kind::Free}}).applied());
+    EXPECT_FALSE(tracker.cell(kCellA)->verifiedFreeSince);
+    stream.repeat(kCellA, Kind::Free, kDefaultObstacleInitFreeMisses - 1);
+    EXPECT_EQ(tracker.cell(kCellA)->verifiedFreeSince, unmasked);
+}
+
+TEST_F(ObstacleTrackerTest, AnyNonFreeEvidenceEndsTheVerifiedFreeRun)
+{
+    for (const auto kind : {Kind::Ambiguous, Kind::Hit, Kind::Unobservable, Kind::Masked}) {
+        makeFree();
+        // Clear a tentative flag left by the previous Hit iteration.
+        stream.repeat(kCellA, Kind::Free, kDefaultObstacleTentativeClearMisses);
+        ASSERT_TRUE(tracker.cell(kCellA)->verifiedFreeSince) << static_cast<int>(kind);
+        ASSERT_TRUE(stream.push({{kCellA, kind}}).applied());
+        EXPECT_FALSE(tracker.cell(kCellA)->verifiedFreeSince) << static_cast<int>(kind);
+        EXPECT_EQ(tracker.filterState(kCellA)->uninterruptedMisses, 0) << static_cast<int>(kind);
+    }
+}
+
+TEST_F(ObstacleTrackerTest, OnlyFreeCellsPublishVerifiedFree)
+{
+    confirm();
+    stream.repeat(kCellA, Kind::Free, kDefaultObstacleClearAfterMisses - 1);
+    ASSERT_EQ(stateOf(tracker, kCellA), State::Confirmed);
+    EXPECT_FALSE(tracker.cell(kCellA)->verifiedFreeSince) << "still Confirmed";
+    const auto clearing = tracker.filterState(kCellA)->uninterruptedMissesSince;
+    ASSERT_TRUE(stream.push({{kCellA, Kind::Free}}).applied());
+    ASSERT_EQ(stateOf(tracker, kCellA), State::Free);
+    EXPECT_EQ(tracker.cell(kCellA)->verifiedFreeSince, clearing);
+}
+
 TEST_F(ObstacleTrackerTest, UnobservableDecertifiesFreeAndRestartsTheRuns)
 {
     makeFree();

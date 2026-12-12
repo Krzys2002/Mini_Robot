@@ -193,6 +193,8 @@ g(p) >= r + m
 `KeepOutDisc{centre, radius}` describes another robot or round keep-out. Its
 radius covers only that object (its footprint and uncertainty). The checker adds
 the ego radius and margin itself, so the margin is counted once.
+[Robot keep-outs](obstacle-detection.md#keep-out-discs) (#320) produce these
+discs for other robots; they stay outside the planning map and its key.
 
 Each query returns a `CollisionCheck`. Its `status` is one of `Clear`,
 `Blocked`, `OutOfBounds`, `InvalidInput` (non-finite input) or

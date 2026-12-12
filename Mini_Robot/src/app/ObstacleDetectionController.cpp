@@ -3,6 +3,7 @@
 #include "calibration/TabletopProjection.hpp"
 
 #include <QMetaObject>
+#include <QStringList>
 
 #include <cmath>
 #include <exception>
@@ -17,6 +18,37 @@ constexpr double kPercent = 100.0;
 [[nodiscard]] double milliseconds(Duration duration)
 {
     return std::chrono::duration<double, std::milli>(duration).count();
+}
+
+constexpr double kMillimetresPerMetre = 1000.0;
+
+// One clause per robot: how it was masked, its pose skew and motion growth, or
+// why it was not masked; plus a warning when any mask is the approximate disc.
+[[nodiscard]] QString robotMaskSummary(const std::vector<RobotMaskEntry>& entries, std::size_t maskedCells)
+{
+    if (entries.empty()) return {};
+    QStringList parts;
+    bool approximate = false;
+    for (const auto& entry : entries) {
+        auto part = QStringLiteral("robot %1 %2").arg(entry.robot.value()).arg(QString::fromUtf8(robotMaskReasonName(entry.reason)));
+        if (entry.reason == RobotMaskReason::RecentPose)
+            part += QStringLiteral(" (%1 ms old, +%2 mm)")
+                        .arg(milliseconds(*entry.poseSkew), 0, 'f', 0)
+                        .arg(entry.motionGrowth.value * kMillimetresPerMetre, 0, 'f', 0);
+        else if (!entry.masked() && entry.poseSkew)
+            part += QStringLiteral(" (%1 ms, %2), not masked")
+                        .arg(milliseconds(*entry.poseSkew), 0, 'f', 0)
+                        .arg(QString::fromUtf8(trackingStatusName(entry.tracking)));
+        else if (!entry.masked())
+            part += QStringLiteral(", not masked");
+        if (entry.masked() && entry.approximate) approximate = true;
+        parts << part;
+    }
+    auto summary = QStringLiteral(" Robot masks (%1 cells): %2.").arg(maskedCells).arg(parts.join(QStringLiteral("; ")));
+    if (approximate)
+        summary += QStringLiteral(" Robot mask approximate: ground disc only (no v4 camera pose, or the camera is not "
+                                  "above the robot); a tall robot seen obliquely can leak.");
+    return summary;
 }
 
 } // namespace
@@ -34,24 +66,27 @@ struct ObstacleDetectionController::Result {
     ObstacleSegmentationStats segmentation;
     std::string placement;
     std::string error;
+    bool mismatched{};
+    std::vector<RobotMaskEntry> robotMasks;
+    std::size_t robotMaskedCells{};
 };
 
 std::string validateObstacleDetectionSettings(const ObstacleDetectionSettings& settings)
 {
     if (settings.period.count() <= 0) return "Detection period must be positive.";
     if (auto error = validateCellEvidenceSettings(settings.evidence); !error.empty()) return error;
-    if (!std::isfinite(settings.robotMaskRadius.value) || settings.robotMaskRadius.value < 0)
-        return "Robot mask radius must be finite and non-negative.";
-    return {};
+    return validateRobotMaskSettings(settings.robotMask);
 }
 
-ObstacleDetectionSettings obstacleDetectionSettings(const ObstacleDetectionConfig& config, GridSpec grid)
+ObstacleDetectionSettings obstacleDetectionSettings(const ObstacleDetectionConfig& config, const RobotBodyModel& body,
+                                                    GridSpec grid)
 {
     ObstacleDetectionSettings settings;
     settings.enabled = config.enabled;
     settings.period = config.period;
     settings.evidence = {config.minPixelsPerCell, config.minHitPixels, config.hitFraction, config.freeFraction};
-    settings.robotMaskRadius = Meters{config.robotMaskRadiusMeters};
+    settings.robotMask = {body, Meters{config.robotMaskMarginMeters}, config.maxMaskPoseSkew,
+                          Meters{config.maxMaskMotionGrowthMeters}, config.lostRobotHold};
     settings.grid = grid;
     return settings;
 }
@@ -125,6 +160,7 @@ void ObstacleDetectionController::setCalibration(std::optional<WorkspaceCalibrat
     if (!profile_ && !profile) return;
     invalidate({});
     profile_.reset();
+    maskCamera_ = {};
     layout_.reset();
     calibrationRevision_.clear();
     if (profile) {
@@ -139,6 +175,7 @@ void ObstacleDetectionController::setCalibration(std::optional<WorkspaceCalibrat
             problem_ = QStringLiteral("the workspace calibration has no stable identity.");
         } else {
             profile_ = std::make_shared<const WorkspaceCalibrationProfile>(std::move(*profile));
+            maskCamera_ = robotMaskCameraOf(*profile_);
             layout_ = std::make_shared<const OccupancyGridLayout>(std::move(*layout.layout));
             calibrationRevision_ = revision;
         }
@@ -184,7 +221,8 @@ void ObstacleDetectionController::receiveMatched(const QString& sourceId, FrameP
     }
     lastAccepted_ = frame->capturedAt;
     if (capture) captureInFlight_ = true;
-    Job job{generation_, backgroundEpoch_, capture, std::move(frame), std::move(batch), sourceId.toStdString()};
+    Job job{generation_, backgroundEpoch_, capture, std::move(frame), std::move(batch), sourceId.toStdString(),
+            !capture && robotStates_ ? robotStates_() : std::map<RobotId, RobotState>{}};
     if (!running_) {
         launch(std::move(job));
         return;
@@ -238,7 +276,8 @@ void ObstacleDetectionController::launch(Job job)
     QMetaObject::invokeMethod(
         context_,
         [this, job = std::move(job), detector = detector_, undistorter = undistorter_, profile = profile_,
-         layout = layout_, revision = calibrationRevision_, labels = labels_, settings = settings_] {
+         layout = layout_, revision = calibrationRevision_, labels = labels_, settings = settings_,
+         camera = maskCamera_] {
             const auto started = MonotonicClock::now();
             auto result = std::make_shared<Result>();
             result->capture = job.captureBackground;
@@ -280,12 +319,20 @@ void ObstacleDetectionController::launch(Job job)
                         if (outcome.status != ObstacleDetectionStatus::Valid || !outcome.mask) {
                             result->error = outcome.error.empty() ? "detection failed" : outcome.error;
                         } else {
-                            const auto suppression = job.batch
-                                ? robotFootprintSuppression(*layout, *job.batch, settings.robotMaskRadius)
-                                : std::vector<std::uint8_t>{};
-                            auto evidence =
-                                buildCellEvidence(*map, outcome.mask->foreground, suppression, settings.evidence);
-                            if (!evidence) {
+                            const auto robotMask = buildRobotMask(
+                                *layout,
+                                RobotMaskFrame{job.sourceId, profile->frameId, job.frame->sequence,
+                                               job.frame->capturedAt, job.batch},
+                                job.robots, camera, settings.robotMask);
+                            auto evidence = robotMask.applied()
+                                ? buildCellEvidence(*map, outcome.mask->foreground, robotMask.cells, settings.evidence)
+                                : std::nullopt;
+                            result->robotMasks = robotMask.robots;
+                            result->robotMaskedCells = robotMask.maskedCells;
+                            if (!robotMask.applied()) {
+                                result->mismatched = true;
+                                result->error = "a robot measurement belongs to another frame; frame skipped";
+                            } else if (!evidence) {
                                 result->error = "the foreground does not match the pixel-to-cell map";
                             } else {
                                 auto observation = std::make_shared<ObstacleObservation>(ObstacleObservation{
@@ -364,8 +411,13 @@ void ObstacleDetectionController::finished(std::uint64_t generation, std::shared
                 diagnostics_.background = BackgroundState::None;
                 problem_ = QStringLiteral("background capture failed: %1").arg(QString::fromStdString(result->error));
             }
+        } else if (result->mismatched) {
+            ++diagnostics_.mismatched;
+            problem_ = QString::fromStdString(result->error);
         } else if (result->observation) {
             latest_ = std::move(result->observation);
+            diagnostics_.robotMasks = std::move(result->robotMasks);
+            diagnostics_.robotMaskedCells = result->robotMaskedCells;
             foreground_ = std::move(result->foreground);
             diagnostics_.counts = latest_->counts;
             diagnostics_.segmentation = result->segmentation;
@@ -433,6 +485,7 @@ void ObstacleDetectionController::describe()
             status_ += QStringLiteral(" Grey frames: shadows cannot be told from obstacles.");
         if (!d.placement.empty())
             status_ += QStringLiteral(" Reference placement: %1").arg(QString::fromStdString(d.placement));
+        status_ += robotMaskSummary(d.robotMasks, d.robotMaskedCells);
     }
 }
 

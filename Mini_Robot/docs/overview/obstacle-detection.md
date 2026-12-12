@@ -16,6 +16,12 @@ The [temporal filter](#temporal-persistence-95a) lives in
 [ObstacleTracker.hpp](../../src/tracking/ObstacleTracker.hpp)
 (`micro_robot_obstacle_tracking`), with its published cell types in
 [DetectedOccupancy.hpp](../../src/world/DetectedOccupancy.hpp).
+[Robot masks and keep-outs](#robot-masking-and-keep-outs-320) live in
+[RobotMasking.hpp](../../src/tracking/RobotMasking.hpp) (same target),
+[RobotKeepOuts.hpp](../../src/planning/RobotKeepOuts.hpp) (`micro_robot_planning`),
+[RobotBody.hpp](../../src/world/RobotBody.hpp), the desktop
+[RobotKeepOutController](../../src/app/RobotKeepOutController.hpp) and its
+[panel](../../src/ui/RobotKeepOutPanel.hpp).
 
 #94 extracts obstacle evidence from the overhead or oblique camera without deep
 learning. It produces **sensor-neutral metric cell evidence** on the planning
@@ -23,9 +29,10 @@ grid and derives world polygons from confirmed cells. It does **not** change the
 world model or the planning maps. Turning evidence into persistent obstacles is
 #95: its exact hysteresis filter (95a) exists and is tested, but it is not yet
 wired into the desktop, the world model or the planning maps (revisions, records
-and detector states are 95b, replanning and the UI are 95c). Full robot masking
-and keep-outs are #320. With detection off (the default) planning uses manual
-obstacles only.
+and detector states are 95b, replanning and the UI are 95c). #320 masks robots
+from the frames they are measured in and keeps uncertainty-aware keep-out discs
+around other robots; nothing consumes those discs yet. With detection off (the
+default) planning uses manual obstacles only.
 
 ## Controlled-arena assumptions and reference method
 
@@ -38,7 +45,7 @@ validated on the physical arena yet (see [validation](#validation)).
 | A matte, non-specular tabletop under stable diffuse indoor light, without moving cast shadows. | The difference to the background is the only signal. Soft shadows are tolerated by the higher luma threshold; strong shadows, glare or a light change beyond the gain band need a new background. |
 | **Explicit empty-table reference.** The operator removes every obstacle and robot, then presses **Capture empty table**. | The reference never adapts on its own, so an obstacle that stays still is never absorbed. A capture with something on the table makes that object invisible until the next capture. |
 | Obstacles rest on the table and differ from it in brightness or (colour frames) chroma by more than the thresholds, and cover at least `min_blob_pixels` connected pixels. | Smaller or same-coloured objects are not detected; enter them as manual obstacles. |
-| Robots carry their AprilTag and are measured in the same camera frame. | Their cells are masked; see [robot masking](#robot-masking). |
+| Robots carry their AprilTag and are measured in the same camera frame; a robot fits inside a cylinder of the configured radius about its pose reference point and the configured height. | Their silhouettes are masked; see [robot masking](#robot-masking-and-keep-outs-320). |
 | Tall objects seen obliquely occupy their projected silhouette on the table. | The silhouette contains the footprint and the area hidden behind it, which is conservative. Low overhangs facing the camera are not; enter them manually. |
 
 The reference method is the **explicit empty-table background difference**:
@@ -52,7 +59,7 @@ VisionController (AprilTag + metric batch, ~30 Hz)
         └─ ObstacleDetectionController (own worker, newest pair, every period_ms)
              ├─ BackgroundDifferenceDetector  → foreground PixelMask   (camera pixels)
              ├─ CellLabelMap (cached)         → pixel → grid cell      (camera pixels)
-             ├─ robot masking from the batch  → Masked cells
+             ├─ robot masks (batch + tracked poses copied on the owner thread) → Masked cells
              └─ buildCellEvidence             → ObstacleObservation    (metric cells only)
 ```
 
@@ -125,19 +132,13 @@ its own.
 
 ### Robot masking
 
-Cells whose box can touch a disc of `robot_mask_radius_m` around a robot
-measured **in the same frame's batch** are `Masked`: they carry no evidence
-either way, so a robot never becomes a static obstacle and its cells are never
-certified free. The pairing is exact: a batch whose sequence or capture time
-differs from the frame is rejected and counted. The batch is the one
-`VisionController` publishes, before the tracker's localization quality gates,
-so a robot whose measurement the tracker later rejects is still masked (the
-conservative choice).
-
-This is the approximate ground-disc fallback. A tall robot seen obliquely can
-project beyond the disc, and a robot whose tag is missed in a frame is not
-masked; height-aware silhouettes, the missed-tag fallback and keep-outs are
-#320.
+Robot cells are `Masked`: they carry no evidence either way, so a robot never
+becomes a static obstacle and its cells are never certified free. The pairing is
+exact: a batch whose sequence or capture time differs from the frame is rejected
+and counted. The batch is the one `VisionController` publishes, before the
+tracker's localization quality gates, so a robot whose measurement the tracker
+later rejects is still masked (the conservative choice). How the masks are built
+is described under [robot masking and keep-outs](#robot-masking-and-keep-outs-320).
 
 ### Worker, generations and diagnostics (94c)
 
@@ -227,19 +228,173 @@ and rejects, with an explicit status and no state change:
 
 Each applied ingest reports how many cells changed state, tentative flag or
 masking, so a consumer can tell collision-relevant changes from metadata-only
-ones. `snapshot()` returns one coherent value copy of every cell. The tracker is
+ones. `verifiedFreeSince` (#320) publishes when a cell's current run of
+Free-only evidence began, once that run reaches `initFreeMisses` on a `Free`
+cell; any other evidence, `Masked` included, ends it. A `Free` state a robot
+kept while it hid the cell is therefore never mistaken for fresh evidence. `snapshot()` returns one coherent value copy of every cell. The tracker is
 owner-thread only, never writes the world model, never touches manual obstacles
 and never commands motion. Not in 95a: detector pipeline states, world-model
 revisions, obstacle records with IDs and contours, configuration keys (95b), path
 revalidation, replan requests and the UI (95c).
+
+## Robot masking and keep-outs (#320)
+
+Two separate mechanisms keep robots out of the static obstacle layer while
+keeping them in collision queries:
+
+- **Masks** hide robots from the camera evidence of the exact frame they were
+  captured in, so a moving robot never leaks into static detection.
+- **Keep-out discs** stand for every other robot in collision queries, including
+  robots whose tracking has degraded. They are analytic discs, never cells of
+  the static distance transform or the planning map.
+
+### Matched-frame masks
+
+`buildRobotMask` (pure, on the detection worker) builds one mask per frame:
+
+1. **Measured in this frame.** Every robot in the frame's own metric batch is
+   masked at its measured pose with no timing skew. The batch provenance and
+   every measurement must carry the frame's sequence, capture time, source and
+   world frame; otherwise the whole frame is skipped and counted as mismatched.
+   A batch that is not `Valid` (for example v5 placement unverified) masks no
+   measured robot.
+2. **Tag missed.** Every other registered robot falls back to its tracked pose
+   from the world model, copied on the owner thread when the frame is queued.
+   The pose must be in the frame's world frame (its provenance says so), not
+   invalidated, at most `max_mask_pose_skew_ms` from the capture time (either
+   direction) and not lost for `lost_robot_hold_ms` or longer. The mask then
+   grows by `min(v_max * skew, max_mask_motion_growth_m)`.
+3. **Anything else is not masked**: no tracked pose, invalidated tracking, a pose
+   from another frame, an excess skew, or a robot lost beyond the hold. Such a
+   robot shows up as hit evidence (tentative, then confirmed if it stays), so the
+   masker can never hide a real obstacle behind a robot it cannot place. Its
+   keep-out disc stays in force regardless.
+
+**Silhouettes.** The table plane is `z = 0`. With v4 extrinsics the camera
+centre `C` is known, and a point at height `z` above table point `q` lands on
+the table at `C + s (q - C)` with `s = C_z / (C_z - z)`. The robot cylinder
+(body radius `r` about its pose reference point, height
+`h = max(height_m, mount tag height)`) therefore projects inside the convex hull
+of its ground disc and its top disc scaled by `s(h)` about the camera foot.
+Both discs are dilated by `robot_mask_margin_m + localization_uncertainty_m +
+growth` (the top disc scaled by the same factor), and every cell whose box can
+touch the hull is masked. Without v4 extrinsics, or when the camera is not at
+least 1 mm above the robot top, the mask is the dilated ground disc and is
+flagged **approximate**: a tall robot seen obliquely can leak beyond it.
+
+**Unobserved semantics.** Masked cells reach the temporal filter as `Masked`
+evidence: they keep their state, both runs and their tentative flag, record
+`maskedSince`, and are never certified `Free`. A tentative hit next to (or
+under) the ego robot is not suppressed. Empty-table capture is required before
+detection, so cells start verified `Free` from real background frames before
+robots drive over them.
+
+### Keep-out discs
+
+`RobotKeepOutTracker` (owner thread, from detached `WorldSnapshot` robot
+states and the shared `evaluateTracking` rule) keeps one `KeepOutDisc` per
+robot, with `u = localization_uncertainty_m`:
+
+| Tracking | Radius | Centre |
+| --- | --- | --- |
+| Fresh / Stale | `r + u + min(v_max * age, keepout_max_growth_m)` | Tracked pose |
+| Lost, invalidated, or the pose disappeared | `r + u + keepout_max_growth_m` | Last pose, retained |
+
+Discs never contain the ego footprint or the safety margin: `CollisionChecker`
+adds `r_ego + safety_margin_m` once, so a segment is clear exactly at
+`r_ego + m + R_j`. `discsFor(ego)` leaves the ego robot out.
+
+**Workspace binding.** Discs belong to one workspace: the world model's frame
+ID and its bounds.
+- **Another frame or other bounds** drops them, reported as `FrameChanged`, just
+  as `WorldModel` drops the poses. A pose naming another frame is never trusted.
+- **Losing the frame without a new one** (calibration becomes unavailable) does
+  not drop them. They are suspended: still retained and counted as lost, but
+  `discsFor()` returns none while no frame is installed, and the panel says they
+  are kept until that frame returns.
+- **When the same frame returns with the same bounds**, they resume. The world
+  model cleared every pose on reinstalling the frame, so each retained disc
+  becomes lost at its last pose. It then leaves only by recovery, operator
+  removal or verified coverage, never by the calibration gap itself.
+
+The radius is taken about the pose reference point (the axle/body centre
+for v4 measurements with a mount, the tag centre otherwise), so `radius_m` must
+contain the chassis turning about that point. The provisional 36 mm covers the
+50 × 51 mm case turning about its centre; a reference 8 mm off the case centre
+needs a larger, measured radius (#238).
+
+**Release.** Elapsed time alone never releases a lost disc. Only these do:
+
+- **Tracking recovery**: a newer tracked pose that is not lost.
+- **Operator removal**: **Release lost keep-out** in the Robot keep-outs panel,
+  after checking the table.
+- **Verified coverage**: a detected map that is `Valid` and current, of the
+  same workspace (frame ID and bounds) and grid, with an observation captured
+  after the loss, that covers the whole disc: the disc lies entirely inside the
+  workspace bounds, and every cell touching it is unmasked and either
+  `Confirmed` or `Free` with `verifiedFreeSince` and no tentative hit. A
+  stationary lost robot thus hands over to the obstacle layer once its cells
+  confirm, and a lifted robot is released once its cells are re-verified free.
+
+A released disc stays released: the world model keeps a lost robot's old pose,
+but only a newer pose creates a disc for that robot again. Partial, stale,
+masked, Unknown (`Unverified`/`Unobservable`), tentative, unverified-Free and
+manual-only coverage release nothing. Neither does a map whose bounds differ
+from the bound workspace's, even under the same frame ID and with occupancy and
+layout consistent with each other: it observes another workspace. A disc that
+crosses a table edge is partial coverage too: no cell observes the part beyond
+the edge, so a robot lost near the edge keeps its disc until recovery or
+operator removal, even when every cell on the table is verified. The detector
+pipeline state and the current detected map come from #95 (95b); until then the
+desktop supplies no coverage, so lost discs leave only by recovery or the
+operator.
+
+### Reference-arena assumptions and validated envelope
+
+The masks and keep-outs inherit the
+[controlled-arena assumptions](#controlled-arena-assumptions-and-reference-method)
+and add:
+
+- every robot fits in a cylinder of `radius_m` about its pose reference point
+  and `height_m` (or its v4 mount height, if larger) above the table;
+- a robot's pose is wrong by at most `localization_uncertainty_m` and it moves
+  no faster than `max_speed_m_per_s` (raised to `manual.maximum_linear_m_per_s`
+  when lower);
+- the camera centre is above every robot top (v4 extrinsics), or masks are
+  approximate;
+- registered robots carry their tags; an unregistered robot is masked only
+  while its tag is measured.
+
+The **validated fixture envelope** is synthetic only: the oblique v4 elevated
+fixture camera rendering a cylinder of 30 mm radius and 50 mm height (inside
+the default 36 mm radius and 50 mm height) moving 50 mm per frame on a matte table, measured exactly in each
+frame. Within it the calibrated mask lets no hit or ambiguous evidence through
+and nothing goes tentative or confirmed; the approximate ground disc leaks; a
+missed tag is covered within the skew and shows up beyond it. All values are
+provisional; nothing has run on the physical arena or recorded video (#96).
+
+### Diagnostics
+
+- The obstacle detection status line lists each robot's mask: measured in the
+  frame, tag missed with its pose age and motion growth, or why it was not
+  masked (with the pose age and tracking state), and warns **Robot mask
+  approximate** when a mask is the ground disc.
+- The **Robot keep-outs** panel lists every keep-out with its tracking state,
+  pose age, radius and motion allowance, marks the ego robot, says how long a
+  lost robot has been retained and where, and shows the latest releases with
+  their reason. Planning (#92) and the motion guard do not consume the discs yet.
 
 ## Configuration
 
 `[obstacle_detection]` in the [configuration file](configuration.md): `enabled`
 (default `false`), `period_ms`, `luma_threshold`, `chroma_threshold`,
 `min_blob_pixels`, `min_pixels_per_cell`, `min_hit_pixels`, `hit_fraction`,
-`free_fraction` and `robot_mask_radius_m`. All thresholds are **provisional
-bring-up values**; #96 measures them on recorded fixtures. The detection grid is
+`free_fraction`, and for robot masks `robot_mask_margin_m`,
+`max_mask_pose_skew_ms`, `max_mask_motion_growth_m` and `lost_robot_hold_ms`.
+The robot body comes from `[robot_footprint]`: `radius_m`, `height_m`,
+`localization_uncertainty_m`, `max_speed_m_per_s` and `keepout_max_growth_m`.
+All thresholds are **provisional bring-up values**; #96 measures them on
+recorded fixtures and #224/#238 measure the robot. The detection grid is
 the planning grid, so evidence and planning maps share one layout.
 
 ## Tests
@@ -258,7 +413,20 @@ the planning grid, so evidence and planning maps share one layout.
   opposite evidence, `Ambiguous` and `Masked` keeping the runs, masked cells never
   certified `Free`, `maskedSince`, `Unobservable`, tentative expiry by misses and
   by capture time and its retention while masked, every rejection leaving the state unchanged, transient noise
-  that never persists, an obstacle that clears on schedule, and identical replays.
+  that never persists, an obstacle that clears on schedule, identical replays and
+  verified Free runs across masking. The same suite covers robot masks: ground-disc
+  and calibrated silhouettes against an independent cylinder projection, batch and
+  measurement mismatches, missed tags within and beyond the skew, capped growth,
+  deterministic lost-tag transitions, unplaceable poses, masked cells in the filter,
+  a stale Free state under a lost robot that never releases its keep-out, and the
+  rendered oblique fixture (moving matched robot, approximate-disc leak, missed tag).
+- `micro_robot_planning_tests` (`core`): keep-out growth, retention, recovery,
+  operator removal, frame changes (another frame or other bounds drop, a
+  temporary frame loss suspends and the same workspace resumes), every release and non-release case of coverage,
+  a lost disc whose coverage never becomes valid, discs crossing each table edge
+  that are retained while a centred one is released, the margin counted once in
+  segment checks, a static map untouched by discs, and the footprint turning about
+  its reference point.
 - `micro_robot_calibration_tests` (`core`): the tabletop projector.
 - `micro_robot_calibration_detector_tests`: OpenCV batch remapping matches the
   single-point transforms.
@@ -271,13 +439,22 @@ the planning grid, so evidence and planning maps share one layout.
   masking, mismatched pairs, placement pass-through, throttling, newest-only
   replacement, discarded generations, a failed map rebuild for an incompatible
   size or source (no capture, reset or detection with the previous map, and
-  empty coverage), shutdown and the panel.
+  empty coverage), shutdown and the panel; a moving matched robot, a missed tag
+  masked from its tracked pose until it is too old, and a measurement from
+  another frame.
+- `RobotKeepOutControllerTest.*` in `micro_robot_tests` (`ui`): a moving robot, a
+  missing tag ageing into a lost disc, a lost disc whose coverage never becomes
+  valid until the operator releases it from the panel, recovery, a frame change,
+  a lost robot kept across a calibration loss and reactivation of the same
+  frame (and dropped by a different one), the ego robot, and configuration
+  defaults.
 
 ## Validation
 
 Only automated, synthetic and replay-free tests have run. **Not run:** detection
 on the physical arena, recorded-video replay fixtures, false-positive and
-false-negative rates, threshold measurement (#96) and manual X11/Wayland checks
-of the panel. The temporal filter is tested on synthetic evidence sequences
+false-negative rates, threshold measurement (#96), robot masking of a physical
+robot or on recorded replay, measured robot footprint, height and localization
+uncertainty (#224, #238), and manual X11/Wayland checks of the panels. The temporal filter is tested on synthetic evidence sequences
 only. Do not treat a detected cell as safe free space or as a validated obstacle
 until #95 and #96 are complete.

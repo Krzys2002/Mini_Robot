@@ -17,8 +17,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <mutex>
 
 namespace micro_robot {
@@ -69,10 +71,14 @@ MetricObservationBatchPtr batchFor(const Frame& frame, std::vector<WorldPoint2D>
     batch->provenance.sourceId = "camera-a";
     batch->provenance.frameSequence = frame.sequence;
     batch->provenance.observedAt = frame.capturedAt;
+    batch->provenance.frameId = overheadProfile().frameId;
     std::uint32_t id = 1;
-    for (const auto& robot : robots)
-        batch->measurements.push_back({RobotId{id++}, {robot.x, robot.y, Radians{0}}, frame.capturedAt,
-                                       frame.sequence, 20, {}});
+    for (const auto& robot : robots) {
+        MetricPoseMeasurement measurement{RobotId{id++}, {robot.x, robot.y, Radians{0}}, frame.capturedAt,
+                                          frame.sequence, 20, {}};
+        measurement.worldFrameId = overheadProfile().frameId;
+        batch->measurements.push_back(std::move(measurement));
+    }
     batch->placement = std::move(placement);
     return batch;
 }
@@ -163,7 +169,10 @@ ObstacleDetectionSettings enabledSettings(std::chrono::milliseconds period = 200
     ObstacleDetectionSettings settings;
     settings.enabled = true;
     settings.period = period;
-    settings.robotMaskRadius = Meters{0.03};
+    // A 20 mm body with a 5 mm margin and no uncertainty: a 25 mm ground disc.
+    settings.robotMask.body.radius = Meters{0.02};
+    settings.robotMask.body.localizationUncertainty = Meters{0.0};
+    settings.robotMask.margin = Meters{0.005};
     settings.grid = kGrid;
     return settings;
 }
@@ -321,6 +330,89 @@ TEST(ObstacleDetectionControllerTest, MasksRobotsOfTheSameFrameAndRejectsMismatc
     QApplication::processEvents();
     EXPECT_EQ(f.detection->diagnostics().mismatched, 1U);
     EXPECT_FALSE(f.detection->busy());
+}
+
+RobotState trackedRobot(RobotId id, double x, double y, Timestamp poseAt)
+{
+    TrackingMetadata tracking;
+    tracking.thresholds = {250ms, 1s};
+    MeasurementProvenance provenance;
+    provenance.frameId = overheadProfile().frameId;
+    tracking.provenance = provenance;
+    return RobotState{id, Timestamp{}, Pose2D{Meters{x}, Meters{y}, Radians{0}}, poseAt, tracking};
+}
+
+// Raw pixel of a table point in the overhead fixture.
+std::uint32_t columnOf(double x) { return static_cast<std::uint32_t>(std::lround((x + 0.125) / 0.00125)); }
+std::uint32_t rowOf(double y) { return static_cast<std::uint32_t>(std::lround((0.7 - y) / 0.001)); }
+
+TEST(ObstacleDetectionControllerTest, MasksAMovingMatchedRobotInEveryFrame)
+{
+    Fixture f;
+    ASSERT_TRUE(f.captureBackground());
+    for (std::size_t step = 0; step < 4; ++step) {
+        const double x = 0.325 + 0.1 * static_cast<double>(step), y = 0.325;
+        // The robot's foreground: a 20 px (25 x 20 mm) block around its pose.
+        f.detector->foreground = {{columnOf(x) - 10, rowOf(y) - 10, 20}};
+        f.feed(250ms, {{Meters{x}, Meters{y}}});
+        ASSERT_TRUE(until([&] { return f.observations.size() == step + 1; }));
+        const auto& observation = *f.observations.back();
+        EXPECT_EQ(observation.cells[cellAt(x, y)], CellEvidenceKind::Masked) << "step " << step;
+        EXPECT_EQ(observation.counts.hit, 0U) << "the moving robot never becomes evidence";
+        EXPECT_EQ(observation.counts.ambiguous, 0U);
+        const auto& masks = f.detection->diagnostics().robotMasks;
+        ASSERT_EQ(masks.size(), 1U);
+        EXPECT_EQ(masks.front().reason, RobotMaskReason::MatchedFrame);
+        EXPECT_TRUE(masks.front().approximate) << "homography-only calibration";
+    }
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("measured in this frame")));
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("Robot mask approximate")));
+}
+
+TEST(ObstacleDetectionControllerTest, AMissedTagFallsBackToTheTrackedPoseUntilItIsTooOld)
+{
+    Fixture f;
+    std::map<RobotId, RobotState> world;
+    f.detection->setRobotStateSource([&world] { return world; });
+    ASSERT_TRUE(f.captureBackground());
+    const double x = 0.525, y = 0.325;
+    f.detector->foreground = {{505, 360, 30}};
+    const auto seen = f.feed(200ms, {{Meters{x}, Meters{y}}});
+    ASSERT_TRUE(until([&] { return f.observations.size() == 1; }));
+    world.emplace(RobotId{1}, trackedRobot(RobotId{1}, x, y, seen->capturedAt));
+
+    // 200 ms later the tag is missed: the tracked pose masks it, grown by v_max * 200 ms.
+    f.feed(200ms);
+    ASSERT_TRUE(until([&] { return f.observations.size() == 2; }));
+    EXPECT_EQ(f.observations.back()->cells[cellAt(x, y)], CellEvidenceKind::Masked);
+    auto entry = f.detection->diagnostics().robotMasks.front();
+    EXPECT_EQ(entry.reason, RobotMaskReason::RecentPose);
+    EXPECT_EQ(entry.poseSkew, 200ms);
+    EXPECT_NEAR(entry.motionGrowth.value, kDefaultRobotMaxSpeedMetersPerSecond * 0.2, 1e-9);
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("tag missed, recent pose (200 ms old, +30 mm)")));
+
+    // 400 ms after the pose it exceeds the 250 ms skew: the robot is not hidden.
+    f.feed(200ms);
+    ASSERT_TRUE(until([&] { return f.observations.size() == 3; }));
+    EXPECT_EQ(f.observations.back()->cells[cellAt(x, y)], CellEvidenceKind::Hit);
+    entry = f.detection->diagnostics().robotMasks.front();
+    EXPECT_EQ(entry.reason, RobotMaskReason::SkewExceeded);
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("pose too old for this frame (400 ms, stale), not masked")));
+}
+
+TEST(ObstacleDetectionControllerTest, SkipsAFrameWhoseMeasurementBelongsToAnotherFrame)
+{
+    Fixture f;
+    ASSERT_TRUE(f.captureBackground());
+    const auto published = f.observations.size();
+    f.clock += 250ms;
+    const auto frame = frameAt(++f.sequence, f.clock);
+    auto batch = std::const_pointer_cast<MetricObservationBatch>(batchFor(*frame, {{Meters{0.5}, Meters{0.3}}}));
+    batch->measurements.front().frameSequence = frame->sequence - 1;
+    f.detection->receiveMatched(QStringLiteral("camera-a"), frame, batch);
+    ASSERT_TRUE(until([&] { return f.detection->diagnostics().mismatched == 1; }));
+    EXPECT_EQ(f.observations.size(), published);
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("another frame")));
 }
 
 TEST(ObstacleDetectionControllerTest, PreservesTheV5PlacementReportOfTheMatchedBatch)

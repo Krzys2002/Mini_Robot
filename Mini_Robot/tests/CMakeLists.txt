@@ -97,6 +97,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/ObstacleEditorTest.cpp
         ui/PlanningMapControllerTest.cpp
         ui/ObstacleDetectionControllerTest.cpp
+        ui/RobotKeepOutControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
@@ -240,10 +241,11 @@ target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
 micro_robot_target_defaults(micro_robot_obstacle_detection_tests)
 gtest_discover_tests(micro_robot_obstacle_detection_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
-# Exact temporal obstacle filter (#95 95a); Qt- and OpenCV-free.
-add_executable(micro_robot_obstacle_tracking_tests world/ObstacleTrackerTest.cpp)
+# Exact temporal obstacle filter (#95 95a) and matched-frame robot masking with
+# keep-out release (#320); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_tracking_tests world/ObstacleTrackerTest.cpp world/RobotMaskingTest.cpp)
 target_link_libraries(micro_robot_obstacle_tracking_tests PRIVATE
-    micro_robot_obstacle_tracking GTest::gtest_main)
+    micro_robot_obstacle_tracking micro_robot_planning micro_robot_tracking GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_obstacle_tracking_tests)
 gtest_discover_tests(micro_robot_obstacle_tracking_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
@@ -258,7 +260,7 @@ gtest_discover_tests(micro_robot_world_tests DISCOVERY_MODE PRE_TEST PROPERTIES 
 
 # Conservative clearance, collision queries and planning maps (#91); Qt-free.
 add_executable(micro_robot_planning_tests planning/ClearanceFieldTest.cpp planning/CollisionCheckerTest.cpp
-    planning/PlanningMapTest.cpp)
+    planning/PlanningMapTest.cpp planning/RobotKeepOutsTest.cpp)
 target_link_libraries(micro_robot_planning_tests PRIVATE micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_planning_tests)
 gtest_discover_tests(micro_robot_planning_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")

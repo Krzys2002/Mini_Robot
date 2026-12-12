@@ -1,8 +1,10 @@
 #pragma once
 
 #include "infrastructure/configuration/ApplicationConfig.hpp"
+#include "tracking/RobotMasking.hpp"
 #include "vision/BackgroundDifferenceDetector.hpp"
 #include "vision/CameraCellEvidence.hpp"
+#include "world/RobotState.hpp"
 
 #include <QObject>
 #include <QString>
@@ -10,9 +12,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace micro_robot {
 
@@ -21,17 +26,19 @@ struct ObstacleDetectionSettings {
     bool enabled{false};
     std::chrono::milliseconds period{kDefaultObstacleDetectionPeriod};
     CellEvidenceSettings evidence;
-    // Cells within this distance of a robot measured in the same frame are Masked.
-    Meters robotMaskRadius{kDefaultObstacleRobotMaskRadiusMeters};
+    // Matched-frame robot masks with the missed-tag fallback (#320).
+    RobotMaskSettings robotMask;
     // Must match the planning grid so evidence and maps share one layout.
     GridSpec grid;
 };
 
-// Empty when the period is positive, the evidence thresholds are valid and the
-// robot mask radius is finite and non-negative.
+// Empty when the period is positive and the evidence thresholds and robot mask
+// settings are valid.
 [[nodiscard]] std::string validateObstacleDetectionSettings(const ObstacleDetectionSettings& settings);
-// Converts the [obstacle_detection] configuration; `grid` is the planning grid.
-[[nodiscard]] ObstacleDetectionSettings obstacleDetectionSettings(const ObstacleDetectionConfig& config, GridSpec grid);
+// Converts the [obstacle_detection] configuration; `body` is the robot body model
+// shared with the keep-outs and `grid` the planning grid.
+[[nodiscard]] ObstacleDetectionSettings obstacleDetectionSettings(const ObstacleDetectionConfig& config,
+                                                                  const RobotBodyModel& body, GridSpec grid);
 [[nodiscard]] BackgroundDifferenceSettings backgroundDifferenceSettings(const ObstacleDetectionConfig& config);
 
 enum class BackgroundState : std::uint8_t {
@@ -56,8 +63,14 @@ struct ObstacleDetectionDiagnostics {
     std::uint64_t throttled{};                    // Skipped to keep the configured period.
     std::uint64_t replaced{};                     // Pending pair replaced by a newer one.
     std::uint64_t discarded{};                    // Results of an obsolete generation.
-    std::uint64_t mismatched{};                   // Frame and batch of different frames.
+    std::uint64_t mismatched{};                   // Frame and batch (or a measurement) of different frames.
+    std::vector<RobotMaskEntry> robotMasks;       // Per robot, for the latest observation.
+    std::size_t robotMaskedCells{};
 };
+
+// Value copies of the registered robots, read on the owner thread when a frame
+// is queued (WorldModel::snapshot().robots in the desktop).
+using RobotStateSource = std::function<std::map<RobotId, RobotState>()>;
 
 // Owner-thread service that turns matched (raw frame, metric batch) pairs from
 // VisionController into sensor-neutral ObstacleObservations (#94 94c).
@@ -70,8 +83,11 @@ struct ObstacleDetectionDiagnostics {
 //   the workspace calibration on the first frame of each source, size and
 //   calibration, then reused). Pixels and labels never leave it; observations
 //   carry metric cell evidence, identity, sequence, capture time and layout.
-// - Robots measured in the same frame's batch are masked (approximate ground
-//   disc). The batch, including its v5 placement report, rides along unchanged.
+// - Robots are masked from the same frame's batch, with the missed-tag fallback
+//   to their tracked poses (buildRobotMask, #320): height-aware with v4
+//   extrinsics, the approximate ground disc otherwise. Robot states are copied
+//   on the owner thread when a frame is queued; the worker never reads the world
+//   model. The batch, including its v5 placement report, rides along unchanged.
 // - Any change of source, image size, calibration or the enable switch starts a
 //   new input generation: queued pairs are dropped, in-flight results are
 //   discarded, the background is reset, and a null observation is published.
@@ -96,6 +112,9 @@ public:
     void setCalibration(std::optional<WorkspaceCalibrationProfile> profile);
     // Connect to VisionController::matchedFrameAvailable.
     void receiveMatched(const QString& sourceId, FramePtr frame, MetricObservationBatchPtr batch);
+    // Registered robots for the missed-tag fallback; without one only robots
+    // measured in the frame are masked.
+    void setRobotStateSource(RobotStateSource source) { robotStates_ = std::move(source); }
     // The next matched frame becomes the empty-table reference (operator action).
     // Ignored until a frame has bound the source. Retries a failed pixel-to-cell map once.
     // The previous result is withdrawn at once (a null observation is published)
@@ -129,6 +148,7 @@ private:
         FramePtr frame;
         MetricObservationBatchPtr batch;
         std::string sourceId;
+        std::map<RobotId, RobotState> robots; // Owner-thread copies for the robot mask.
     };
     struct Result;
 
@@ -142,6 +162,8 @@ private:
     std::shared_ptr<IObstacleDetector> detector_;          // Used on the worker only.
     std::shared_ptr<const ICalibrationUndistorter> undistorter_;
     std::shared_ptr<const WorkspaceCalibrationProfile> profile_;
+    RobotMaskCamera maskCamera_;
+    RobotStateSource robotStates_;
     std::shared_ptr<const OccupancyGridLayout> layout_;
     std::string calibrationRevision_;
     std::shared_ptr<const CellLabelMap> labels_;

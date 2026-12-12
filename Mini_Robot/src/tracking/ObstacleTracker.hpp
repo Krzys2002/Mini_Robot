@@ -98,6 +98,10 @@ struct CellFilterState {
     std::optional<Timestamp> lastHitAt{};
     std::optional<Timestamp> maskedSince{};
     bool tentative{};
+    // Run of Free observations with nothing else in between (Ambiguous and Masked
+    // end it too, unlike consecutiveMisses), and the capture time it began.
+    std::uint16_t uninterruptedMisses{};
+    std::optional<Timestamp> uninterruptedMissesSince{};
 
     [[nodiscard]] bool operator==(const CellFilterState&) const noexcept = default;
 };
@@ -115,6 +119,10 @@ struct CellFilterState {
 //   Masked       no evidence either (the cell is hidden, e.g. by a robot): state,
 //                runs and tentative flag are kept, and maskedSince records when
 //                the masking began. A masked cell is never certified Free.
+// Separately, verifiedFreeSince publishes when the current run of Free-only
+// evidence began, once that run reaches initFreeMisses on a Free cell; every
+// other evidence kind ends that run. A keep-out release (#320) therefore needs
+// fresh Free evidence after a robot stopped hiding the cell.
 //   Unobservable ends both runs. A non-confirmed cell becomes Unobservable (a Free
 //                cell loses its certification); a Confirmed cell stays Confirmed,
 //                since only misses clear an obstacle.
@@ -151,6 +159,7 @@ public:
 private:
     void applyEvidence(CellFilterState& cell, CellEvidenceKind evidence, Timestamp capturedAt) const noexcept;
     [[nodiscard]] bool isTentative(const CellFilterState& cell, Timestamp capturedAt) const noexcept;
+    [[nodiscard]] DetectedCell published(const CellFilterState& cell) const noexcept;
 
     ObstacleTrackerSettings settings_;
     std::optional<ObstacleEvidenceBinding> binding_;

@@ -90,36 +90,4 @@ std::optional<CellEvidence> buildCellEvidence(const CellLabelMap& labels, const 
     return evidence;
 }
 
-std::vector<std::uint8_t> robotFootprintSuppression(const OccupancyGridLayout& layout,
-                                                    const MetricObservationBatch& batch, Meters radius)
-{
-    std::vector<std::uint8_t> suppressed(layout.cellCount(), 0);
-    if (batch.status != MetricObservationStatus::Valid || !std::isfinite(radius.value) || radius.value < 0)
-        return suppressed;
-    // A cell can touch the disc when its centre is within radius + circumradius.
-    const double reach = radius.value + layout.circumradius().value;
-    const double cell = layout.cellSize().value;
-    const auto minimum = layout.bounds().minimum();
-    const auto columns = static_cast<long long>(layout.columns());
-    const auto rows = static_cast<long long>(layout.rows());
-    for (const auto& measurement : batch.measurements) {
-        const double x = measurement.pose.x.value, y = measurement.pose.y.value;
-        if (!std::isfinite(x) || !std::isfinite(y)) continue;
-        const auto firstColumn = std::max(0LL, static_cast<long long>(std::floor((x - reach - minimum.x.value) / cell)));
-        const auto lastColumn =
-            std::min(columns - 1, static_cast<long long>(std::floor((x + reach - minimum.x.value) / cell)));
-        const auto firstRow = std::max(0LL, static_cast<long long>(std::floor((y - reach - minimum.y.value) / cell)));
-        const auto lastRow = std::min(rows - 1, static_cast<long long>(std::floor((y + reach - minimum.y.value) / cell)));
-        for (auto row = firstRow; row <= lastRow; ++row) {
-            for (auto column = firstColumn; column <= lastColumn; ++column) {
-                const auto id = layout.cellAt(GridIndex{static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(row)});
-                if (!id) continue;
-                const auto centre = layout.centre(*id);
-                if (std::hypot(centre->x.value - x, centre->y.value - y) <= reach) suppressed[id->value()] = 1;
-            }
-        }
-    }
-    return suppressed;
-}
-
 } // namespace micro_robot

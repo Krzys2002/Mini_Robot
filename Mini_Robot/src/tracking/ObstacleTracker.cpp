@@ -49,11 +49,6 @@ constexpr std::uint16_t kCounterLimit = std::numeric_limits<std::uint16_t>::max(
     return counts;
 }
 
-[[nodiscard]] DetectedCell publishedCell(const CellFilterState& cell) noexcept
-{
-    return DetectedCell{cell.state, cell.tentative, cell.maskedSince};
-}
-
 } // namespace
 
 std::string validateObstacleTrackerSettings(const ObstacleTrackerSettings& settings)
@@ -160,7 +155,7 @@ ObstacleIngestResult ObstacleTracker::ingest(const ObstacleObservation& observat
     const auto capturedAt = observation.capturedAt;
     for (std::size_t index = 0; index < cells_.size(); ++index) {
         auto& cell = cells_[index];
-        const auto before = publishedCell(cell);
+        const auto before = published(cell);
         const auto evidence = observation.cells[index];
         applyEvidence(cell, evidence, capturedAt);
         // A masked cell keeps its whole state, the tentative flag included.
@@ -176,9 +171,24 @@ ObstacleIngestResult ObstacleTracker::ingest(const ObstacleObservation& observat
     return result;
 }
 
+DetectedCell ObstacleTracker::published(const CellFilterState& cell) const noexcept
+{
+    const bool verifiedFree =
+        cell.state == DetectedCellState::Free && cell.uninterruptedMisses >= settings_.initFreeMisses;
+    return DetectedCell{cell.state, cell.tentative, cell.maskedSince,
+                        verifiedFree ? cell.uninterruptedMissesSince : std::nullopt};
+}
+
 void ObstacleTracker::applyEvidence(CellFilterState& cell, CellEvidenceKind evidence,
                                     Timestamp capturedAt) const noexcept
 {
+    if (evidence == CellEvidenceKind::Free) {
+        if (cell.uninterruptedMisses == 0) cell.uninterruptedMissesSince = capturedAt;
+        cell.uninterruptedMisses = saturatingIncrement(cell.uninterruptedMisses);
+    } else {
+        cell.uninterruptedMisses = 0;
+        cell.uninterruptedMissesSince.reset();
+    }
     if (evidence == CellEvidenceKind::Masked) {
         // Hidden cell: no evidence either way, only the start of the masking run.
         if (!cell.maskedSince) cell.maskedSince = capturedAt;
@@ -231,7 +241,7 @@ std::optional<CellFilterState> ObstacleTracker::filterState(CellId cell) const
 std::optional<DetectedCell> ObstacleTracker::cell(CellId cell) const
 {
     if (!binding_ || cell.value() >= cells_.size()) return std::nullopt;
-    return publishedCell(cells_[cell.value()]);
+    return published(cells_[cell.value()]);
 }
 
 std::optional<DetectedOccupancy> ObstacleTracker::snapshot() const
@@ -240,7 +250,7 @@ std::optional<DetectedOccupancy> ObstacleTracker::snapshot() const
     DetectedOccupancy out{binding_->layout, {}, {}, appliedObservations_, lastAppliedAt_, lastFrameSequence_};
     out.cells.reserve(cells_.size());
     for (const auto& cell : cells_) {
-        out.cells.push_back(publishedCell(cell));
+        out.cells.push_back(published(cell));
         switch (cell.state) {
         case DetectedCellState::Unverified: ++out.counts.unverified; break;
         case DetectedCellState::Free: ++out.counts.free; break;

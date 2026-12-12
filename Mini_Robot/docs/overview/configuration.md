@@ -55,6 +55,10 @@ accepted. Every setting is optional.
 | `robot.id` | integer 0 to 4294967295 | `1` |
 | `robot_footprint.radius_m` | finite positive distance; the desktop also requires at most 0.5 m | `0.036` (provisional, [clearance](clearance.md#footprint)) |
 | `robot_footprint.safety_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
+| `robot_footprint.height_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional, [robot masking](obstacle-detection.md#robot-masking-and-keep-outs-320)) |
+| `robot_footprint.localization_uncertainty_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.005` (provisional, #224) |
+| `robot_footprint.max_speed_m_per_s` | finite positive speed; the desktop also requires at most 5 m/s and raises it to `manual.maximum_linear_m_per_s` when lower | `0.15` (provisional) |
+| `robot_footprint.keepout_max_growth_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional) |
 | `obstacle_detection.enabled` | boolean | `false` (manual obstacles only; [obstacle detection](obstacle-detection.md)) |
 | `obstacle_detection.period_ms` | integer 1 to 10000 | `200` |
 | `obstacle_detection.luma_threshold` | finite positive 8-bit difference | `40` (provisional) |
@@ -64,7 +68,10 @@ accepted. Every setting is optional.
 | `obstacle_detection.min_hit_pixels` | integer 1 to 4294967295 | `2` (provisional) |
 | `obstacle_detection.hit_fraction` | finite number in (0,1]; the desktop also requires it above `free_fraction` | `0.2` (provisional) |
 | `obstacle_detection.free_fraction` | finite number in [0,1) | `0.05` (provisional) |
-| `obstacle_detection.robot_mask_radius_m` | finite non-negative distance | `0.046` (provisional) |
+| `obstacle_detection.robot_mask_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
+| `obstacle_detection.max_mask_pose_skew_ms` | integer 0 to 10000 | `250` (provisional) |
+| `obstacle_detection.max_mask_motion_growth_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional) |
+| `obstacle_detection.lost_robot_hold_ms` | integer 0 to 600000 | `3000` (provisional) |
 | `camera.resolution` | `auto` (device default) or `<width>x<height>`, each 1 to 8192 (for example `1280x720`) | `auto` |
 | `simulation.update_interval_ms` | integer 1 to 10000 | `100` |
 | `simulation.camera_frame_interval_ms` | integer 1 to 10000 | `33` |

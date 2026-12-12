@@ -142,44 +142,6 @@ TEST(CameraCellEvidenceTest, ValidatesSettings)
     EXPECT_FALSE(validateCellEvidenceSettings({.freeFraction = -0.1}).empty());
 }
 
-TEST(CameraCellEvidenceTest, FootprintSuppressionCoversMeasuredRobotsOnly)
-{
-    const auto layout = test::gridLayout(WorkspaceBounds{Meters{0.5}, Meters{0.5}}, 0.01);
-    MetricObservationBatch batch;
-    batch.status = MetricObservationStatus::Valid;
-    batch.measurements.push_back(MetricPoseMeasurement{.robotId = RobotId{1},
-                                                       .pose = Pose2D{Meters{0.25}, Meters{0.25}, Radians{0}},
-                                                       .capturedAt = {},
-                                                       .frameSequence = 1,
-                                                       .minimumEdgePixels = 20,
-                                                       .decisionMargin = {}});
-
-    const auto suppressed = robotFootprintSuppression(layout, batch, Meters{0.03});
-    const auto at = [&](double x, double y) {
-        return suppressed[layout.cellAt(WorldPoint2D{Meters{x}, Meters{y}})->value()];
-    };
-    EXPECT_EQ(at(0.25, 0.25), 1);
-    EXPECT_EQ(at(0.275, 0.25), 1);
-    EXPECT_EQ(at(0.25, 0.215), 1);
-    EXPECT_EQ(at(0.30, 0.25), 0);
-    EXPECT_EQ(at(0.05, 0.05), 0);
-    // Every marked cell can touch the disc; every cell the disc touches is marked.
-    for (std::uint32_t id = 0; id < layout.cellCount(); ++id) {
-        const auto centre = *layout.centre(CellId{id});
-        const double distance = std::hypot(centre.x.value - 0.25, centre.y.value - 0.25);
-        if (distance <= 0.03) {
-            EXPECT_EQ(suppressed[id], 1);
-        }
-        if (suppressed[id]) {
-            EXPECT_LE(distance, 0.03 + layout.circumradius().value);
-        }
-    }
-
-    batch.status = MetricObservationStatus::PlacementDrift;
-    const auto none = robotFootprintSuppression(layout, batch, Meters{0.03});
-    EXPECT_EQ(std::count(none.begin(), none.end(), 1), 0);
-}
-
 TEST(CameraCellEvidenceTest, CalibrationRevisionIdentifiesTheProfile)
 {
     auto profile = test::homographyInput().profile;
