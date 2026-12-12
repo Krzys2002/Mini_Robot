@@ -24,6 +24,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <gtest/gtest.h>
 #include <array>
 #include <cmath>
@@ -715,6 +716,100 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_EQ(transport.commands.size(), commandCount);
 }
 
+TEST_F(LiveVisualControlTest, TuningPanelAppliesGainsAndCapsToTheNextRun)
+{
+    VisualControlPanel panel{visual};
+    panel.resize(550, 850);
+    panel.show();
+    auto* toggle = panel.findChild<QToolButton*>("visualTuningToggle");
+    auto* bearing = panel.findChild<QLineEdit*>("visualBearingGain");
+    auto* cap = panel.findChild<QLineEdit*>("visualAngularCap");
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTuning");
+    auto* restore = panel.findChild<QPushButton*>("restoreVisualTuning");
+    const auto* feedback = panel.findChild<QLabel*>("visualTuningStatus");
+    ASSERT_TRUE(toggle && bearing && cap && apply && restore && feedback);
+    toggle->click();
+    EXPECT_TRUE(bearing->isVisible());
+    EXPECT_EQ(bearing->text(), QStringLiteral("3"));
+    ASSERT_TRUE(visual.setTarget(.30, .05, 0));
+    run();
+    const double originalTurn = visual.lastCycle()->bounded->angularRadiansPerSecond;
+    EXPECT_FALSE(bearing->isEnabled());
+    EXPECT_FALSE(apply->isEnabled());
+    auto draft = visual.tuning();
+    draft.bearingGainPerSecond = 1.5;
+    EXPECT_FALSE(visual.applyTuning(draft).isEmpty());
+    visual.pause();
+    ASSERT_TRUE(bearing->isEnabled());
+
+    const auto stoppedCommands = transport.commands.size();
+    bearing->setText("0.5");
+    apply->click();
+    EXPECT_TRUE(feedback->text().contains("greater than forward gain"));
+    EXPECT_DOUBLE_EQ(visual.tuning().bearingGainPerSecond, 3.0);
+    bearing->setText("1.5");
+    cap->setText("0.3");
+    apply->click();
+    EXPECT_TRUE(feedback->text().contains("Tuning applied"));
+    EXPECT_EQ(transport.commands.size(), stoppedCommands);
+    EXPECT_FALSE(visual.running());
+    if (const auto path = qEnvironmentVariable("MICRO_ROBOT_VISUAL_TUNING_SCREENSHOT"); !path.isEmpty())
+        EXPECT_TRUE(panel.grab().save(path));
+    run();
+    EXPECT_NEAR(visual.lastCycle()->bounded->angularRadiansPerSecond, originalTurn / 2.0, 1e-12);
+    visual.pause();
+
+    transport.limits = RobotMotionLimits{0.1, 0.2, 200ms};
+    cap->setText("0.15");
+    apply->click();
+    run();
+    EXPECT_NEAR(visual.lastCycle()->bounded->angularRadiansPerSecond, .15, 1e-12);
+    visual.pause();
+    restore->click();
+    EXPECT_EQ(bearing->text(), QStringLiteral("3"));
+    EXPECT_TRUE(cap->text().isEmpty());
+    run();
+    EXPECT_NEAR(visual.lastCycle()->bounded->angularRadiansPerSecond, .2, 1e-12);
+}
+
+TEST_F(LiveVisualControlTest, BenchTuningCanDisableAndRestoreTheInPlaceMinimum)
+{
+    auto settings = simulationVisualSettings();
+    settings.loop.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
+    settings.loop.inPlaceAngularMinimumRadiansPerSecond = 2.5;
+    transport.limits = RobotMotionLimits{.2, 5.0, 200ms};
+    LiveVisualController bench{desktop, world, robots, settings, {}, [&] { return now; }};
+    bench.setInput("camera-a", true);
+    auto batch = std::make_shared<MetricObservationBatch>();
+    batch->status = MetricObservationStatus::Valid;
+    batch->measurements.push_back({RobotId{1}, {}, now, sequence, 20, {}});
+    bench.receiveMeasurements(batch);
+    ASSERT_TRUE(bench.setTarget(0, 0, .2));
+    ASSERT_TRUE(bench.start());
+    ASSERT_TRUE(bench.lastCycle()->bounded);
+    EXPECT_DOUBLE_EQ(bench.lastCycle()->bounded->angularRadiansPerSecond, 2.5);
+    bench.pause();
+
+    VisualControlPanel panel{bench};
+    auto* linear = panel.findChild<QLineEdit*>("visualBenchLinearMinimum");
+    auto* angular = panel.findChild<QLineEdit*>("visualBenchAngularMinimum");
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTuning");
+    auto* restore = panel.findChild<QPushButton*>("restoreVisualTuning");
+    ASSERT_TRUE(linear && angular && apply && restore);
+    EXPECT_EQ(linear->text(), QStringLiteral("0.06"));
+    EXPECT_EQ(angular->text(), QStringLiteral("2.5"));
+    angular->setText("0");
+    apply->click();
+    ASSERT_TRUE(bench.start());
+    ASSERT_TRUE(bench.lastCycle()->bounded);
+    EXPECT_NEAR(bench.lastCycle()->bounded->angularRadiansPerSecond, .4, 1e-12);
+    bench.pause();
+    restore->click();
+    ASSERT_TRUE(bench.start());
+    ASSERT_TRUE(bench.lastCycle()->bounded);
+    EXPECT_DOUBLE_EQ(bench.lastCycle()->bounded->angularRadiansPerSecond, 2.5);
+}
+
 TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackingLossOrArrival)
 {
     const auto profile = calibratedPathProfile();
@@ -728,7 +823,14 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     auto* follow = panel.findChild<QPushButton*>("followVisualPath");
     auto* pause = panel.findChild<QPushButton*>("pauseVisualControl");
     auto* start = panel.findChild<QPushButton*>("startVisualControl");
-    ASSERT_TRUE(overlay && follow && pause && start);
+    auto* tuning = panel.findChild<QToolButton*>("visualTuningToggle");
+    auto* lookahead = panel.findChild<QLineEdit*>("visualPathLookahead");
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTuning");
+    ASSERT_TRUE(overlay && follow && pause && start && tuning && lookahead && apply);
+    tuning->click();
+    lookahead->setText("0.03");
+    apply->click();
+    tuning->click();
     panel.presentPreview("camera-a", debugPreview(PixelFormat::Gray8,
         profile.intrinsics.width, profile.intrinsics.height, now));
     QApplication::processEvents();
@@ -783,6 +885,8 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     }
     ASSERT_TRUE(visual.followingPath());
     EXPECT_TRUE(visual.description().contains("Path progress"));
+    ASSERT_TRUE(visual.pathAimPoint());
+    EXPECT_NEAR(std::hypot(visual.pathAimPoint()->x.value - .10, visual.pathAimPoint()->y.value - .05), .03, 1e-5);
     for (int step = 0; step < 25 && visual.running(); ++step) {
         now += 50ms;
         sample(.25, .12, 1.2);
@@ -1126,6 +1230,9 @@ TEST_F(LiveVisualControlTest, ControllerFaultNeedsExplicitAcknowledgementBeforeR
     visual.refresh();
     EXPECT_FALSE(visual.running());
     EXPECT_EQ(visual.operationalState(), ControlOperationalState::Fault);
+    auto tuning = visual.tuning();
+    tuning.maximumAngularRadiansPerSecond = .2;
+    EXPECT_TRUE(visual.applyTuning(tuning).isEmpty());
     EXPECT_FALSE(visual.start());
     EXPECT_FALSE(panel.findChild<QPushButton*>("startVisualControl")->isEnabled());
     EXPECT_FALSE(acknowledge->isEnabled());

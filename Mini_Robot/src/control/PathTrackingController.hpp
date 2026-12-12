@@ -12,10 +12,11 @@ namespace micro_robot {
 // first waypoint, advances in drawing order, and stops at the last waypoint.
 class PathTrackingController final : public IController {
 public:
-    static constexpr double LookaheadMeters = 0.06;
+    static constexpr double DefaultLookaheadMeters = 0.06;
     static constexpr double MinimumSegmentMeters = 0.001;
 
-    explicit PathTrackingController(GoalPointControllerConfig config);
+    explicit PathTrackingController(GoalPointControllerConfig config,
+                                    Meters lookahead = Meters{DefaultLookaheadMeters});
     [[nodiscard]] bool setPath(std::span<const WorldPoint2D> points, const WorkspaceBounds& bounds);
     [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
     [[nodiscard]] bool arrived() const noexcept { return arrived_; }
@@ -37,6 +38,7 @@ private:
     void updateProgress(WorldPoint2D position, double lookahead);
 
     GoalPointController pointController_;
+    Meters lookahead_;
     std::vector<Knot> path_;
     double progress_{};
     bool approachingStart_{true};

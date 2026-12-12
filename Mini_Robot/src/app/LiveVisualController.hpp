@@ -34,6 +34,19 @@ struct LiveVisualSettings {
     static LiveVisualSettings fromApplication(const ApplicationConfig& config);
 };
 
+struct VisualControllerTuning {
+    double positionGainPerSecond;
+    double bearingGainPerSecond;
+    double finalHeadingGainPerSecond;
+    double turnInPlaceRadians;
+    double pathLookaheadMeters;
+    std::optional<double> maximumLinearMetersPerSecond;
+    std::optional<double> maximumAngularRadiansPerSecond;
+    // Available for the bench options enabled at launch. Zero disables a minimum.
+    std::optional<double> benchLinearMinimumMetersPerSecond;
+    std::optional<double> benchAngularMinimumRadiansPerSecond;
+};
+
 // Same-owner-thread application coordinator. Consumes accepted metric metadata,
 // never images. WorldModel remains authoritative; explicit Start is always needed.
 // Desktop/manager/world, optional trace callback and experiment writer outlive this object.
@@ -63,6 +76,9 @@ public:
     [[nodiscard]] bool canAcknowledgeControllerFault() const;
     [[nodiscard]] QString description() const { return description_; }
     [[nodiscard]] QString commandDescription() const;
+    [[nodiscard]] const VisualControllerTuning& tuning() const { return tuning_; }
+    // Apply for the next explicit run. A nonempty error leaves the settings unchanged.
+    [[nodiscard]] QString applyTuning(const VisualControllerTuning& tuning);
     [[nodiscard]] std::optional<ControlCycle> lastCycle() const;
     [[nodiscard]] QString workspaceCalibrationRevision() const;
     [[nodiscard]] QString imageSource() const { return source_; }
@@ -114,12 +130,13 @@ private:
     void publish();
     [[nodiscard]] bool motionEnabledForSelection() const;
     bool ready() const;
-    void applyVelocityLimits(); // Rebuilds policy/loop when the effective caps changed.
+    void prepareControllerForRun();
     DesktopController& desktop_;
     WorldModel& world_;
     RobotManager& robots_;
     LiveVisualSettings settings_;
     VelocityLimits baseLimits_; // Caps from the settings, before any robot bound.
+    VisualControllerTuning tuning_;
     GoalPointController policy_;
     std::optional<PathTrackingController> pathController_;
     std::optional<VisualPathScope> pathScope_;

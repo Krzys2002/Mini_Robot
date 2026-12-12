@@ -61,10 +61,11 @@ TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTra
     ASSERT_TRUE(controller.setPath(sketch, bounds));
     Pose2D pose{Meters{.20}, Meters{.25}, Radians{0}};
     ASSERT_EQ(tracker.observe(id, pose, now, now), TrackerUpdate::Applied);
+    constexpr double inPlaceMinimum = 1.2;
     ControlLoop loop{id, world, robots, controller,
         {period, 100ms, 80ms, config.maximumLinearMetersPerSecond, config.maximumAngularRadiansPerSecond,
-            LinearVelocityStep{.01, .20}, 1.5}, [&] { return now; }};
-    ASSERT_TRUE(loop.setTarget(controller.destination(), VelocityShaping::Proportional));
+            LinearVelocityMinimum{.01, .20}, inPlaceMinimum}, [&] { return now; }};
+    ASSERT_TRUE(loop.setTarget(controller.destination(), VelocityShaping::InPlaceBenchMinimumOnly));
     ASSERT_TRUE(loop.start());
     bool movedAndTurned = false;
     double previousProgress = 0.0;
@@ -80,7 +81,10 @@ TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTra
         const auto command = std::get<VelocityCommand>(sent->payload);
         ASSERT_TRUE(cycle.requested);
         EXPECT_DOUBLE_EQ(command.linearMetersPerSecond, cycle.requested->linearMetersPerSecond);
-        EXPECT_DOUBLE_EQ(command.angularRadiansPerSecond, cycle.requested->angularRadiansPerSecond);
+        const double requestedTurn = cycle.requested->angularRadiansPerSecond;
+        const double expectedTurn = command.linearMetersPerSecond == 0.0 && requestedTurn != 0.0
+            ? std::copysign(std::max(std::abs(requestedTurn), inPlaceMinimum), requestedTurn) : requestedTurn;
+        EXPECT_DOUBLE_EQ(command.angularRadiansPerSecond, expectedTurn);
         EXPECT_GE(controller.progressMeters(), previousProgress);
         previousProgress = controller.progressMeters();
         movedAndTurned |= command.linearMetersPerSecond > 0.0 && std::abs(command.angularRadiansPerSecond) > .05;

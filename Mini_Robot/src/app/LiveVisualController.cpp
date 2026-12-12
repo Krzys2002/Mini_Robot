@@ -130,7 +130,13 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
     LiveVisualSettings settings, Trace trace, ControlLoop::Clock clock, QObject* parent,
     ControlTraceWriter* experimentWriter)
     : QObject(parent), desktop_(desktop), world_(world), robots_(robots), settings_(settings),
-      baseLimits_{settings.loop.maximumLinearMetersPerSecond, settings.loop.maximumAngularRadiansPerSecond}, policy_(settings.goal),
+      baseLimits_{settings.loop.maximumLinearMetersPerSecond, settings.loop.maximumAngularRadiansPerSecond},
+      tuning_{settings.goal.positionGainPerSecond, settings.goal.bearingGainPerSecond, settings.goal.finalHeadingGainPerSecond,
+          settings.goal.turnInPlaceAngle.value, PathTrackingController::DefaultLookaheadMeters, {}, {},
+          settings.loop.linearVelocityMinimum ? std::optional{settings.loop.linearVelocityMinimum->minimumMetersPerSecond}
+                                              : std::nullopt,
+          settings.loop.inPlaceAngularMinimumRadiansPerSecond},
+      policy_(settings.goal),
       trace_(std::move(trace)), experimentWriter_(experimentWriter), clock_(std::move(clock)), selected_(desktop.selectedRobot())
 {
     if (!clock_) throw std::invalid_argument("Visual control requires a clock");
@@ -383,7 +389,39 @@ bool LiveVisualController::pathScopeMatches(const VisualPathScope& scope) const
         && world_.workspaceFrameId() == scope.frameId && !scope.calibrationRevision.isEmpty()
         && scope.calibrationRevision == workspaceCalibrationRevision();
 }
-void LiveVisualController::applyVelocityLimits()
+QString LiveVisualController::applyTuning(const VisualControllerTuning& tuning)
+{
+    if (running()) return QStringLiteral("Pause visual control before applying tuning.");
+    const auto positive = [](double value) { return std::isfinite(value) && value > 0.0; };
+    if (!positive(tuning.positionGainPerSecond) || !positive(tuning.bearingGainPerSecond)
+        || !positive(tuning.finalHeadingGainPerSecond))
+        return QStringLiteral("Enter positive, finite controller gains.");
+    if (tuning.bearingGainPerSecond <= tuning.positionGainPerSecond)
+        return QStringLiteral("Bearing gain must be greater than forward gain.");
+    if (!positive(tuning.turnInPlaceRadians) || tuning.turnInPlaceRadians > std::numbers::pi / 2.0)
+        return QStringLiteral("The turn-in-place angle must be greater than zero and at most 90°.");
+    if (!positive(tuning.pathLookaheadMeters))
+        return QStringLiteral("Enter a positive, finite path lookahead.");
+    if ((tuning.maximumLinearMetersPerSecond && !positive(*tuning.maximumLinearMetersPerSecond))
+        || (tuning.maximumAngularRadiansPerSecond && !positive(*tuning.maximumAngularRadiansPerSecond)))
+        return QStringLiteral("Enter positive speed limits or leave them blank.");
+
+    const auto& linear = settings_.loop.linearVelocityMinimum;
+    const auto& angular = settings_.loop.inPlaceAngularMinimumRadiansPerSecond;
+    if (linear.has_value() != tuning.benchLinearMinimumMetersPerSecond.has_value()
+        || angular.has_value() != tuning.benchAngularMinimumRadiansPerSecond.has_value())
+        return QStringLiteral("Bench minimums are available through the bench options enabled at launch.");
+    if (const auto minimum = tuning.benchLinearMinimumMetersPerSecond; minimum && *minimum != 0.0
+        && (!positive(*minimum) || *minimum <= linear->thresholdMetersPerSecond))
+        return QStringLiteral("Set the linear minimum to zero or above %1 m/s.").arg(linear->thresholdMetersPerSecond);
+    if (const auto minimum = tuning.benchAngularMinimumRadiansPerSecond; minimum && *minimum != 0.0 && !positive(*minimum))
+        return QStringLiteral("Enter zero or a positive, finite minimum in-place turn speed.");
+
+    tuning_ = tuning;
+    return {};
+}
+
+void LiveVisualController::prepareControllerForRun()
 {
     const auto advertised = robots_.motionLimits(selected_);
     VelocityLimits limits = baseLimits_;
@@ -394,15 +432,33 @@ void LiveVisualController::applyVelocityLimits()
             settings_.followAdvertisedAngularLimit ? std::nullopt : std::optional{baseLimits_.maximumAngularRadiansPerSecond},
             advertised).limits();
     }
-    if (limits.maximumLinearMetersPerSecond == settings_.loop.maximumLinearMetersPerSecond
-        && limits.maximumAngularRadiansPerSecond == settings_.loop.maximumAngularRadiansPerSecond)
-        return;
-    settings_.loop.maximumLinearMetersPerSecond = settings_.goal.maximumLinearMetersPerSecond
-        = limits.maximumLinearMetersPerSecond;
-    settings_.loop.maximumAngularRadiansPerSecond = settings_.goal.maximumAngularRadiansPerSecond
-        = limits.maximumAngularRadiansPerSecond;
-    loop_.reset(); // Holds the policy and loop caps; rebuilt by start().
+    // The operator's visual limits can lower the launch and advertised limits.
+    auto loopConfig = settings_.loop;
+    loopConfig.maximumLinearMetersPerSecond = std::min(limits.maximumLinearMetersPerSecond,
+        tuning_.maximumLinearMetersPerSecond.value_or(limits.maximumLinearMetersPerSecond));
+    loopConfig.maximumAngularRadiansPerSecond = std::min(limits.maximumAngularRadiansPerSecond,
+        tuning_.maximumAngularRadiansPerSecond.value_or(limits.maximumAngularRadiansPerSecond));
+    if (const double value = tuning_.benchLinearMinimumMetersPerSecond.value_or(0.0); value > 0.0)
+        loopConfig.linearVelocityMinimum->minimumMetersPerSecond = value;
+    else
+        loopConfig.linearVelocityMinimum.reset();
+    if (const auto value = tuning_.benchAngularMinimumRadiansPerSecond; value && *value > 0.0)
+        loopConfig.inPlaceAngularMinimumRadiansPerSecond = value;
+    else
+        loopConfig.inPlaceAngularMinimumRadiansPerSecond.reset();
+
+    settings_.goal.positionGainPerSecond = tuning_.positionGainPerSecond;
+    settings_.goal.bearingGainPerSecond = tuning_.bearingGainPerSecond;
+    settings_.goal.finalHeadingGainPerSecond = tuning_.finalHeadingGainPerSecond;
+    settings_.goal.turnInPlaceAngle = Radians{tuning_.turnInPlaceRadians};
+    settings_.goal.maximumLinearMetersPerSecond = loopConfig.maximumLinearMetersPerSecond;
+    settings_.goal.maximumAngularRadiansPerSecond = loopConfig.maximumAngularRadiansPerSecond;
     policy_ = GoalPointController{settings_.goal};
+    if (!loop_ || loop_->config() != loopConfig) {
+        // Start checks for a latched fault before reaching this preparation.
+        loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, static_cast<IController&>(*this),
+            loopConfig, clock_, [this] { return nextSequence_++; });
+    }
 }
 bool LiveVisualController::checkStart(bool readyToStart)
 {
@@ -429,11 +485,10 @@ bool LiveVisualController::start()
     if (running()) return !followingPath();
     if (!checkStart(ready())) return false;
     scheduler_.reset();
-    applyVelocityLimits();
+    prepareControllerForRun();
     pathController_.reset();
     pathScope_.reset();
-    policy_.reset();
-    return startRun(*target_, VelocityShaping::ConfiguredBenchSteps);
+    return startRun(*target_, VelocityShaping::ConfiguredBenchMinimums);
 }
 bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const VisualPathScope& scope)
 {
@@ -441,15 +496,15 @@ bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const
     const auto bounds = world_.workspaceBounds();
     if (!checkStart(bounds && pathScopeMatches(scope) && readyForMotion())) return false;
     scheduler_.reset();
-    applyVelocityLimits();
-    PathTrackingController path{settings_.goal};
+    prepareControllerForRun();
+    PathTrackingController path{settings_.goal, Meters{tuning_.pathLookaheadMeters}};
     if (!path.setPath(points, *bounds)) {
         status_ = QStringLiteral("Draw a path with at least two distinct points inside the active workspace");
         publish(); return false;
     }
     pathScope_ = scope;
     pathController_ = std::move(path);
-    return startRun(pathController_->destination(), VelocityShaping::Proportional);
+    return startRun(pathController_->destination(), VelocityShaping::InPlaceBenchMinimumOnly);
 }
 std::optional<VelocityCommand> LiveVisualController::calculate(const ControlInput& input)
 {
@@ -458,10 +513,7 @@ std::optional<VelocityCommand> LiveVisualController::calculate(const ControlInpu
 bool LiveVisualController::startRun(Pose2D target, VelocityShaping shaping)
 {
     desktop_.cancelManualDrive();
-    if (!loop_) loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, static_cast<IController&>(*this),
-        settings_.loop, clock_,
-        [this] { return nextSequence_++; });
-    if (!loop_->setTarget(target, shaping) || !loop_->start()) { publish(); return false; }
+    if (!loop_ || !loop_->setTarget(target, shaping) || !loop_->start()) { publish(); return false; }
     desktop_.setExternalControlActive(true);
     scheduler_ = std::make_unique<QtControlLoopScheduler>(*loop_);
     connect(scheduler_.get(), &QtControlLoopScheduler::cycleCompleted, this, &LiveVisualController::afterCycle);
@@ -585,6 +637,7 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
     runId_ = QStringLiteral("control-%1-robot-%2-%3")
         .arg(QDateTime::currentMSecsSinceEpoch()).arg(selected_.value()).arg(nextRun_++).toStdString();
     const auto& goal = policy_.config();
+    const auto& loopConfig = loop_->config();
     QJsonObject header{
         {"type", QStringLiteral("run_start")}, {"schema_version", 1}, {"run_id", QString::fromStdString(runId_)},
         {"robot_id", static_cast<int>(selected_.value())}, {"source", source_},
@@ -594,11 +647,11 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         {"coordinate_units", QStringLiteral("metres; radians")},
         {"controller", pathController_ ? QStringLiteral("path_tracking") : QStringLiteral("goal_point")},
         {"target_x_m", target.x.value}, {"target_y_m", target.y.value}, {"target_heading_rad", target.heading.value},
-        {"control_period_ms", static_cast<qint64>(settings_.loop.period.count())},
-        {"command_validity_ms", static_cast<qint64>(settings_.loop.commandValidity.count())},
-        {"maximum_observation_age_ns", QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(settings_.loop.maximumObservationAge).count())},
-        {"maximum_linear_m_s", settings_.loop.maximumLinearMetersPerSecond},
-        {"maximum_angular_rad_s", settings_.loop.maximumAngularRadiansPerSecond},
+        {"control_period_ms", static_cast<qint64>(loopConfig.period.count())},
+        {"command_validity_ms", static_cast<qint64>(loopConfig.commandValidity.count())},
+        {"maximum_observation_age_ns", QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(loopConfig.maximumObservationAge).count())},
+        {"maximum_linear_m_s", loopConfig.maximumLinearMetersPerSecond},
+        {"maximum_angular_rad_s", loopConfig.maximumAngularRadiansPerSecond},
         {"position_gain_per_s", goal.positionGainPerSecond},
         {"bearing_gain_per_s", goal.bearingGainPerSecond},
         {"final_heading_gain_per_s", goal.finalHeadingGainPerSecond},
@@ -611,12 +664,18 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         header.insert("path_length_m", pathController_->lengthMeters());
         header.insert("path_lookahead_m", pathController_->lookaheadMeters());
     }
-    if (const auto& step = settings_.loop.linearVelocityStep; !pathController_ && step) {
-        header.insert("linear_step_threshold_m_s", step->thresholdMetersPerSecond);
-        header.insert("linear_step_speed_m_s", step->speedMetersPerSecond);
+    const auto linearMinimum = pathController_ ? std::nullopt : loopConfig.linearVelocityMinimum;
+    const auto angularMinimum = loopConfig.inPlaceAngularMinimumRadiansPerSecond;
+    if (linearMinimum) {
+        header.insert("linear_step_threshold_m_s", linearMinimum->thresholdMetersPerSecond);
+        header.insert("linear_step_speed_m_s", linearMinimum->minimumMetersPerSecond);
     }
-    if (const auto step = settings_.loop.angularStepRadiansPerSecond; !pathController_ && step)
-        header.insert("angular_step_speed_rad_s", *step);
+    if (angularMinimum) {
+        header.insert("angular_step_speed_rad_s", *angularMinimum);
+        header.insert("angular_step_in_place_only", true);
+    }
+    if (linearMinimum || angularMinimum)
+        header.insert("bench_velocity_shaping", QStringLiteral("minimum"));
     const auto fileName = runId_ + ".jsonl";
     runExportPath_ = experimentWriter_->beginRun(fileName, QJsonDocument(header).toJson(QJsonDocument::Compact).toStdString());
     experimentActive_ = runExportPath_.has_value();

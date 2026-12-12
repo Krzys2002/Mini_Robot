@@ -20,7 +20,7 @@ edits are disabled while running. Launch, target editing, fresh data, reconnect
 and E-stop clear all require an explicit Start before motion can resume.
 
 The command readout shows the controller's linear and angular output, the
-velocity request after caps and any enabled bench steps, and the latest cycle's
+velocity request after any enabled bench minimums and caps, and the latest cycle's
 velocity and Stop submission results. Request numbers are desktop command
 sequences. A submitted request still has unconfirmed delivery.
 
@@ -32,21 +32,20 @@ velocity limits in addition to the normal readiness checks. A plain `--ble`
 launch disables visual motion. Manual BLE control retains its separate limits
 and acceptance requirements.
 
-For the bench experiment, add `--ble-visual-linear-step` to that launch.
-A linear request with magnitude strictly above 0.01 m/s becomes
-0.10 m/s in the requested direction, subject to the effective velocity caps.
-The step also applies on approach to the target, so compare overshoot with a
-proportional run. The controller still commands zero linear speed for
-turns in place and stopping. The run export records the configured step,
-the original requested speed and the final submitted speed.
+Add `--ble-visual-linear-step` to enable a linear minimum of 0.06 m/s for
+point-goal control. Requests with magnitude above 0.01 m/s and below the
+minimum are raised in the requested direction. Zero and requests at or below
+the threshold keep their value. All requests remain subject to velocity caps.
 
-For fixed turn commands, add `--ble-visual-angular-step`. Any nonzero turn
-request becomes 5 rad/s in the requested direction, bounded by the effective
-angular limit. Straight commands keep zero angular speed. The step also
-applies during final heading alignment and is recorded in the run export.
+Add `--ble-visual-angular-step` to enable a 2.5 rad/s angular minimum for
+in-place turns. It applies only when the controller requests zero linear
+speed and a nonzero turn rate. It applies to both point and path runs.
+Requests above either minimum keep their magnitude before final limits.
+The run export records the configured minimums, the original requests and
+the final submitted speeds.
 
 CLion's **Micro Robot Desktop (Robot 9 Bench)** run configuration uses both
-steps with the [bench settings](../../config/robot-9-visual-bench.ini). Enable
+minimums with the [bench settings](../../config/robot-9-visual-bench.ini). Enable
 BLE in the Debug CMake profile with `-DMICRO_ROBOT_BUILD_BLE=ON`.
 
 Start requires fresh accepted measurement provenance matching the authoritative
@@ -124,14 +123,14 @@ Select **Follow path** after finishing a drawing with at least two distinct
 waypoints. The robot approaches the first waypoint, then follows the path in
 drawing order using camera-based pose feedback and pure pursuit. The panel
 shows distance along the path and marks the current lookahead point in the
-preview. The controller aims up to 6 cm ahead and shortens its lookahead on
+preview. The controller aims up to 6 cm ahead by default and shortens its lookahead on
 short drawings. At the final waypoint it stops within the configured position
 tolerance. The separate point-goal heading field applies to point control.
 
-Path following uses proportional forward and turn requests so the velocity
-ratio follows the curve. The configured and advertised velocity caps and the
-usual tracking, session and Stop checks apply. The optional fixed BLE bench
-steps apply to point-goal runs. **Pause** stops the current run and keeps the
+Path following uses proportional forward and turn requests while moving so the
+velocity ratio follows the curve. The configured and advertised velocity caps
+and the usual tracking, session and Stop checks apply. The linear bench
+minimum applies to point-goal runs. **Pause** stops the current run and keeps the
 drawing. Selecting **Follow path** again starts at the first waypoint. The
 simulation and supervised BLE launch rules above apply to both modes.
 
@@ -154,12 +153,32 @@ Manager safety faults and E-stop remain controlled by their existing manager
 recovery path. When the selected robot changes, the old loop is stopped and
 discarded so its paused/fault state cannot label the new robot.
 
+## Tune the controller
+
+Open **Controller tuning** in the visual control panel. Pause the run before
+editing. Use **Apply tuning** to set the values for the next explicit Start or
+Follow path. The current drawing and target stay available. **Restore startup
+values** restores the values loaded for this process.
+
+| Setting | Effect |
+| --- | --- |
+| Forward gain | Forward speed response to distance error |
+| Bearing gain | Turn response to bearing error during point approaches and in-place path turns |
+| Final heading gain | Turn response during final heading alignment for a point goal |
+| Turn-in-place angle | Bearing error in degrees above which the robot rotates with zero forward speed |
+| Path lookahead | Distance ahead on the sketch used to steer |
+| Forward and turn speed caps | Additional visual-control limits bounded by the launch and advertised limits. Blank uses those limits. |
+| Bench minimums | Available when enabled at launch. Enter zero to disable the selected minimum for the next run. |
+
+Tuning is kept for the current desktop session. Run exports record the gains,
+effective velocity caps, applicable bench minimums and effective path lookahead.
+
 ## Composition, settings and teardown
 
 `main.cpp` constructs the [goal policy](goal-point-controller.md),
 [scheduler](supervisory-control.md), accepted-measurement bridge and panel.
-Simulation and `--ble` use the same RobotManager path, but only simulation enables
-live visual command submission. The post-ingestion
+Simulation and supervised BLE visual runs use the same RobotManager path.
+The post-ingestion
 connection uses visual control as its QObject context, preventing late vision
 shutdown callbacks from accessing a destroyed consumer.
 

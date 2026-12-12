@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace micro_robot {
@@ -20,9 +21,11 @@ Pose2D asPointGoal(WorldPoint2D point)
 }
 }
 
-PathTrackingController::PathTrackingController(GoalPointControllerConfig config)
-    : pointController_(positionOnly(config))
+PathTrackingController::PathTrackingController(GoalPointControllerConfig config, Meters lookahead)
+    : pointController_(positionOnly(config)), lookahead_(lookahead)
 {
+    if (!std::isfinite(lookahead.value) || lookahead.value <= 0.0)
+        throw std::invalid_argument("Path lookahead must be positive and finite");
 }
 
 bool PathTrackingController::setPath(std::span<const WorldPoint2D> points, const WorkspaceBounds& bounds)
@@ -59,7 +62,7 @@ Pose2D PathTrackingController::destination() const noexcept
 double PathTrackingController::lookaheadMeters() const noexcept
 {
     constexpr double ShortPathLookaheadFraction = 0.25;
-    return std::min(LookaheadMeters, lengthMeters() * ShortPathLookaheadFraction);
+    return std::min(lookahead_.value, lengthMeters() * ShortPathLookaheadFraction);
 }
 
 std::size_t PathTrackingController::segmentAt(double distance) const

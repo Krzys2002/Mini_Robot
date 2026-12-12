@@ -48,8 +48,8 @@
 
 namespace {
 
-constexpr micro_robot::LinearVelocityStep benchLinearVelocityStep{0.01, 0.10};
-constexpr double benchAngularStepRadiansPerSecond = 5.0;
+constexpr micro_robot::LinearVelocityMinimum benchLinearVelocityMinimum{0.01, 0.06};
+constexpr double benchInPlaceAngularMinimumRadiansPerSecond = 2.5;
 
 std::filesystem::path toPath(const QString& path)
 {
@@ -90,12 +90,14 @@ int main(int argc, char* argv[])
         QStringLiteral("Permit supervised visual control for one physically validated BLE robot."),
         QStringLiteral("robot-id")};
     arguments.addOption(bleVisualControlOption);
-    const QCommandLineOption bleVisualLinearStepOption{QStringLiteral("ble-visual-linear-step"),
-        QStringLiteral("In a BLE visual bench session, set linear requests above 0.01 m/s in magnitude to 0.10 m/s before final limits.")};
-    arguments.addOption(bleVisualLinearStepOption);
-    const QCommandLineOption bleVisualAngularStepOption{QStringLiteral("ble-visual-angular-step"),
-        QStringLiteral("In a BLE visual bench session, set nonzero angular requests to ±5 rad/s before final limits.")};
-    arguments.addOption(bleVisualAngularStepOption);
+    const QCommandLineOption bleVisualLinearMinimumOption{QStringLiteral("ble-visual-linear-step"),
+        QStringLiteral("In a BLE visual bench session, raise linear requests above %1 m/s in magnitude to at least %2 m/s before final limits.")
+            .arg(benchLinearVelocityMinimum.thresholdMetersPerSecond).arg(benchLinearVelocityMinimum.minimumMetersPerSecond)};
+    arguments.addOption(bleVisualLinearMinimumOption);
+    const QCommandLineOption bleVisualAngularMinimumOption{QStringLiteral("ble-visual-angular-step"),
+        QStringLiteral("In a BLE visual bench session, use a minimum magnitude of %1 rad/s for in-place turns before final limits.")
+            .arg(benchInPlaceAngularMinimumRadiansPerSecond)};
+    arguments.addOption(bleVisualAngularMinimumOption);
     const QCommandLineOption exitAfterStartupOption{QStringLiteral("exit-after-startup"),
         QStringLiteral("Close the window once startup completes and exit through the normal "
                        "shutdown path (automated startup checks).")};
@@ -113,10 +115,10 @@ int main(int argc, char* argv[])
         }
         benchRobot = RobotId{robotId};
     }
-    const bool useBenchLinearStep = arguments.isSet(bleVisualLinearStepOption);
-    const bool useBenchAngularStep = arguments.isSet(bleVisualAngularStepOption);
-    if ((useBenchLinearStep || useBenchAngularStep) && !benchRobot) {
-        std::cerr << "BLE visual velocity steps require --ble-visual-control <robot-id>.\n";
+    const bool useBenchLinearMinimum = arguments.isSet(bleVisualLinearMinimumOption);
+    const bool useBenchAngularMinimum = arguments.isSet(bleVisualAngularMinimumOption);
+    if ((useBenchLinearMinimum || useBenchAngularMinimum) && !benchRobot) {
+        std::cerr << "BLE visual velocity minimums require --ble-visual-control <robot-id>.\n";
         return 2;
     }
 
@@ -246,13 +248,13 @@ int main(int argc, char* argv[])
     auto visualSettings = LiveVisualSettings::fromApplication(config);
     visualSettings.motionEnabled = simulation != nullptr;
     visualSettings.benchRobot = benchRobot;
-    if (useBenchLinearStep) {
-        visualSettings.loop.linearVelocityStep = benchLinearVelocityStep;
-        appLog.info("Operator enabled the bench linear velocity step", *benchRobot);
+    if (useBenchLinearMinimum) {
+        visualSettings.loop.linearVelocityMinimum = benchLinearVelocityMinimum;
+        appLog.info("Operator enabled the bench linear velocity minimum", *benchRobot);
     }
-    if (useBenchAngularStep) {
-        visualSettings.loop.angularStepRadiansPerSecond = benchAngularStepRadiansPerSecond;
-        appLog.info("Operator enabled the 5 rad/s bench angular velocity step", *benchRobot);
+    if (useBenchAngularMinimum) {
+        visualSettings.loop.inPlaceAngularMinimumRadiansPerSecond = benchInPlaceAngularMinimumRadiansPerSecond;
+        appLog.info("Operator enabled the bench angular velocity minimum for in-place turns", *benchRobot);
     }
     if (benchRobot)
         appLog.info("Operator enabled supervised BLE visual control", *benchRobot);
