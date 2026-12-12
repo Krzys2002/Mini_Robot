@@ -230,6 +230,9 @@ std::vector<KeepOutReleaseEvent> RobotKeepOutTracker::releaseCovered(const KeepO
     if (!coverage.detectorValid || !coverage.layout || !coverage.occupancy || !bound_
         || coverage.frameId != workspace_->frameId || !coverage.occupancy->lastObservationAt)
         return released;
+    // A map with the same frame ID but other bounds observes another workspace,
+    // even when its occupancy and layout agree with each other.
+    if (workspace_->bounds && !(coverage.layout->bounds() == *workspace_->bounds)) return released;
     for (auto it = keepOuts_.begin(); it != keepOuts_.end();) {
         const auto& keepOut = it->second;
         // The evidence must come from an observation after the robot was lost.

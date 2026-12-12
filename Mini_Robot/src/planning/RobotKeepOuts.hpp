@@ -73,6 +73,8 @@ struct KeepOutCoverage {
     // True only while the detector pipeline is Valid and the map current. ManualOnly,
     // WarmUp, Stale and InvalidCalibration maps never release anything.
     bool detectorValid{};
+    // When the tracker's workspace has known bounds, layout->bounds() must equal
+    // them: a map with the same frame ID but other bounds observes another workspace.
     std::shared_ptr<const OccupancyGridLayout> layout;
     std::shared_ptr<const DetectedOccupancy> occupancy; // Must be bound to `layout`.
 };
@@ -89,10 +91,11 @@ struct KeepOutCoverage {
 // never releases a lost disc. Only these do:
 //   - recovery: a newer tracked pose that is not Lost;
 //   - remove(): explicit operator removal;
-//   - releaseCovered(): a Valid, current detected map in the same world frame,
-//     observed after the loss, that covers the whole disc: the disc lies inside
-//     the workspace bounds, and every cell touching it is unmasked and either
-//     Confirmed or Free with verified Free evidence and no tentative hit.
+//   - releaseCovered(): a Valid, current detected map of the same workspace
+//     (frame ID and, when known, its bounds), observed after the loss, that
+//     covers the whole disc: the disc lies inside the workspace bounds, and
+//     every cell touching it is unmasked and either Confirmed or Free with
+//     verified Free evidence and no tentative hit.
 //     Partial (including a disc crossing a table edge), stale, masked, Unknown
 //     (Unverified/Unobservable) and manual-only coverage release nothing.
 // A released lost disc stays released: the world model keeps the lost robot's
@@ -127,6 +130,8 @@ public:
     std::vector<KeepOutReleaseEvent> update(const std::map<RobotId, RobotState>& robots, Timestamp now);
 
     // Releases each lost keep-out the coverage fully verifies (see the class comment).
+    // Coverage of another frame, or of bounds other than the workspace's known
+    // bounds, releases nothing.
     std::vector<KeepOutReleaseEvent> releaseCovered(const KeepOutCoverage& coverage);
 
     // Explicit operator removal of a lost keep-out. False when the robot has none.

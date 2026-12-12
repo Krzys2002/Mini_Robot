@@ -328,23 +328,26 @@ needs a larger, measured radius (#238).
 - **Tracking recovery**: a newer tracked pose that is not lost.
 - **Operator removal**: **Release lost keep-out** in the Robot keep-outs panel,
   after checking the table.
-- **Verified coverage**: a detected map that is `Valid` and current, in the
-  same world frame and grid, with an observation captured after the loss, that
-  covers the whole disc: the disc lies entirely inside the workspace bounds, and
-  every cell touching it is unmasked and either `Confirmed` or `Free` with
-  `verifiedFreeSince` and no tentative hit. A stationary lost robot thus
-  hands over to the obstacle layer once its cells confirm, and a lifted robot is
-  released once its cells are re-verified free.
+- **Verified coverage**: a detected map that is `Valid` and current, of the
+  same workspace (frame ID and bounds) and grid, with an observation captured
+  after the loss, that covers the whole disc: the disc lies entirely inside the
+  workspace bounds, and every cell touching it is unmasked and either
+  `Confirmed` or `Free` with `verifiedFreeSince` and no tentative hit. A
+  stationary lost robot thus hands over to the obstacle layer once its cells
+  confirm, and a lifted robot is released once its cells are re-verified free.
 
 A released disc stays released: the world model keeps a lost robot's old pose,
 but only a newer pose creates a disc for that robot again. Partial, stale,
 masked, Unknown (`Unverified`/`Unobservable`), tentative, unverified-Free and
-manual-only coverage release nothing. A disc that crosses a table edge is
-partial coverage too: no cell observes the part beyond the edge, so a robot
-lost near the edge keeps its disc until recovery or operator removal, even when
-every cell on the table is verified. The detector pipeline
-state and the current detected map come from #95 (95b); until then the desktop
-supplies no coverage, so lost discs leave only by recovery or the operator.
+manual-only coverage release nothing. Neither does a map whose bounds differ
+from the bound workspace's, even under the same frame ID and with occupancy and
+layout consistent with each other: it observes another workspace. A disc that
+crosses a table edge is partial coverage too: no cell observes the part beyond
+the edge, so a robot lost near the edge keeps its disc until recovery or
+operator removal, even when every cell on the table is verified. The detector
+pipeline state and the current detected map come from #95 (95b); until then the
+desktop supplies no coverage, so lost discs leave only by recovery or the
+operator.
 
 ### Reference-arena assumptions and validated envelope
 
