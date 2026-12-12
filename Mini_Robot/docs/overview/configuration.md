@@ -12,13 +12,15 @@ common types, camera API value types, and logging. It builds and is tested with
 ## Ownership and module access
 
 `ApplicationConfig` is a plain struct of typed sections (`logging`, `robot`,
-`camera`, `manual`, `tracking`, `visualControl`, `simulation`). Member initializers
+`robotFootprint`, `camera`, `manual`, `tracking`, `visualControl`, `simulation`). Member initializers
 are the built-in defaults. The composition
 root ([main.cpp](../../src/app/main.cpp)) loads one instance at startup and
 injects the individual values that each module needs, for example the robot ID
 into `DesktopController`, the capture settings into the live camera factory, the
-frame interval into `FakeCameraConfig`, and the telemetry interval into
-`SimulationTransportConfig`. There
+frame interval into `FakeCameraConfig`, the telemetry interval into
+`SimulationTransportConfig`, and the robot footprint into `PlanningMapController`
+(falling back to the defaults with a warning when it exceeds the planning
+limits). There
 is no global settings object; modules do not read files or know key names, and
 no GUI widget stores settings. All file keys are mapped to typed fields in one
 table in `ConfigLoader.cpp`.
@@ -51,6 +53,8 @@ accepted. Every setting is optional.
 | `logging.file_path` | UTF-8 path; empty selects the [default log location](logging.md#desktop-application) | empty |
 | `logging.control_run_directory` | UTF-8 path; empty selects the per-user `control-runs` directory | empty |
 | `robot.id` | integer 0 to 4294967295 | `1` |
+| `robot_footprint.radius_m` | finite positive distance; the desktop also requires at most 0.5 m | `0.036` (provisional, [clearance](clearance.md#footprint)) |
+| `robot_footprint.safety_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
 | `camera.resolution` | `auto` (device default) or `<width>x<height>`, each 1 to 8192 (for example `1280x720`) | `auto` |
 | `simulation.update_interval_ms` | integer 1 to 10000 | `100` |
 | `simulation.camera_frame_interval_ms` | integer 1 to 10000 | `33` |

@@ -178,11 +178,12 @@ target_link_libraries(micro_robot_world PUBLIC micro_robot_common)
 micro_robot_target_defaults(micro_robot_world)
 micro_robot_platform_boundary(micro_robot_world)
 
-# Metric path geometry, clearance and collision queries; independent of Qt, camera and motion.
+# Metric path geometry, clearance, collision queries and planning maps; independent of Qt, camera and motion.
 add_library(micro_robot_planning STATIC
     planning/MetricPath.hpp planning/MetricPath.cpp
     planning/ClearanceField.hpp planning/ClearanceField.cpp
-    planning/CollisionChecker.hpp planning/CollisionChecker.cpp)
+    planning/CollisionChecker.hpp planning/CollisionChecker.cpp
+    planning/PlanningMap.hpp planning/PlanningMap.cpp)
 target_link_libraries(micro_robot_planning PUBLIC micro_robot_world)
 micro_robot_target_defaults(micro_robot_planning)
 micro_robot_platform_boundary(micro_robot_planning)
@@ -331,12 +332,15 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/CameraSelectionController.cpp
         app/ObstacleEditorController.hpp
         app/ObstacleEditorController.cpp
+        app/PlanningMapController.hpp
+        app/PlanningMapController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC
         micro_robot_camera_api micro_robot_camera_selection micro_robot_transport_api
         micro_robot_world micro_robot_logging micro_robot_calibration micro_robot_vision_api
-        micro_robot_vision_observation micro_robot_robot_manager micro_robot_tracking micro_robot_control_loop Qt6::Core
+        micro_robot_vision_observation micro_robot_robot_manager micro_robot_tracking micro_robot_control_loop
+        micro_robot_planning Qt6::Core
     )
     micro_robot_target_defaults(micro_robot_desktop_controller)
     # Application adapters use Qt Core only; device backends stay in adapter targets.

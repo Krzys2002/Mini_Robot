@@ -65,6 +65,14 @@ bool applyPositiveDouble(std::string_view text, double& destination)
     return true;
 }
 
+bool applyNonNegativeDouble(std::string_view text, double& destination)
+{
+    const auto value = parseDouble(text);
+    if (!value || *value < 0.0) return false;
+    destination = *value;
+    return true;
+}
+
 std::optional<milliseconds> parseMilliseconds(std::string_view text, milliseconds min, milliseconds max)
 {
     const auto value = parseInteger<std::int64_t>(text);
@@ -183,6 +191,12 @@ const std::array settings{
             return value.has_value();
         },
         [](const ApplicationConfig& config) { return std::string{config.visualControl.alignFinalHeading ? "true" : "false"}; }},
+    Setting{"robot_footprint.radius_m", "a finite positive distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.robotFootprint.radiusMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.radiusMeters); }},
+    Setting{"robot_footprint.safety_margin_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.safetyMarginMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.safetyMarginMeters); }},
     Setting{"logging.level", "one of debug, info, warning, error",
         [](std::string_view value, ApplicationConfig& config) {
             const auto level = parseLogLevel(value);

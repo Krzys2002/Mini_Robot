@@ -20,6 +20,8 @@ class CameraSelectionController;
 class DesktopController;
 class LiveVisualController;
 class ObstacleEditorController;
+class ObstacleEditorPanel;
+class PlanningMapController;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -33,6 +35,10 @@ public:
     // obstacle-tool clicks on the calibrated preview to it.
     void bindVisualControl(LiveVisualController& control, VisionController& vision,
                            ObstacleEditorController* obstacles = nullptr);
+    // Offers the published planning map as a debug layer in the obstacle editor
+    // panel, whether that panel is added before or after this call. The maps must
+    // outlive the window.
+    void bindPlanningMaps(const PlanningMapController& maps);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);
@@ -57,6 +63,8 @@ private:
     QVBoxLayout* contentLayout_{};
     CalibrationWizard* calibrationWizard_{};
     VisionDebugDialog* visionDebug_{};
+    ObstacleEditorPanel* obstaclePanel_{};
+    const PlanningMapController* planningMaps_{};
     QPushButton* visionAction_{};
     QComboBox* cameraSelector_{};
     QLabel* selectedCamera_{};

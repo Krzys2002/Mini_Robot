@@ -1,4 +1,5 @@
 #include "app/ObstacleEditorController.hpp"
+#include "app/PlanningMapController.hpp"
 #include "ui/ObstacleEditorPanel.hpp"
 
 #include <QApplication>
@@ -459,8 +460,9 @@ TEST(ObstacleEditorPanelTest, OccupancyGridSelectorDrawsTheDebugLayerAndSurvives
     EXPECT_DOUBLE_EQ(f.editor->occupancyPreviewSpec()->cellSize.value, kDefaultGridCellSizeMeters);
     EXPECT_NE(summary->text().indexOf(QStringLiteral("unknown 0")), -1);
     const QImage after = view->grab().toImage();
-    // Occupied cells are tinted under the obstacle; free space is unchanged.
-    EXPECT_NE(pixelAt(before, pt(0.1, 0.05)), pixelAt(after, pt(0.1, 0.05)));
+    // Occupied cells are tinted under the obstacle; free space is unchanged. The
+    // sample avoids the obstacle ID drawn at the rectangle centre (0.1, 0.05).
+    EXPECT_NE(pixelAt(before, pt(0.0375, 0.0225)), pixelAt(after, pt(0.0375, 0.0225)));
     EXPECT_EQ(pixelAt(before, pt(-0.4, -0.3)), pixelAt(after, pt(-0.4, -0.3)));
 
     {
@@ -470,6 +472,92 @@ TEST(ObstacleEditorPanelTest, OccupancyGridSelectorDrawsTheDebugLayerAndSurvives
     grid->setCurrentIndex(0);
     EXPECT_FALSE(f.editor->occupancyPreview());
     EXPECT_NE(summary->text().indexOf(QStringLiteral("off")), -1);
+}
+
+TEST(ObstacleEditorPanelTest, PlanningMapLayerDrawsThePublishedBlockedAndInflatedCells)
+{
+    ObstacleEditorFixture f;
+    f.install("frame-A");
+    // 20 mm radius + 5 mm margin: cells within 25 mm of the obstacle are inflated.
+    PlanningMapController maps{GridSpec{Meters{kDefaultGridCellSizeMeters}, GridConnectivity::Eight},
+                               RobotFootprint{Meters{0.020}, Meters{0.005}}};
+    QObject::connect(f.editor.get(), &ObstacleEditorController::changed, &maps,
+                     [&] { maps.update(f.world.obstacles()); });
+    maps.update(f.world.obstacles());
+    const auto settled = [&] { return QTest::qWaitFor([&] { return !maps.busy() && !maps.pending(); }, 5000); };
+    f.rectangle(pt(0, 0), pt(0.2, 0.1));
+    ASSERT_TRUE(settled());
+    ASSERT_TRUE(maps.current());
+
+    ObstacleEditorPanel panel{*f.editor};
+    panel.resize(800, 600);
+    auto* layer = panel.findChild<QCheckBox*>("obstaclePlanningMapLayer");
+    auto* summary = panel.findChild<QLabel*>("obstaclePlanningMapSummary");
+    ASSERT_TRUE(layer && summary);
+    EXPECT_FALSE(layer->isEnabled()); // Nothing to show until maps are bound.
+    panel.bindPlanningMaps(maps);
+    EXPECT_TRUE(layer->isEnabled());
+    EXPECT_FALSE(layer->isChecked());
+    EXPECT_EQ(summary->text(), maps.status());
+
+    auto* view = panel.worldView();
+    const auto pixelAt = [&](const QImage& image, WorldPoint2D point) {
+        const auto mapped = view->worldToView(point);
+        EXPECT_TRUE(mapped);
+        return image.pixelColor((*mapped * image.devicePixelRatio()).toPoint());
+    };
+    // The obstacle ID is drawn at the rectangle centre (0.1, 0.05), so the
+    // blocked sample sits mid-cell in the interior, clear of the label and the
+    // outline stroke, and measures only the map tint whatever the font.
+    const WorldPoint2D inside = pt(0.0375, 0.0225), margin = pt(0.212, 0.05), far = pt(-0.4, -0.3);
+    const QImage before = view->grab().toImage();
+    EXPECT_EQ(pixelAt(before, margin), pixelAt(before, far));
+
+    layer->setChecked(true);
+    EXPECT_TRUE(view->showsPlanningMap());
+    QImage after = view->grab().toImage();
+    // Blocked cells and the inflation margin are tinted differently; free
+    // space beyond the footprint is unchanged.
+    EXPECT_NE(pixelAt(after, inside), pixelAt(before, inside));
+    EXPECT_NE(pixelAt(after, margin), pixelAt(after, far));
+    EXPECT_NE(pixelAt(after, margin), pixelAt(after, inside));
+    EXPECT_EQ(pixelAt(after, far), pixelAt(before, far));
+
+    // An edit makes the published map stale; the layer follows the rebuild.
+    // Its ID is drawn at the centre (-0.5, -0.32); sample the interior away from it.
+    f.rectangle(pt(-0.55, -0.36), pt(-0.45, -0.28));
+    EXPECT_FALSE(view->showsPlanningMap());
+    ASSERT_TRUE(settled());
+    EXPECT_TRUE(view->showsPlanningMap());
+    after = view->grab().toImage();
+    // Compare with the same draft drawn without the layer, so the obstacle's
+    // own fill cannot pass for the rebuilt map's blocked tint.
+    layer->setChecked(false);
+    const QImage draftOnly = view->grab().toImage();
+    layer->setChecked(true);
+    const WorldPoint2D added = pt(-0.5325, -0.3425);
+    EXPECT_NE(pixelAt(after, added), pixelAt(draftOnly, added));
+    EXPECT_NE(summary->text().indexOf(QStringLiteral("inflated for radius 20 mm + margin 5 mm")), -1)
+        << summary->text().toStdString();
+
+    // Losing the frame drops the map; the offline draft is drawn without it.
+    f.drop();
+    ASSERT_TRUE(settled());
+    EXPECT_FALSE(maps.current());
+    EXPECT_FALSE(view->showsPlanningMap());
+    EXPECT_NE(summary->text().indexOf(QStringLiteral("no workspace frame")), -1);
+    after = view->grab().toImage();
+    EXPECT_EQ(pixelAt(after, margin), pixelAt(after, far));
+
+    // Another frame's map is never drawn over this draft.
+    f.install("frame-B", kOtherTable);
+    ASSERT_TRUE(settled());
+    ASSERT_TRUE(maps.current());
+    EXPECT_FALSE(view->showsPlanningMap());
+    EXPECT_NE(summary->text().indexOf(QStringLiteral("Not drawn")), -1);
+
+    maps.shutdown();
+    EXPECT_TRUE(QTest::qWaitFor([&] { return maps.isStopped(); }, 5000));
 }
 
 } // namespace

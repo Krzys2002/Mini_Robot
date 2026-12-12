@@ -8,6 +8,7 @@
 #include "calibration/OpenCvWorkspaceHomographySolver.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
 #include "app/ObstacleEditorController.hpp"
+#include "app/PlanningMapController.hpp"
 #include "world/QtObstacleMapStore.hpp"
 #include "app/VisionController.hpp"
 #include "tracking/MetricTracking.hpp"
@@ -257,8 +258,21 @@ int main(int argc, char* argv[])
         QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).filePath(QStringLiteral("obstacles")))};
     QObject::connect(&controller, &DesktopController::workspaceFrameChanged,
                      &obstacles, &ObstacleEditorController::syncWithWorld);
+    // Immutable planning maps (#91) follow the obstacles WorldModel holds; the
+    // editor reports every frame sync and applied edit through changed().
+    RobotFootprint footprint{Meters{config.robotFootprint.radiusMeters},
+                             Meters{config.robotFootprint.safetyMarginMeters}};
+    if (validateRobotFootprint(footprint)) {
+        appLog.warning("Configured robot footprint exceeds the planning limits; using the provisional defaults");
+        footprint = {Meters{kDefaultRobotRadiusMeters}, Meters{kDefaultRobotSafetyMarginMeters}};
+    }
+    PlanningMapController planningMaps{GridSpec{}, footprint};
+    QObject::connect(&obstacles, &ObstacleEditorController::changed, &planningMaps,
+                     [&planningMaps, &world] { planningMaps.update(world.obstacles()); });
+    planningMaps.update(world.obstacles());
     MainWindow window{controller};
     window.bindVisualControl(visualControl, vision, &obstacles);
+    window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
@@ -278,7 +292,7 @@ int main(int argc, char* argv[])
     bool transportActive = false;
     const auto finishShutdown = [&] {
         if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()
-            && obstacles.isStopped()) application.quit();
+            && obstacles.isStopped() && planningMaps.isStopped()) application.quit();
     };
     QObject::connect(&controller, &DesktopController::cameraStatusChanged, &window,
                      [&](const QString&, bool active) {
@@ -297,6 +311,7 @@ int main(int argc, char* argv[])
         calibration.shutdown();
         workspace.shutdown();
         obstacles.shutdown();
+        planningMaps.shutdown();
         controller.shutdown();
         finishShutdown();
     });
@@ -305,6 +320,7 @@ int main(int argc, char* argv[])
     QObject::connect(&workspace, &WorkspaceCalibrationController::stopped, &window, finishShutdown);
     QObject::connect(&vision, &VisionController::stopped, &window, finishShutdown);
     QObject::connect(&obstacles, &ObstacleEditorController::stopped, &window, finishShutdown);
+    QObject::connect(&planningMaps, &PlanningMapController::stopped, &window, finishShutdown);
     QObject::connect(&simulationTimer, &QTimer::timeout, &window, [&] {
         const auto now = MonotonicClock::now();
         if (simulation) simulation->advanceTo(now);
