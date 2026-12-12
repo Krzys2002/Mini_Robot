@@ -78,6 +78,11 @@ void VisionOverlay::setPathOverlayVisible(bool visible)
     pathOverlayVisible_ = visible;
     update();
 }
+void VisionOverlay::setObstacleOverlay(std::vector<ObstacleOverlayShape> shapes)
+{
+    obstacleOverlay_ = std::move(shapes);
+    update();
+}
 QRectF VisionOverlay::imageRect() const
 {
     if (!preview_) return {};
@@ -115,6 +120,31 @@ void VisionOverlay::paintEvent(QPaintEvent*)
         static_cast<int>(frame.height), static_cast<qsizetype>(frame.strideBytes), format);
     painter.drawImage(imageRect(), image);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (!obstacleOverlay_.empty()) {
+        painter.save();
+        painter.setClipRect(imageRect());
+        for (const auto& shape : obstacleOverlay_) {
+            QPolygonF outline;
+            for (const auto& point : shape.outline) {
+                if (!std::isfinite(point.u) || !std::isfinite(point.v)) continue;
+                const auto mapped = imageToView(point);
+                if (std::isfinite(mapped.x()) && std::isfinite(mapped.y())) outline << mapped;
+            }
+            const QColor edge = !shape.closed ? QColor{80, 200, 255}
+                : shape.selected ? QColor{255, 200, 0} : QColor{255, 70, 40};
+            painter.setPen(QPen(edge, shape.selected ? 3 : 2));
+            if (shape.closed && outline.size() > 2) {
+                painter.setBrush(QColor{255, 70, 40, 70});
+                painter.drawPolygon(outline);
+            } else {
+                painter.setBrush(Qt::NoBrush);
+                if (outline.size() > 1) painter.drawPolyline(outline);
+                painter.setBrush(edge);
+                for (const auto& point : outline) painter.drawEllipse(point, 3, 3);
+            }
+        }
+        painter.restore();
+    }
     if (pathOverlayVisible_ && !pathOverlay_.empty()) {
         painter.save();
         painter.setClipRect(imageRect());

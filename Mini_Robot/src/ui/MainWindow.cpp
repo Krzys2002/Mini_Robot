@@ -1,5 +1,6 @@
 #include "ui/MainWindow.hpp"
 #include "ui/RobotControlPanel.hpp"
+#include "ui/ObstacleEditorPanel.hpp"
 #include "ui/VisualControlPanel.hpp"
 #include <QScrollArea>
 #include "ui/CalibrationWizard.hpp"
@@ -169,10 +170,12 @@ void MainWindow::bindVision(VisionController& vision)
     });
 }
 
-void MainWindow::bindVisualControl(LiveVisualController& control, VisionController& vision)
+void MainWindow::bindVisualControl(LiveVisualController& control, VisionController& vision,
+                                   ObstacleEditorController* obstacles)
 {
-    auto* panel = new VisualControlPanel(control, this);
+    auto* panel = new VisualControlPanel(control, this, obstacles);
     contentLayout_->insertWidget(contentLayout_->count() - 1, panel);
+    if (obstacles) contentLayout_->insertWidget(contentLayout_->count() - 1, new ObstacleEditorPanel(*obstacles, this));
     connect(&vision, &VisionController::previewAvailable, panel, &VisualControlPanel::presentPreview);
 }
 

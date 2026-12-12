@@ -93,6 +93,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         calibration/QtCalibrationProfileStoreTest.cpp
         calibration/QtWorkspaceProfileStoreTest.cpp
         world/QtObstacleMapStoreTest.cpp
+        ui/ObstacleEditorTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
@@ -229,7 +230,7 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
 
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
     world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
-    world/ObstacleMapFileTest.cpp)
+    world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp)
 target_link_libraries(micro_robot_world_tests PRIVATE
     micro_robot_world micro_robot_tracking micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_world_tests)

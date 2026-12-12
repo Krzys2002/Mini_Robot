@@ -68,10 +68,10 @@ storage can extend private state and the detached snapshot.
 
 ## Obstacles
 
-Static obstacles are operator-authored world-frame polygons (#89, tasks 89a and
-89b). This covers the domain model and explicit save/load; operator editing and
-overlays (89c), occupancy rasterization (#90) and camera detection (#94) are
-separate work.
+Static obstacles are operator-authored world-frame polygons (#89): the domain
+model, explicit save/load and the operator editor described in
+[operator editing](#operator-editing). Occupancy rasterization (#90) and camera
+detection (#94) are separate work.
 
 **Geometry.** `ObstaclePolygon::validate(vertices, bounds)` is the only way to
 obtain a polygon. It checks, in this order and reporting the first failure as an
@@ -159,7 +159,63 @@ components. `load(frameId, bounds)` returns `Missing` when no file exists and
 `Rejected` for unreadable, oversized or invalid content, another frame ID, or
 different bounds. `save(map)` validates first and writes atomically with
 `QSaveFile` (no direct-write fallback), so a failed save keeps the previous file.
-Wiring these into explicit operator actions belongs to the editor (89c).
+The desktop composes it under `AppConfigLocation/obstacles`; the editor below
+calls it only for explicit **Save map** and **Load map** actions.
+
+### Operator editing
+
+Source: [ObstacleDraft.hpp](../../src/world/ObstacleDraft.hpp) (Qt-free),
+[ObstacleEditorController.hpp](../../src/app/ObstacleEditorController.hpp) and
+[ObstacleEditorPanel.hpp](../../src/ui/ObstacleEditorPanel.hpp).
+
+`ObstacleDraft` is an editable `ObstacleMap` keyed by frame ID and bounds, with a
+tool (`None`, `Select`, `Rectangle`, `Polygon`), pending points and a selection.
+A rectangle is two opposite corners (axis-aligned in the world frame); a polygon
+collects clicked vertices until **Finish polygon**. Clicks outside the draft
+bounds are rejected, never clamped. Completed shapes go through
+`ObstaclePolygon::validate()`; an invalid shape keeps its pending points and
+reports the rule it broke. **Select** picks the topmost (highest ID) obstacle
+containing the point, boundary included. With **Redraw selected**, the next
+rectangle or polygon replaces the selected obstacle and keeps its ID;
+**Delete selected** removes it. IDs are never reused.
+
+`ObstacleEditorController` owns the one draft on the GUI thread, so recreating
+views, resizing, letterboxing and camera stop cannot lose it:
+
+- The first installed frame starts an empty draft. `DesktopController` emits
+  `workspaceFrameChanged()` after every bounds/frame change, and the controller
+  then pushes the draft to `WorldModel::loadObstacles()` only while the installed
+  frame ID and bounds equal the draft key.
+- When the frame is dropped (for example camera/optical invalidation), the draft
+  is kept and stays editable in the top-down world view. Reinstalling the same
+  frame restores the same obstacles and IDs in the model.
+- When a different frame is installed, the draft is kept for its own frame but is
+  read-only, not drawn on the preview and never applied. Its tool and any
+  unfinished rectangle corner or polygon vertices are kept too, but own no clicks
+  until that frame returns. **Save map** still works;
+  **Discard draft** explicitly starts an empty map for the active frame, continuing
+  the model's ID allocator so no ID is reissued.
+- **Load map** (active frame only) replaces the draft; the allocator never moves
+  backwards. Save and load run on a private worker thread; edits are refused while
+  one is in progress. Unsaved changes are shown in the panel.
+
+Views translate clicks into world points before calling the controller:
+
+- The **top-down world view** works without a camera. It draws the draft bounds
+  with preserved aspect ratio, obstacles, the selection and pending points, and
+  maps clicks with `viewToWorkspace()` inside that rectangle only.
+- On the **calibrated preview** in the visual-control panel, an active obstacle
+  tool owns clicks and never sets a target or a path waypoint. Clicks pass the
+  live preview gate (`canMapImage`: same source, resolution, calibration revision
+  and frame, fresh capture; no robot is required) and `mapImagePointToWorld()`;
+  an unusable click is reported in the obstacle status, never clamped. Obstacle
+  outlines (edges densified so lens distortion is visible) are drawn only on a
+  qualifying preview for the active draft, and are reprojected only when the
+  draft or calibration revision changes.
+- Tool arbitration: an obstacle tool disables **Draw path** and **Start visual
+  control**; path editing or running visual control turns the obstacle tool off
+  and blocks it. The workspace distance tool keeps its own separate view, so its
+  clicks never reach the obstacle editor.
 
 [World tests](../../tests/world/WorldModelTest.cpp) verify insert/update/query,
 rejection, independent robot ordering, snapshots, and the ownership contract.
@@ -170,3 +226,8 @@ detached snapshots and frame rebinding.
 trips, the size limit, every rejection class and model load, and the
 [Qt store tests](../../tests/world/QtObstacleMapStoreTest.cpp) cover recreation,
 frame/bounds binding, failed saves and corrupt files.
+[Draft tests](../../tests/world/ObstacleDraftTest.cpp),
+[editor tests](../../tests/ui/ObstacleEditorTest.cpp) and the obstacle case in the
+[live visual control tests](../../tests/ui/LiveVisualControlTest.cpp) cover the
+tools, frame loss/reactivation, other-frame isolation, save/load, resize,
+letterbox clicks, view recreation and click arbitration.
