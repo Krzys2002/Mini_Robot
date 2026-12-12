@@ -1,5 +1,6 @@
 #include "camera/ICameraSource.hpp"
 #include "camera/ICameraDeviceDiscovery.hpp"
+#include "camera/FramePixelBufferPool.hpp"
 
 #include <gtest/gtest.h>
 
@@ -76,6 +77,38 @@ TEST(CameraFrameTest, RejectsUnknownFormatsAndOverflowSizedMetadata)
     frame.strideBytes = 8;
     frame.height = std::numeric_limits<std::uint32_t>::max();
     EXPECT_FALSE(isValidFrame(frame));
+}
+
+TEST(FramePixelBufferPoolTest, ReusesOnlyReleasedStorageAndExpiresOldWeakReferences)
+{
+    FramePixelBufferPool pool;
+    auto first = pool.acquire(64);
+    const auto* original = first->data();
+    first->front() = std::byte{42};
+    std::shared_ptr<const FramePixelBufferPool::Pixels> reader = std::move(first);
+    const std::weak_ptr<const FramePixelBufferPool::Pixels> weak = reader;
+    auto inFlight = pool.acquire(64);
+    EXPECT_NE(inFlight->data(), original);
+    EXPECT_EQ(reader->front(), std::byte{42});
+
+    reader.reset();
+    auto reused = pool.acquire(64);
+    EXPECT_EQ(reused->data(), original);
+    EXPECT_TRUE(weak.expired());
+    reused.reset();
+    EXPECT_EQ(pool.acquire(32)->size(), 32U);
+}
+
+TEST(FramePixelBufferPoolTest, RetainedFrameOutlivesItsProducer)
+{
+    std::shared_ptr<const FramePixelBufferPool::Pixels> reader;
+    {
+        FramePixelBufferPool pool;
+        auto pixels = pool.acquire(64);
+        pixels->front() = std::byte{42};
+        reader = std::move(pixels);
+    }
+    EXPECT_EQ(reader->front(), std::byte{42});
 }
 
 } // namespace

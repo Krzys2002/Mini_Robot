@@ -1,5 +1,6 @@
 #pragma once
 #include "calibration/CalibrationProfile.hpp"
+#include "camera/FramePixelBufferPool.hpp"
 #include <memory>
 
 namespace micro_robot {
@@ -26,5 +27,6 @@ private:
     // Used serially by the worker that owns this adapter. Retain one optical map.
     struct Remap;
     std::unique_ptr<Remap> remap_;
+    FramePixelBufferPool pixelBuffers_;
 };
 } // namespace micro_robot

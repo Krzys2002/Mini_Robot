@@ -20,6 +20,7 @@ add_library(micro_robot_camera_api INTERFACE)
 target_link_libraries(micro_robot_camera_api INTERFACE micro_robot_common)
 target_sources(micro_robot_camera_api INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/CameraTypes.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/camera/FramePixelBufferPool.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraSource.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraDeviceDiscovery.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraSourceFactory.hpp"
