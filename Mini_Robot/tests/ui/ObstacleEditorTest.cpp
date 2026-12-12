@@ -460,8 +460,9 @@ TEST(ObstacleEditorPanelTest, OccupancyGridSelectorDrawsTheDebugLayerAndSurvives
     EXPECT_DOUBLE_EQ(f.editor->occupancyPreviewSpec()->cellSize.value, kDefaultGridCellSizeMeters);
     EXPECT_NE(summary->text().indexOf(QStringLiteral("unknown 0")), -1);
     const QImage after = view->grab().toImage();
-    // Occupied cells are tinted under the obstacle; free space is unchanged.
-    EXPECT_NE(pixelAt(before, pt(0.1, 0.05)), pixelAt(after, pt(0.1, 0.05)));
+    // Occupied cells are tinted under the obstacle; free space is unchanged. The
+    // sample avoids the obstacle ID drawn at the rectangle centre (0.1, 0.05).
+    EXPECT_NE(pixelAt(before, pt(0.0375, 0.0225)), pixelAt(after, pt(0.0375, 0.0225)));
     EXPECT_EQ(pixelAt(before, pt(-0.4, -0.3)), pixelAt(after, pt(-0.4, -0.3)));
 
     {
@@ -505,7 +506,10 @@ TEST(ObstacleEditorPanelTest, PlanningMapLayerDrawsThePublishedBlockedAndInflate
         EXPECT_TRUE(mapped);
         return image.pixelColor((*mapped * image.devicePixelRatio()).toPoint());
     };
-    const WorldPoint2D inside = pt(0.1, 0.05), margin = pt(0.212, 0.05), far = pt(-0.4, -0.3);
+    // The obstacle ID is drawn at the rectangle centre (0.1, 0.05), so the
+    // blocked sample sits mid-cell in the interior, clear of the label and the
+    // outline stroke, and measures only the map tint whatever the font.
+    const WorldPoint2D inside = pt(0.0375, 0.0225), margin = pt(0.212, 0.05), far = pt(-0.4, -0.3);
     const QImage before = view->grab().toImage();
     EXPECT_EQ(pixelAt(before, margin), pixelAt(before, far));
 
@@ -520,12 +524,19 @@ TEST(ObstacleEditorPanelTest, PlanningMapLayerDrawsThePublishedBlockedAndInflate
     EXPECT_EQ(pixelAt(after, far), pixelAt(before, far));
 
     // An edit makes the published map stale; the layer follows the rebuild.
-    f.rectangle(pt(-0.5, -0.35), pt(-0.45, -0.3));
+    // Its ID is drawn at the centre (-0.5, -0.32); sample the interior away from it.
+    f.rectangle(pt(-0.55, -0.36), pt(-0.45, -0.28));
     EXPECT_FALSE(view->showsPlanningMap());
     ASSERT_TRUE(settled());
     EXPECT_TRUE(view->showsPlanningMap());
     after = view->grab().toImage();
-    EXPECT_NE(pixelAt(after, pt(-0.475, -0.325)), pixelAt(before, pt(-0.475, -0.325)));
+    // Compare with the same draft drawn without the layer, so the obstacle's
+    // own fill cannot pass for the rebuilt map's blocked tint.
+    layer->setChecked(false);
+    const QImage draftOnly = view->grab().toImage();
+    layer->setChecked(true);
+    const WorldPoint2D added = pt(-0.5325, -0.3425);
+    EXPECT_NE(pixelAt(after, added), pixelAt(draftOnly, added));
     EXPECT_NE(summary->text().indexOf(QStringLiteral("inflated for radius 20 mm + margin 5 mm")), -1)
         << summary->text().toStdString();
 
