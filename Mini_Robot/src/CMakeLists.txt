@@ -48,6 +48,8 @@ add_library(micro_robot_calibration STATIC
     calibration/WorkspaceCalibration.cpp
     calibration/TabletopHomography.cpp
     calibration/TabletopHomography.hpp
+    calibration/TabletopProjection.hpp
+    calibration/TabletopProjection.cpp
     calibration/WorkspaceDistance.hpp
     calibration/WorkspaceDistance.cpp
     calibration/WorkspaceDiagnostics.hpp
@@ -94,7 +96,8 @@ endif()
 # Observation values and detector interface expose neither OpenCV nor Qt types.
 add_library(micro_robot_vision_api INTERFACE)
 target_link_libraries(micro_robot_vision_api INTERFACE micro_robot_camera_api)
-target_sources(micro_robot_vision_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/vision/MarkerDetection.hpp")
+target_sources(micro_robot_vision_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/vision/MarkerDetection.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vision/ObstacleDetection.hpp")
 micro_robot_platform_boundary(micro_robot_vision_api)
 # Robot identity and pixel measurements from raw markers; no detector backend.
 add_library(micro_robot_vision_observation STATIC
@@ -106,6 +109,17 @@ add_library(micro_robot_vision_observation STATIC
 target_link_libraries(micro_robot_vision_observation PUBLIC micro_robot_vision_api micro_robot_calibration)
 micro_robot_target_defaults(micro_robot_vision_observation)
 micro_robot_platform_boundary(micro_robot_vision_observation)
+# Classical tabletop obstacle detection (#94): explicit-background segmentation,
+# the camera-private pixel-to-cell map and sensor-neutral cell evidence;
+# Qt- and OpenCV-free so the core preset tests it.
+add_library(micro_robot_obstacle_detection STATIC
+    vision/BackgroundDifferenceDetector.hpp vision/BackgroundDifferenceDetector.cpp
+    vision/CellLabelMap.hpp vision/CellLabelMap.cpp
+    vision/ObstacleObservation.hpp
+    vision/CameraCellEvidence.hpp vision/CameraCellEvidence.cpp)
+target_link_libraries(micro_robot_obstacle_detection PUBLIC micro_robot_vision_api micro_robot_vision_observation)
+micro_robot_target_defaults(micro_robot_obstacle_detection)
+micro_robot_platform_boundary(micro_robot_obstacle_detection)
 if(MICRO_ROBOT_BUILD_DESKTOP OR MICRO_ROBOT_BUILD_VISION)
     add_library(micro_robot_vision_opencv STATIC
         vision/OpenCvAprilTagDetector.hpp vision/OpenCvAprilTagDetector.cpp)
@@ -162,6 +176,8 @@ add_library(micro_robot_world STATIC
     world/ObstacleMapFile.cpp
     world/ObstacleDraft.hpp
     world/ObstacleDraft.cpp
+    world/ObstacleContours.hpp
+    world/ObstacleContours.cpp
     world/OccupancyGrid.hpp
     world/OccupancyGrid.cpp
     world/OccupancyMap.hpp
@@ -334,13 +350,15 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         app/ObstacleEditorController.cpp
         app/PlanningMapController.hpp
         app/PlanningMapController.cpp
+        app/ObstacleDetectionController.hpp
+        app/ObstacleDetectionController.cpp
     )
     set_target_properties(micro_robot_desktop_controller PROPERTIES AUTOMOC ON)
     target_link_libraries(micro_robot_desktop_controller PUBLIC
         micro_robot_camera_api micro_robot_camera_selection micro_robot_transport_api
         micro_robot_world micro_robot_logging micro_robot_calibration micro_robot_vision_api
         micro_robot_vision_observation micro_robot_robot_manager micro_robot_tracking micro_robot_control_loop
-        micro_robot_planning Qt6::Core
+        micro_robot_planning micro_robot_obstacle_detection Qt6::Core
     )
     micro_robot_target_defaults(micro_robot_desktop_controller)
     # Application adapters use Qt Core only; device backends stay in adapter targets.
@@ -349,6 +367,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     add_library(micro_robot_ui STATIC
         ui/VisualControlPanel.hpp ui/VisualControlPanel.cpp
         ui/ObstacleEditorPanel.hpp ui/ObstacleEditorPanel.cpp
+        ui/ObstacleDetectionPanel.hpp ui/ObstacleDetectionPanel.cpp
         ui/WorkspaceDistanceDialog.hpp
         ui/WorkspaceDistanceDialog.cpp
         ui/WorkspaceDiagnosticsDialog.hpp

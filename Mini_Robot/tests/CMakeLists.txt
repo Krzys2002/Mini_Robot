@@ -48,7 +48,8 @@ endif()
 add_executable(micro_robot_calibration_tests calibration/CalibrationCaptureTest.cpp
     calibration/IntrinsicCalibrationTest.cpp calibration/CalibrationProfileTest.cpp
     calibration/WorkspaceCalibrationTest.cpp calibration/TabletopHomographyTest.cpp
-    calibration/WorkspaceAcquisitionTest.cpp calibration/WorkspaceDiagnosticsTest.cpp calibration/WorkspaceDistanceTest.cpp)
+    calibration/WorkspaceAcquisitionTest.cpp calibration/WorkspaceDiagnosticsTest.cpp calibration/WorkspaceDistanceTest.cpp
+    calibration/TabletopProjectionTest.cpp)
 target_link_libraries(micro_robot_calibration_tests PRIVATE micro_robot_calibration GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_calibration_tests)
 gtest_discover_tests(micro_robot_calibration_tests DISCOVERY_MODE PRE_TEST)
@@ -95,6 +96,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         world/QtObstacleMapStoreTest.cpp
         ui/ObstacleEditorTest.cpp
         ui/PlanningMapControllerTest.cpp
+        ui/ObstacleDetectionControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
@@ -229,10 +231,19 @@ gtest_discover_tests(micro_robot_vision_observation_tests DISCOVERY_MODE PRE_TES
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/vision/RobotObservationLabels.cmake")
 
+# Classical tabletop obstacle detection (#94); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_detection_tests vision/BackgroundDifferenceDetectorTest.cpp
+    vision/CellLabelMapTest.cpp vision/CameraCellEvidenceTest.cpp vision/ObstacleDetectionPipelineTest.cpp
+    vision/ObstacleFrameFixtures.hpp vision/ObstacleGeometryFixtures.hpp)
+target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
+    micro_robot_obstacle_detection GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_obstacle_detection_tests)
+gtest_discover_tests(micro_robot_obstacle_detection_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
     world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
     world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp
-    world/OccupancyMapTest.cpp)
+    world/OccupancyMapTest.cpp world/ObstacleContoursTest.cpp)
 target_link_libraries(micro_robot_world_tests PRIVATE
     micro_robot_world micro_robot_tracking micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_world_tests)
@@ -253,6 +264,8 @@ gtest_discover_tests(micro_robot_logging_tests DISCOVERY_MODE PRE_TEST PROPERTIE
 add_executable(micro_robot_configuration_tests configuration/ConfigLoaderTest.cpp)
 target_link_libraries(micro_robot_configuration_tests PRIVATE
     micro_robot_configuration GTest::gtest_main
+    # Checks that the obstacle detection defaults match the detector's own.
+    micro_robot_obstacle_detection
 )
 # The shipped example file must stay valid and match the built-in defaults.
 target_compile_definitions(micro_robot_configuration_tests PRIVATE

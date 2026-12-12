@@ -1,5 +1,6 @@
 #include "ui/MainWindow.hpp"
 #include "ui/RobotControlPanel.hpp"
+#include "ui/ObstacleDetectionPanel.hpp"
 #include "ui/ObstacleEditorPanel.hpp"
 #include "ui/VisualControlPanel.hpp"
 #include <QScrollArea>
@@ -187,6 +188,11 @@ void MainWindow::bindPlanningMaps(const PlanningMapController& maps)
 {
     planningMaps_ = &maps;
     if (obstaclePanel_) obstaclePanel_->bindPlanningMaps(maps);
+}
+
+void MainWindow::bindObstacleDetection(ObstacleDetectionController& detection)
+{
+    contentLayout_->insertWidget(contentLayout_->count() - 1, new ObstacleDetectionPanel(detection, this));
 }
 
 void MainWindow::bindCalibration(CalibrationController& calibration)

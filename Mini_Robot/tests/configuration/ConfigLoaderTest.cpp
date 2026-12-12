@@ -1,5 +1,8 @@
 #include "infrastructure/configuration/ConfigLoader.hpp"
 
+#include "vision/BackgroundDifferenceDetector.hpp"
+#include "vision/CameraCellEvidence.hpp"
+
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -36,6 +39,18 @@ void expectDefaults(const ApplicationConfig& config)
     EXPECT_EQ(config.simulation.updateInterval, defaults.simulation.updateInterval);
     EXPECT_EQ(config.simulation.cameraFrameInterval, defaults.simulation.cameraFrameInterval);
     EXPECT_EQ(config.simulation.telemetryInterval, defaults.simulation.telemetryInterval);
+    const auto& detection = config.obstacleDetection;
+    const auto& expected = defaults.obstacleDetection;
+    EXPECT_EQ(detection.enabled, expected.enabled);
+    EXPECT_EQ(detection.period, expected.period);
+    EXPECT_DOUBLE_EQ(detection.lumaThreshold, expected.lumaThreshold);
+    EXPECT_DOUBLE_EQ(detection.chromaThreshold, expected.chromaThreshold);
+    EXPECT_EQ(detection.minBlobPixels, expected.minBlobPixels);
+    EXPECT_EQ(detection.minPixelsPerCell, expected.minPixelsPerCell);
+    EXPECT_EQ(detection.minHitPixels, expected.minHitPixels);
+    EXPECT_DOUBLE_EQ(detection.hitFraction, expected.hitFraction);
+    EXPECT_DOUBLE_EQ(detection.freeFraction, expected.freeFraction);
+    EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, expected.robotMaskRadiusMeters);
 }
 
 // Asserts exactly one warning whose message contains every fragment.
@@ -623,5 +638,67 @@ TEST(TrackingFilterConfigTest, ParsesAndRejectsInvalidAlpha)
         const auto result = micro_robot::parseConfig(std::string{"[tracking]\nposition_alpha="} + bad + "\n", "test.ini");
         EXPECT_FALSE(result.diagnostics.empty());
         EXPECT_DOUBLE_EQ(result.config.tracking.positionAlpha, 1);
+    }
+}
+
+TEST(ConfigObstacleDetectionTest, DefaultsAreOffAndMatchTheDetectorDefaults)
+{
+    const ObstacleDetectionConfig config;
+    EXPECT_FALSE(config.enabled);
+    EXPECT_EQ(config.period, 200ms);
+    EXPECT_DOUBLE_EQ(config.robotMaskRadiusMeters, 0.046);
+    const BackgroundDifferenceSettings segmentation;
+    EXPECT_DOUBLE_EQ(config.lumaThreshold, segmentation.lumaThreshold);
+    EXPECT_DOUBLE_EQ(config.chromaThreshold, segmentation.chromaThreshold);
+    EXPECT_EQ(config.minBlobPixels, segmentation.minBlobPixels);
+    const CellEvidenceSettings evidence;
+    EXPECT_EQ(config.minPixelsPerCell, evidence.minPixelsPerCell);
+    EXPECT_EQ(config.minHitPixels, evidence.minHitPixels);
+    EXPECT_DOUBLE_EQ(config.hitFraction, evidence.hitFraction);
+    EXPECT_DOUBLE_EQ(config.freeFraction, evidence.freeFraction);
+}
+
+TEST(ConfigObstacleDetectionTest, ReadsEveryKey)
+{
+    const auto result = parseConfig(
+        "[obstacle_detection]\n"
+        "enabled = true\n"
+        "period_ms = 500\n"
+        "luma_threshold = 25.5\n"
+        "chroma_threshold = 9\n"
+        "min_blob_pixels = 7\n"
+        "min_pixels_per_cell = 12\n"
+        "min_hit_pixels = 3\n"
+        "hit_fraction = 1\n"
+        "free_fraction = 0\n"
+        "robot_mask_radius_m = 0\n",
+        "test.ini");
+    EXPECT_TRUE(result.diagnostics.empty());
+    const auto& detection = result.config.obstacleDetection;
+    EXPECT_TRUE(detection.enabled);
+    EXPECT_EQ(detection.period, 500ms);
+    EXPECT_DOUBLE_EQ(detection.lumaThreshold, 25.5);
+    EXPECT_DOUBLE_EQ(detection.chromaThreshold, 9.0);
+    EXPECT_EQ(detection.minBlobPixels, 7U);
+    EXPECT_EQ(detection.minPixelsPerCell, 12U);
+    EXPECT_EQ(detection.minHitPixels, 3U);
+    EXPECT_DOUBLE_EQ(detection.hitFraction, 1.0);
+    EXPECT_DOUBLE_EQ(detection.freeFraction, 0.0);
+    EXPECT_DOUBLE_EQ(detection.robotMaskRadiusMeters, 0.0);
+}
+
+TEST(ConfigObstacleDetectionTest, RejectsOutOfRangeValues)
+{
+    const std::pair<const char*, const char*> invalid[] = {
+        {"enabled", "maybe"},       {"period_ms", "0"},          {"period_ms", "10001"},
+        {"luma_threshold", "0"},    {"chroma_threshold", "-1"},  {"min_blob_pixels", "0"},
+        {"min_pixels_per_cell", "-3"}, {"min_hit_pixels", "1.5"}, {"hit_fraction", "0"},
+        {"hit_fraction", "1.01"},   {"free_fraction", "1"},      {"free_fraction", "-0.1"},
+        {"robot_mask_radius_m", "-0.01"}, {"luma_threshold", "nan"},
+    };
+    for (const auto& [key, value] : invalid) {
+        const auto result = parseConfig(std::string{"[obstacle_detection]\n"} + key + " = " + value + "\n", "test.ini");
+        EXPECT_EQ(result.diagnostics.size(), 1U) << key << " = " << value;
+        expectDefaults(result.config);
     }
 }

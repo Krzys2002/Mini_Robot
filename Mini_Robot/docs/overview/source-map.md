@@ -35,6 +35,11 @@ reports are scope/history, not evidence that future modules are present.
 | [src/planning/CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp), [CollisionChecker.cpp](../../src/planning/CollisionChecker.cpp) | [Shared point, segment and arc collision rule](clearance.md#collision-checker) |
 | [src/planning/PlanningMap.hpp](../../src/planning/PlanningMap.hpp), [PlanningMap.cpp](../../src/planning/PlanningMap.cpp) | [Immutable planning map and its key](clearance.md#planning-map-publication) |
 | [src/app/PlanningMapController.hpp](../../src/app/PlanningMapController.hpp), [PlanningMapController.cpp](../../src/app/PlanningMapController.cpp) | `micro_robot_desktop_controller`: [coalescing map-build worker](clearance.md#planning-map-publication) |
+| [src/vision/ObstacleDetection.hpp](../../src/vision/ObstacleDetection.hpp), [BackgroundDifferenceDetector.hpp](../../src/vision/BackgroundDifferenceDetector.hpp), [BackgroundDifferenceDetector.cpp](../../src/vision/BackgroundDifferenceDetector.cpp) | [Empty-table background segmentation](obstacle-detection.md#segmentation-94a) |
+| [src/vision/CellLabelMap.hpp](../../src/vision/CellLabelMap.hpp), [CellLabelMap.cpp](../../src/vision/CellLabelMap.cpp), [src/calibration/TabletopProjection.hpp](../../src/calibration/TabletopProjection.hpp), [TabletopProjection.cpp](../../src/calibration/TabletopProjection.cpp) | [Pixel-to-cell projection](obstacle-detection.md#pixel-to-cell-projection-94b) |
+| [src/vision/ObstacleObservation.hpp](../../src/vision/ObstacleObservation.hpp), [CameraCellEvidence.hpp](../../src/vision/CameraCellEvidence.hpp), [CameraCellEvidence.cpp](../../src/vision/CameraCellEvidence.cpp) | [Cell evidence, observations and robot masking](obstacle-detection.md#cell-evidence) |
+| [src/world/ObstacleContours.hpp](../../src/world/ObstacleContours.hpp), [ObstacleContours.cpp](../../src/world/ObstacleContours.cpp) | [Derived world contours](obstacle-detection.md#derived-world-contours-94d) |
+| [src/app/ObstacleDetectionController.hpp](../../src/app/ObstacleDetectionController.hpp), [ObstacleDetectionController.cpp](../../src/app/ObstacleDetectionController.cpp), [src/ui/ObstacleDetectionPanel.hpp](../../src/ui/ObstacleDetectionPanel.hpp), [ObstacleDetectionPanel.cpp](../../src/ui/ObstacleDetectionPanel.cpp) | `micro_robot_desktop_controller`/`micro_robot_ui`: [detection worker and diagnostics](obstacle-detection.md#worker-generations-and-diagnostics-94c) |
 | [src/ui/VisionDebugView.hpp](../../src/ui/VisionDebugView.hpp), [src/ui/VisionDebugView.cpp](../../src/ui/VisionDebugView.cpp) | [Shared preview input mode and raw path overlay](live-visual-control.md#metric-path-editing-81) |
 | [src/app/CalibrationController.hpp](../../src/app/CalibrationController.hpp) | [Calibration capture](calibration-capture.md) |
 | [src/app/CalibrationController.cpp](../../src/app/CalibrationController.cpp) | [Calibration capture](calibration-capture.md) |
@@ -150,6 +155,7 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_transport_api | micro_robot_common |
 | micro_robot_vision_api | camera API, C++20 only |
 | micro_robot_vision_observation | vision API, C++20 only |
+| micro_robot_obstacle_detection | vision API, vision observation (calibration, world); Qt- and OpenCV-free obstacle segmentation, pixel-to-cell map and cell evidence |
 | micro_robot_vision_opencv | vision API, private OpenCV core/imgproc and aruco (4.2–4.6) or objdetect (4.7+) |
 | micro_robot_ble_contract | transport API, C++20 only |
 | micro_robot_ble_lifecycle (opt-in) | BLE contract, logging, Qt6::Core |
@@ -166,7 +172,7 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_logging | micro_robot_common |
 | micro_robot_configuration | micro_robot_common, camera API (value types), micro_robot_logging |
 | micro_robot_simulation | camera and transport API targets, logging |
-| micro_robot_desktop_controller | camera API, camera selection, transport API, world, planning, logging, calibration, vision API, Qt6::Core |
+| micro_robot_desktop_controller | camera API, camera selection, transport API, world, planning, obstacle detection, logging, calibration, vision API, Qt6::Core |
 | micro_robot_ui | controller, Qt6::Widgets |
 | micro_robot_desktop | UI, simulation, live camera adapter (camera V4L2 or camera discovery), calibration detector, vision detector, logging, configuration |
 

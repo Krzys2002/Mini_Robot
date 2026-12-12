@@ -20,6 +20,7 @@ class CameraSelectionController;
 class DesktopController;
 class LiveVisualController;
 class ObstacleEditorController;
+class ObstacleDetectionController;
 class ObstacleEditorPanel;
 class PlanningMapController;
 struct CameraChoiceItem;
@@ -39,6 +40,9 @@ public:
     // panel, whether that panel is added before or after this call. The maps must
     // outlive the window.
     void bindPlanningMaps(const PlanningMapController& maps);
+
+    // Adds the camera obstacle detection controls and diagnostics (#94).
+    void bindObstacleDetection(ObstacleDetectionController& detection);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);

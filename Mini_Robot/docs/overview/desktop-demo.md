@@ -63,6 +63,10 @@ for identifiers, replacement rules, logging, and manual checks.
    rebuild on its own worker. **Planning map** draws the published map's
    blocked cells (red) and the cells inflated for the robot footprint (blue),
    with its status under the panel; nothing plans from it yet.
+   The **Obstacle detection** panel (off by default) runs
+   [camera obstacle detection](obstacle-detection.md) after **Capture empty
+   table** and shows its background, coverage and cell evidence; its results do
+   not reach the world model or the planning maps yet (#95).
 8. Closing the last window requests backend shutdown and keeps the event loop
    running until camera stop and simulated transport disconnect complete, then
    stops the timer and destroys objects in dependency-safe order.

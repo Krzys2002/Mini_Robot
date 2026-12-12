@@ -69,6 +69,7 @@ void VisionController::invalidate()
     emit metricObservationsAvailable(sourceId_, {});
     emit referenceObservationsAvailable({});
     emit previewAvailable(sourceId_, {});
+    emit matchedFrameAvailable(sourceId_, {}, {});
 }
 void VisionController::setInput(const QString& sourceId, bool streaming)
 {
@@ -239,7 +240,7 @@ void VisionController::dispatch()
         }
         auto preview=debugEnabled?makeVisionDebugFrame(frame,result,markerMap):nullptr;
         timing.preparedAt=MonotonicClock::now(); timing.debugPreparation=timing.preparedAt-timing.conversionFinished;
-        QMetaObject::invokeMethod(this, [this, generation, timing, referenceGeneration, referenceFrame, result = std::move(result), preview = std::move(preview), metric = std::move(metric)]() mutable {
+        QMetaObject::invokeMethod(this, [this, generation, timing, referenceGeneration, referenceFrame, frame, result = std::move(result), preview = std::move(preview), metric = std::move(metric)]() mutable {
             busy_ = false;
             if (generation == generation_ && !shuttingDown_ && streaming_) {
                 if(metric && metric->placement && workspace_ && workspace_->references) {
@@ -305,6 +306,9 @@ void VisionController::dispatch()
                     }
                     emit metricObservationsAvailable(source, metric);
                 }
+                // Same frame and final batch, independent of debug visibility (#94).
+                if (generation == generation_ && !shuttingDown_)
+                    emit matchedFrameAvailable(source, frame, metric);
                 if(generation==generation_ && referenceGeneration==referenceDraftGeneration_ && !shuttingDown_ && referenceFrame)
                     emit referenceObservationsAvailable(referenceFrame);
                 // Observation consumers can also invalidate synchronously.
