@@ -111,6 +111,7 @@ reports are scope/history, not evidence that future modules are present.
 | [src/world/QtObstacleMapStore.hpp](../../src/world/QtObstacleMapStore.hpp), [QtObstacleMapStore.cpp](../../src/world/QtObstacleMapStore.cpp) | `micro_robot_obstacle_store`: [atomic obstacle map storage](world-model.md#save-and-load) |
 | [src/world/ObstacleDraft.hpp](../../src/world/ObstacleDraft.hpp), [ObstacleDraft.cpp](../../src/world/ObstacleDraft.cpp) | [obstacle draft tools](world-model.md#operator-editing) |
 | [src/world/OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp), [OccupancyGrid.cpp](../../src/world/OccupancyGrid.cpp) | [occupancy grid layout](world-model.md#occupancy-grid) |
+| [src/world/OccupancyMap.hpp](../../src/world/OccupancyMap.hpp), [OccupancyMap.cpp](../../src/world/OccupancyMap.cpp) | [manual occupancy map](world-model.md#occupancy-grid) |
 | [src/world/RobotState.hpp](../../src/world/RobotState.hpp) | [world](world-model.md) |
 | [src/world/WorldModel.cpp](../../src/world/WorldModel.cpp) | [world](world-model.md) |
 | [src/world/WorldModel.hpp](../../src/world/WorldModel.hpp) | [world](world-model.md) |

@@ -65,8 +65,63 @@ ObstacleEditorController::~ObstacleEditorController()
 
 void ObstacleEditorController::notifyChanged()
 {
+    refreshOccupancyPreview();
     ++changeRevision_;
     emit changed();
+}
+
+void ObstacleEditorController::setOccupancyPreview(std::optional<GridSpec> spec)
+{
+    if (spec == occupancySpec_) return;
+    occupancySpec_ = spec;
+    occupancySource_.reset();
+    notifyChanged();
+}
+
+void ObstacleEditorController::refreshOccupancyPreview()
+{
+    if (!occupancySpec_ || !draft_) {
+        occupancy_.reset();
+        occupancySource_.reset();
+        occupancyFailure_.reset();
+        return;
+    }
+    const ObstacleMap& map = draft_->map();
+    if (occupancySource_ && sameMap(*occupancySource_, map)) return;
+    auto built = OccupancyMap::build(ObstacleFrame{map.frameId, map.bounds}, map.obstacles, draft_->mapRevision(),
+                                     *occupancySpec_);
+    occupancySource_ = map;
+    occupancy_ = std::move(built.map);
+    if (occupancy_) {
+        occupancyFailure_.reset();
+    } else {
+        occupancyFailure_ = std::move(built);
+    }
+}
+
+QString ObstacleEditorController::occupancyPreviewSummary() const
+{
+    if (!occupancySpec_) return QStringLiteral("Occupancy grid: off");
+    const double millimetres = occupancySpec_->cellSize.value * 1000.0;
+    if (occupancy_) {
+        const auto& layout = occupancy_->layout();
+        return QStringLiteral("Occupancy grid (draft, %1 mm, %2 × %3 cells): occupied %4 (manual %5, boundary %6), "
+                              "unknown %7 — manual obstacles only")
+            .arg(millimetres)
+            .arg(layout.columns())
+            .arg(layout.rows())
+            .arg(occupancy_->occupiedCells())
+            .arg(occupancy_->manualCells())
+            .arg(occupancy_->boundaryCells())
+            .arg(occupancy_->unknownCells());
+    }
+    if (!draft_) return QStringLiteral("Occupancy grid: no draft");
+    if (occupancyFailure_ && occupancyFailure_->layoutError == GridLayoutError::TooManyCells) {
+        return QStringLiteral("Occupancy grid unavailable: more than %1 cells at %2 mm")
+            .arg(kMaxGridCells)
+            .arg(millimetres);
+    }
+    return QStringLiteral("Occupancy grid unavailable for this draft at %1 mm").arg(millimetres);
 }
 
 void ObstacleEditorController::publish(QString status)

@@ -230,7 +230,8 @@ set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
 
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
     world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
-    world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp)
+    world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp
+    world/OccupancyMapTest.cpp)
 target_link_libraries(micro_robot_world_tests PRIVATE
     micro_robot_world micro_robot_tracking micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_world_tests)

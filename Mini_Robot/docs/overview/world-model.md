@@ -235,11 +235,12 @@ letterbox clicks, view recreation and click arbitration.
 
 ## Occupancy grid
 
-Source: [OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp) (Qt-free, in
-`micro_robot_world`). Task 90a of #90 adds the square cell layout that later
-rasterization (90b), clearance (#91) and grid planning (#92) share. It holds no
-obstacles, cell states or GUI drawing; polygon rasterization, Free/Occupied/Unknown
-cells and the debug view are 90b.
+Source: [OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp) and
+[OccupancyMap.hpp](../../src/world/OccupancyMap.hpp) (Qt-free, in
+`micro_robot_world`). #90 adds the square cell layout (task 90a) and the
+manual-only obstacle raster with its desktop debug layer (task 90b), which
+clearance (#91) and grid planning (#92) build on. The layout itself holds no
+obstacles, cell states or GUI drawing.
 
 **Layout.** `OccupancyGridLayout::create(bounds, spec)` tessellates one
 `WorkspaceBounds` (for example the `ObstacleFrame` bounds in a `WorldSnapshot`)
@@ -297,6 +298,62 @@ fixed to its `LayoutKey`. `matches(layout)` compares keys, and `at(CellId)`
 throws `std::out_of_range` outside the layer. `bool` is rejected at compile time;
 use `std::uint8_t`. Layers are not internally synchronized.
 
+**Polygon cover.** `coverPolygon(polygon, out)` is conservative: it returns, in
+ascending `CellId` order, every cell whose closed box overlaps the closed
+polygon, within `kGridToleranceCells`.
+
+- Cells an edge touches come from `coverSegment`. Slivers thinner than a cell,
+  edges lying on grid lines (both neighbouring cells) and single touching
+  points are therefore covered.
+- A cell no edge touches is wholly inside or wholly outside, so its centre
+  decides, by an even-odd scanline at the cell-centre height. Concave notches
+  stay free where no edge reaches.
+- It returns `false` with `out` empty when a vertex lies outside the layout
+  bounds (a polygon validated for other bounds).
+
+**Boundary cells.** `boundaryCells(out)` lists the partial cells of the last
+column and/or row that extend past the workspace maximum edges by more than the
+tolerance. It is empty when width and height are whole multiples of the cell
+size, including inexact decimal multiples such as 0.14 m / 5 mm.
+
+**Manual occupancy map.** `OccupancyMap::build(obstacleSet, spec)`, or the
+overload taking a frame, obstacles and revision, rasterizes one frame's obstacles
+into an immutable map. The map holds:
+
+- the layout;
+- the frame ID and obstacle revision it was built from;
+- `classes()` (`CellLayer<CellClass>`) and `provenance()` (a `CellProvenance`
+  bitmask per cell);
+- counts of occupied, unknown, boundary and manual cells.
+
+How cells are classified:
+
+- `Boundary` marks partial boundary cells and `Manual` marks every cell
+  `coverPolygon` returns. Either bit makes the cell `Occupied`, and a cell can
+  carry both.
+- Every other cell is `Free`. `Unknown` exists in `CellClass` for detector
+  evidence (#94/#95), but a manual-only map never produces it.
+
+Build errors:
+
+- `NoObstacleFrame`: the snapshot has no obstacle frame.
+- `InvalidLayout`: the spec is rejected; `layoutError` holds the
+  `GridLayoutError`.
+- `ObstacleOutsideBounds`: a polygon was validated for other bounds.
+
+**Debug layer.** The obstacle editor panel has a **Grid off / 5 mm / 10 mm**
+selector. `ObstacleEditorController::setOccupancyPreview(spec)` rasterizes the
+draft (the map pushed to `WorldModel` while its frame is installed) with
+`OccupancyMap` on the GUI thread. It rebuilds only when the draft map or spec
+changes, and keeps working offline with the draft after frame loss.
+
+The top-down world view draws one image pixel per cell, clipped to the
+workspace, coloured by provenance: manual orange, boundary grey, both purple.
+A legend is drawn under the view, and a summary line reports the cell size,
+dimensions, occupied/manual/boundary counts and `unknown 0`. When the spec would
+exceed `kMaxGridCells`, the summary says the layer is unavailable. It is
+presentation only; nothing reads the preview for planning.
+
 [Grid tests](../../tests/world/OccupancyGridTest.cpp) cover:
 
 - known signed points, the closed maximum edge, and outside/non-finite rejection;
@@ -309,3 +366,23 @@ use `std::uint8_t`. Layers are not internally synchronized.
   vertex-aligned and grid-line segments at 5 mm with signed bounds, including
   diagonal flanks and the same tolerance for columns and rows (transpose
   symmetry).
+
+[Occupancy map tests](../../tests/world/OccupancyMapTest.cpp) cover:
+
+- polygon cover against an independent polygon–box overlap reference on random
+  convex and concave polygons;
+- touching grid-line edges, sub-cell slivers and concave notches;
+- foreign polygons;
+- boundary cells for whole, inexact-multiple, one-axis and oversized-cell
+  layouts;
+- map classes, provenance bits (including both), counts, frame/revision binding,
+  no Unknown cells, and every build error.
+
+The [editor tests](../../tests/ui/ObstacleEditorTest.cpp) cover:
+
+- the preview following the draft (identical to rasterizing the `WorldModel`
+  snapshot) across frame loss, cell-size changes, the cell limit and switching
+  off;
+- partial boundary columns;
+- the panel selector tinting occupied cells only and surviving panel
+  recreation.
