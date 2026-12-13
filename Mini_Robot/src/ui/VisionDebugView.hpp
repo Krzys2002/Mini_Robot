@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/CalibrationImageView.hpp"
 #include "vision/VisionDebugFrame.hpp"
 #include "vision/MetricObservation.hpp"
 
@@ -9,7 +10,6 @@
 #include <vector>
 
 class QPlainTextEdit;
-class QMouseEvent;
 namespace micro_robot {
 class VisionController;
 // Raw-image outline for one obstacle overlay item. Closed outlines are stored
@@ -21,7 +21,7 @@ struct ObstacleOverlayShape {
 };
 // GUI-thread presentation only. Paints one immutable, matched raw-frame/overlay
 // snapshot; QImage borrows its retained storage only during painting.
-class VisionOverlay final : public QWidget {
+class VisionOverlay final : public CameraImageView {
     Q_OBJECT
 public:
     explicit VisionOverlay(QWidget* parent = nullptr);
@@ -31,22 +31,17 @@ public:
     // Empty by default, so views that never set it draw no obstacles.
     void setObstacleOverlay(std::vector<ObstacleOverlayShape> shapes);
     [[nodiscard]] const std::vector<ObstacleOverlayShape>& obstacleOverlay() const noexcept { return obstacleOverlay_; }
+    QCheckBox* createMarkerToggle(QWidget* parent);
     [[nodiscard]] VisionDebugFramePtr preview() const { return preview_; }
-    [[nodiscard]] QRectF imageRect() const;
-    // Detector coordinates address pixel centers; QImage's rectangle addresses
-    // pixel edges. Include the half-pixel offset under the same uniform scale.
     [[nodiscard]] QPointF imageToView(ImagePoint point) const;
-signals:
-    void paintCompleted(micro_robot::Duration duration);
-    void imagePicked(double u, double v);
 protected:
-    void paintEvent(QPaintEvent*) override;
-    void mousePressEvent(QMouseEvent*) override;
+    void paintImageOverlay(QPainter&) override;
 private:
     VisionDebugFramePtr preview_;
     std::vector<ImagePoint> pathOverlay_;
     bool pathOverlayVisible_{true};
     std::vector<ObstacleOverlayShape> obstacleOverlay_;
+    bool markersVisible_{true};
 };
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT

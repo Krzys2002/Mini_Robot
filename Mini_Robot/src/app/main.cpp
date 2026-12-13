@@ -317,6 +317,7 @@ int main(int argc, char* argv[])
     // Missed tags fall back to tracked poses copied on this thread (#320).
     obstacleDetection.setRobotStateSource([&world] { return world.snapshot().robots; });
     MainWindow window{controller};
+    window.bindTopView(controller, workspace, std::make_unique<OpenCvCalibrationUndistorter>());
     window.bindVisualControl(visualControl, vision, &obstacles);
     window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);

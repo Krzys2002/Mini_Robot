@@ -3,8 +3,11 @@
 #include <QList>
 #include <QMainWindow>
 #include <QString>
+#include <memory>
 
 class QVBoxLayout;
+class QHBoxLayout;
+class QDialog;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -13,7 +16,7 @@ namespace micro_robot {
 
 class VisionController;
 class VisionDebugDialog;
-class CalibrationWizard;
+class CalibrationFlow;
 class CalibrationController;
 class WorkspaceCalibrationController;
 class CameraSelectionController;
@@ -24,6 +27,8 @@ class ObstacleDetectionController;
 class RobotKeepOutController;
 class ObstacleEditorPanel;
 class PlanningMapController;
+class ICalibrationUndistorter;
+class TopViewDialog;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -45,6 +50,8 @@ public:
     // Adds the camera obstacle detection controls and diagnostics (#94).
     void bindObstacleDetection(ObstacleDetectionController& detection);
     void bindRobotKeepOuts(RobotKeepOutController& keepOuts);
+    void bindTopView(DesktopController& desktop, WorkspaceCalibrationController& workspace,
+                     std::unique_ptr<ICalibrationUndistorter> undistorter);
 
     // Opens the capture/review dialog for the injected calibration service.
     void bindCalibration(CalibrationController& calibration);
@@ -67,10 +74,14 @@ private:
 
     // Non-owning; the Qt parent owns the widgets.
     QVBoxLayout* contentLayout_{};
-    CalibrationWizard* calibrationWizard_{};
+    CalibrationFlow* calibrationFlow_{};
     VisionDebugDialog* visionDebug_{};
     ObstacleEditorPanel* obstaclePanel_{};
     const PlanningMapController* planningMaps_{};
+    TopViewDialog* topView_{};
+    QDialog* worldView_{};
+    QHBoxLayout* viewActions_{};
+    QPushButton* worldViewAction_{};
     QPushButton* visionAction_{};
     QComboBox* cameraSelector_{};
     QLabel* selectedCamera_{};

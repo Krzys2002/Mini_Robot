@@ -7,12 +7,19 @@
 #include "ui/ReferenceMarkersDialog.hpp"
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFile>
 #include <QDir>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTabWidget>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <atomic>
 #include <algorithm>
 #include <future>
@@ -93,6 +100,27 @@ struct ReferenceWorkflow {
     void unblock() {if(!released){released=true;release.set_value();}}
     ~ReferenceWorkflow() {unblock();vision->shutdown();workspace->shutdown();(void)QTest::qWaitFor([&]{return vision->isStopped()&&workspace->isStopped();});}
 };
+
+template<typename Callback>
+void useModal(QPushButton& opener, Callback handle)
+{
+    QTimer::singleShot(0, &opener, [handle] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        ASSERT_TRUE(modal);
+        handle(*modal);
+        if (modal->isVisible()) modal->done(QDialog::Rejected);
+    });
+    opener.click();
+}
+
+void answerWarning(QMessageBox::StandardButton answer)
+{
+    QTimer::singleShot(0, [answer] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        ASSERT_TRUE(warning && warning->button(answer));
+        warning->button(answer)->click();
+    });
+}
 }
 TEST(ReferenceWorkflowTest, DetectorAcquisitionMixedHeightSolveExplicitActivationAndRealStoreRoundtrip) {
     ReferenceWorkflow f; EXPECT_FALSE(f.workspace->canActivate()); f.commission();
@@ -150,17 +178,192 @@ TEST(ReferenceWorkflowTest, RegistryEditFencesInFlightSnapshotAndCoalescesToNewe
     f.workspace->configureReferences(changed); EXPECT_EQ(f.workspace->draftProfile()->references->revision,revision);
     EXPECT_TRUE(f.workspace->message().contains("revisions"));
 }
-TEST(ReferenceWorkflowTest, RegistryEditorRejectsUnconfirmedAndOversizedPasteAndRemainsScrollable) {
-    ReferenceWorkflow f; ReferenceMarkersDialog dialog{*f.workspace}; dialog.show(); QApplication::processEvents();
-    auto* apply=dialog.findChild<QPushButton*>("applyReferenceRegistry"); auto* rows=dialog.findChild<QPlainTextEdit*>("referenceRegistryRows");
-    auto* confirmed=dialog.findChild<QCheckBox*>("referenceSurveyConfirmed"); ASSERT_TRUE(apply&&rows&&confirmed);
-    const auto revision=f.workspace->draftProfile()->references->revision; apply->click(); EXPECT_EQ(f.workspace->draftProfile()->references->revision,revision);
-    const auto line=rows->toPlainText().section('\n',0,0); QString over;
-    for(std::size_t i=0;i<MaximumReferenceMarkers+1;++i) over+=line+'\n';
-    rows->setPlainText(over); EXPECT_EQ(rows->toPlainText(),over); confirmed->setChecked(true); apply->click();
-    EXPECT_EQ(f.workspace->draftProfile()->references->revision,revision);
-    dialog.resize(640,480); QApplication::processEvents();
-    const auto image=qEnvironmentVariable("MICRO_ROBOT_REFERENCE_SCREENSHOT"); if(!image.isEmpty()) EXPECT_TRUE(dialog.grab().save(image));
+TEST(ReferenceWorkflowTest, RegistryEditorAddsEditsAndConfirmsRemovalOfStructuredMarkers)
+{
+    ReferenceWorkflow f;
+    ReferenceMarkersDialog dialog{*f.workspace, nullptr, true};
+    dialog.show();
+    auto* tabs = dialog.findChild<QTabWidget*>("referenceCalibrationTabs");
+    auto* list = dialog.findChild<QTableWidget*>("referenceRegistryList");
+    auto* add = dialog.findChild<QPushButton*>("addReferenceMarker");
+    auto* edit = dialog.findChild<QPushButton*>("editReferenceMarker");
+    auto* remove = dialog.findChild<QPushButton*>("removeReferenceMarker");
+    auto* apply = dialog.findChild<QPushButton*>("applyReferenceRegistry");
+    auto* confirmed = dialog.findChild<QCheckBox*>("referenceSurveyConfirmed");
+    auto* error = dialog.findChild<QLabel*>("referenceCalibrationInputError");
+    ASSERT_TRUE(tabs && list && add && edit && remove && apply && confirmed && error);
+    EXPECT_EQ(tabs->tabText(0), "Marker geometry");
+    EXPECT_EQ(tabs->tabText(1), "Monitoring policy");
+    EXPECT_EQ(tabs->tabText(2), "Review");
+
+    const auto revision = f.workspace->draftProfile()->references->revision;
+    apply->click();
+    EXPECT_TRUE(error->text().contains("Confirm"));
+    EXPECT_EQ(f.workspace->draftProfile()->references->revision, revision);
+    const int initial = list->rowCount();
+    useModal(*add, [](QDialog& entry) {
+        auto* role = entry.findChild<QComboBox*>("referenceMarkerRole");
+        auto* independent = entry.findChild<QCheckBox*>("referenceMarkerIndependent");
+        auto* commit = entry.findChild<QPushButton*>("commitReferenceMarker");
+        auto* error = entry.findChild<QLabel*>("referenceMarkerInputError");
+        ASSERT_TRUE(role && independent && commit && error);
+        EXPECT_EQ(role->currentIndex(), -1);
+        auto set = [&entry](const char* name, const char* value) {
+            auto* field = entry.findChild<QLineEdit*>(name);
+            ASSERT_TRUE(field);
+            EXPECT_TRUE(field->text().isEmpty());
+            field->setText(QString::fromLatin1(value));
+        };
+        role->setCurrentText("Check");
+        commit->click();
+        EXPECT_TRUE(error->text().contains("independently"));
+        independent->setChecked(true);
+        commit->click();
+        EXPECT_TRUE(error->text().contains("integer"));
+        set("referenceMarkerId", "200");
+        set("referenceMarkerHeight", "0.01");
+        set("referenceMarkerEdge", "0.02");
+        set("referenceMarkerUncertainty", "0.001");
+        set("referenceMarkerInstallation", "site-a");
+        set("referenceMarkerSurvey", "survey-2");
+        set("referenceMarkerMethod", "Measured corners");
+        set("referenceMarkerTLX", "-0.2");
+        set("referenceMarkerTLY", "0.2");
+        set("referenceMarkerTRX", "-0.2");
+        set("referenceMarkerTRY", "0.18");
+        set("referenceMarkerBRX", "-0.22");
+        set("referenceMarkerBRY", "0.18");
+        set("referenceMarkerBLX", "-0.22");
+        set("referenceMarkerBLY", "0.2");
+        commit->click();
+    });
+    ASSERT_EQ(list->rowCount(), initial + 1);
+    EXPECT_EQ(list->item(initial, 0)->text(), "Check");
+    EXPECT_EQ(list->item(initial, 1)->text(), "200");
+    EXPECT_FALSE(confirmed->isChecked());
+
+    useModal(*edit, [](QDialog& entry) {
+        auto* field = entry.findChild<QLineEdit*>("referenceMarkerId");
+        auto* commit = entry.findChild<QPushButton*>("commitReferenceMarker");
+        auto* error = entry.findChild<QLabel*>("referenceMarkerInputError");
+        ASSERT_TRUE(field && commit && error);
+        EXPECT_EQ(field->text(), "200");
+        field->setText("100");
+        commit->click();
+        EXPECT_TRUE(error->text().contains("already in the registry"));
+        field->setText("201");
+        commit->click();
+    });
+    ASSERT_EQ(list->rowCount(), initial + 1);
+    EXPECT_EQ(list->item(initial, 1)->text(), "201");
+    confirmed->setChecked(true);
+    answerWarning(QMessageBox::Ok);
+    apply->click();
+    ASSERT_NE(f.workspace->draftProfile()->references->revision, revision);
+    EXPECT_EQ(f.workspace->draftProfile()->references->markers.back().id, 201);
+    EXPECT_TRUE(f.workspace->draftProfile()->references->markers.back().independentlySurveyed);
+    EXPECT_EQ(tabs->currentIndex(), 2);
+    EXPECT_FALSE(dialog.findChild<QPushButton*>("otherCalibrationFinish")->isEnabled());
+
+    tabs->setCurrentIndex(0);
+    list->selectRow(initial);
+    answerWarning(QMessageBox::Cancel);
+    remove->click();
+    ASSERT_EQ(list->rowCount(), initial + 1);
+    answerWarning(QMessageBox::Ok);
+    remove->click();
+    EXPECT_EQ(list->rowCount(), initial);
+    EXPECT_EQ(f.workspace->draftProfile()->references->markers.back().id, 201);
+    auto* close = dialog.findChild<QPushButton*>("closeReferences");
+    ASSERT_TRUE(close);
+    answerWarning(QMessageBox::Cancel);
+    close->click();
+    EXPECT_TRUE(dialog.isVisible());
+    answerWarning(QMessageBox::Ok);
+    close->click();
+    EXPECT_FALSE(dialog.isVisible());
+}
+
+TEST(ReferenceWorkflowTest, RegistryEditorRejectsOversizedImportAndRemainsScrollable)
+{
+    ReferenceWorkflow f;
+    ReferenceMarkersDialog dialog{*f.workspace};
+    dialog.show();
+    auto* import = dialog.findChild<QPushButton*>("importReferenceMarkers");
+    auto* list = dialog.findChild<QTableWidget*>("referenceRegistryList");
+    ASSERT_TRUE(import && list);
+    const int initial = list->rowCount();
+    const auto revision = f.workspace->draftProfile()->references->revision;
+    const QString line = "Fit 205 0.01 0.02 0.001 0 \"site\" \"survey\" \"method\" -0.2 0.2 -0.2 0.18 -0.22 0.18 -0.22 0.2\n";
+    useModal(*import, [line](QDialog& entry) {
+        auto* rows = entry.findChild<QPlainTextEdit*>("referenceRegistryRows");
+        auto* commit = entry.findChild<QPushButton*>("commitReferenceImport");
+        auto* error = entry.findChild<QLabel*>("referenceImportError");
+        ASSERT_TRUE(rows && commit && error);
+        const auto oversized = line.repeated(static_cast<qsizetype>(MaximumReferenceMarkers + 1));
+        rows->setPlainText(oversized);
+        commit->click();
+        EXPECT_EQ(rows->toPlainText(), oversized);
+        EXPECT_TRUE(error->text().contains(QString::number(static_cast<int>(MaximumReferenceMarkers))));
+        rows->setPlainText(line);
+        answerWarning(QMessageBox::Cancel);
+        commit->click();
+        EXPECT_TRUE(entry.isVisible());
+    });
+    EXPECT_EQ(list->rowCount(), initial);
+    dialog.resize(640, 480);
+    QApplication::processEvents();
+    EXPECT_EQ(import->visibleRegion().boundingRect(), import->rect());
+    const auto image = qEnvironmentVariable("MICRO_ROBOT_REFERENCE_SCREENSHOT");
+    if (!image.isEmpty()) EXPECT_TRUE(dialog.grab().save(image));
+
+    useModal(*import, [line](QDialog& entry) {
+        auto* rows = entry.findChild<QPlainTextEdit*>("referenceRegistryRows");
+        auto* commit = entry.findChild<QPushButton*>("commitReferenceImport");
+        ASSERT_TRUE(rows && commit);
+        rows->setPlainText(line);
+        answerWarning(QMessageBox::Ok);
+        commit->click();
+    });
+    ASSERT_EQ(list->rowCount(), 1);
+    EXPECT_EQ(list->item(0, 1)->text(), "205");
+    EXPECT_EQ(f.workspace->draftProfile()->references->revision, revision);
+}
+
+TEST(ReferenceWorkflowTest, GuidedFinishRequiresValidatedRegistryAndAcceptsIt)
+{
+    ReferenceWorkflow f;
+    ReferenceMarkersDialog dialog{*f.workspace, nullptr, true};
+    auto* finish = dialog.findChild<QPushButton*>("otherCalibrationFinish");
+    auto* notes = dialog.findChild<QLineEdit*>("referenceSharedErrors");
+    auto* review = dialog.findChild<QLabel*>("referenceCalibrationReview");
+    auto* evidence = dialog.findChild<QPlainTextEdit*>("referenceEvidenceRows");
+    auto* tabs = dialog.findChild<QTabWidget*>("referenceCalibrationTabs");
+    auto* fit = dialog.findChild<QPushButton*>("fitReferenceRegistry");
+    ASSERT_TRUE(finish && notes && review && evidence && tabs && fit);
+    dialog.show();
+    EXPECT_FALSE(finish->isEnabled());
+    EXPECT_FALSE(fit->isEnabled());
+    f.frame();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return fit->isEnabled(); }));
+    fit->click();
+    EXPECT_EQ(tabs->currentIndex(), 2);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !f.workspace->busy(); }));
+    ASSERT_TRUE(finish->isEnabled());
+    EXPECT_TRUE(review->text().contains("4 Fit markers and 4 independent Check markers"));
+    EXPECT_TRUE(evidence->toPlainText().contains("100  Included"));
+    const auto originalNotes = notes->text();
+    notes->setText(originalNotes + " new unreviewed caveat");
+    EXPECT_FALSE(finish->isEnabled());
+    EXPECT_FALSE(fit->isEnabled());
+    EXPECT_FALSE(f.workspace->profile());
+    notes->setText(originalNotes);
+    EXPECT_TRUE(finish->isEnabled());
+    finish->click();
+    EXPECT_EQ(dialog.result(), QDialog::Accepted);
+    ASSERT_TRUE(f.workspace->profile() && f.workspace->profile()->references);
+    EXPECT_EQ(f.workspace->profile()->references->validatedLocalizationRevision,
+              f.workspace->profile()->localization->revision);
 }
 
 TEST(ReferenceWorkflowTest, V5ReferenceUpgradePreservesImmutableV3SidecarByteForByte) {

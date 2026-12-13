@@ -17,6 +17,58 @@ void WorkspaceCalibrationController::localizationInputsChanged() {
     }
     publish(QStringLiteral("Localization draft invalidated. Active calibration is unchanged until explicit Activate."));
 }
+QString WorkspaceCalibrationController::stageCameraSurvey(ExtrinsicSurvey survey)
+{
+    if (shuttingDown_ || busy_ || !draft_ || !draft_->homography)
+        return QStringLiteral("A tabletop draft and an idle calibration worker are required.");
+    if (const auto error = validateExtrinsicSurvey(survey, draft_->intrinsics); !error.empty())
+        return QString::fromStdString(error);
+
+    cameraSurvey_ = std::make_shared<const ExtrinsicSurvey>(std::move(survey));
+    if (draft_->localization) lastLocalizationDraft_ = std::move(draft_->localization);
+    draft_->localization.reset();
+    draft_->references.reset();
+    latestReferenceFrame_.reset();
+    pendingReferenceRevision_.clear();
+    localizationValidationRequired_ = false;
+    publish(QStringLiteral("Camera survey applied to the tabletop draft. Continue to Robot calibration to estimate geometry."));
+    return {};
+}
+void WorkspaceCalibrationController::estimateCameraPosition(
+    ExtrinsicSurvey survey, std::function<void(CameraPositionOutcome)> completed)
+{
+    if (shuttingDown_ || busy_ || !draft_ || !draft_->homography || !extrinsicsSolver_) {
+        completed({{}, "An idle calibration worker and a tabletop transform are required."});
+        return;
+    }
+
+    auto profile = *draft_;
+    profile.localization.reset();
+    profile.references.reset();
+    const auto solver = extrinsicsSolver_;
+    const auto generation = ++generation_;
+    busy_ = true;
+    emit changed();
+    QMetaObject::invokeMethod(workerContext_,
+        [this, solver, generation, profile = std::move(profile), survey = std::move(survey),
+         completed = std::move(completed)]() mutable {
+            CameraPositionOutcome outcome;
+            try {
+                outcome = solver->estimateCameraPosition(profile, std::move(survey));
+            } catch (const std::exception& error) {
+                outcome.error = error.what();
+            } catch (...) {
+                outcome.error = "Unknown camera position estimation failure.";
+            }
+            QMetaObject::invokeMethod(this,
+                [this, generation, outcome = std::move(outcome), completed = std::move(completed)]() mutable {
+                    busy_ = false;
+                    if (shuttingDown_) return;
+                    emit changed();
+                    if (generation == generation_) completed(std::move(outcome));
+                }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+}
 void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput input) {
     if (shuttingDown_ || busy_ || !draft_ || !draft_->homography || !extrinsicsSolver_) {
         publish(QStringLiteral("Load/calculate a tabletop draft and wait for the worker before estimating camera geometry."));
@@ -26,7 +78,7 @@ void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput i
     const auto sameMountGeometry=[](const RobotMount& a,const RobotMount& b) {
         return a.tagHeightMeters==b.tagHeightMeters && a.bodyForwardMeters==b.bodyForwardMeters
             && a.bodyLeftMeters==b.bodyLeftMeters && a.bodyHeadingOffsetRadians==b.bodyHeadingOffsetRadians
-            && a.measurementMethod==b.measurementMethod;
+            && a.measurementMethod==b.measurementMethod && a.cornerGeometry==b.cornerGeometry;
     };
     for (const auto* old:{lastLocalizationDraft_ ? &*lastLocalizationDraft_ : nullptr,
                          profile_ && profile_->localization ? &*profile_->localization : nullptr,
@@ -69,9 +121,15 @@ void WorkspaceCalibrationController::calculateLocalization(ExtrinsicSolveInput i
                 return;
             }
             draft_->localization=std::move(outcome.calibration);
+            cameraSurvey_ = std::make_shared<const ExtrinsicSurvey>(draft_->localization->survey);
             localizationValidationRequired_=false;
-            if(draft_->references && pendingReferenceRevision_==draft_->localization->revision)
-                draft_->references->validatedLocalizationRevision=draft_->localization->revision;
+            if (draft_->references && pendingReferenceRevision_ == draft_->localization->revision) {
+                draft_->references->validatedLocalizationRevision = draft_->localization->revision;
+            } else if (draft_->references) {
+                // The manual robot survey replaced the localization to which the registry was bound.
+                draft_->references.reset();
+                latestReferenceFrame_.reset();
+            }
             pendingReferenceRevision_.clear();
             lastLocalizationDraft_=draft_->localization;
             publish(QStringLiteral("Height-aware draft passed reference/cheirality/ambiguity checks. Review the survey and mounts, then explicitly Activate and Save. Physical ±5 mm/body-centre acceptance is NOT RUN (#224/#63)."));
