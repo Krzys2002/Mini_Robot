@@ -37,37 +37,51 @@ constexpr auto Timeout = 24s;
 constexpr auto EndAt = 25s;
 constexpr auto FirmwareValidity = 200ms;
 constexpr double FootprintRadius = .036;
-constexpr codecell::drive::DriveProfile Drive{.04, .1, .6, .1, 5., true, false};
+constexpr codecell::drive::DriveProfile BaselineDrive{.04, .10, .6, .10, 5., true, false};
+// At this track width, 7.5 rad/s on the spot requires 0.15 m/s per wheel.
+// The matched comparison runs the faster wheel model at the original body caps.
+constexpr codecell::drive::DriveProfile MatchedDrive{.04, .15, .6, .10, 5., true, false};
+constexpr codecell::drive::DriveProfile HigherTurnCapDrive{.04, .15, .6, .10, 7.5, true, false};
+constexpr codecell::drive::DriveProfile HigherForwardDrive{.04, .15, .6, .15, 5., true, false};
 const WorkspaceBounds Board{Meters{1.0}, Meters{1.0}};
 const ApplicationConfig App{};
 
 enum class Task { Point, Path, CameraGap, SchedulerGap };
-enum class Setting { Proportional, Bench, FasterTurn };
-constexpr double ForwardMinimum = .06;
-constexpr double TurnMinimum = 2.5;
+struct Setting {
+    std::string_view name;
+    codecell::drive::DriveProfile drive;
+    BenchMotionTuning minimums;
+    double turnGainMultiplier{1.};
+};
+constexpr BenchMotionTuning BenchMinimums{.06, 2.5};
+constexpr std::array Settings{
+    Setting{"proportional", BaselineDrive, {}},
+    Setting{"bench_minimums", BaselineDrive, BenchMinimums},
+    Setting{"bench_turn_plus_50_percent", BaselineDrive, {.06, 3.75}, 1.5},
+    Setting{"bench_matched_wheel_cap", MatchedDrive, BenchMinimums},
+    Setting{"bench_turn_cap_7_5", HigherTurnCapDrive, BenchMinimums},
+    Setting{"bench_forward_0_15", HigherForwardDrive, {.10, 2.5}},
+};
 constexpr std::array Tasks{Task::Point, Task::Path, Task::CameraGap, Task::SchedulerGap};
 constexpr std::array<std::string_view,4> TaskNames{"point", "path", "camera_gap", "scheduler_gap"};
 
 std::string_view name(Task task) { return TaskNames[static_cast<std::size_t>(task)]; }
-double turnMultiplier(Setting setting) { return setting == Setting::FasterTurn ? 1.5 : 1.; }
 
-ControlLoopConfig loopConfig()
+ControlLoopConfig loopConfig(const Setting& setting)
 {
-    ControlLoopConfig config{50ms, App.manual.commandValidity, App.tracking.staleAfter,
-        Drive.maxLinearMetresPerSecond, Drive.maxAngularRadiansPerSecond, {}, {}};
-    return config;
+    return {50ms, App.manual.commandValidity, App.tracking.staleAfter,
+        setting.drive.maxLinearMetresPerSecond, setting.drive.maxAngularRadiansPerSecond, {}, {}};
 }
 
-GoalPointControllerConfig goalConfig(Setting setting)
+GoalPointControllerConfig goalConfig(const Setting& setting)
 {
     const auto& config = App.visualControl;
-    const double multiplier = turnMultiplier(setting);
+    const double multiplier = setting.turnGainMultiplier;
     return {config.positionGainPerSecond, config.bearingGainPerSecond * multiplier,
         config.finalHeadingGainPerSecond * multiplier,
-        Drive.maxLinearMetresPerSecond, Drive.maxAngularRadiansPerSecond, Meters{config.positionToleranceMeters},
+        setting.drive.maxLinearMetresPerSecond, setting.drive.maxAngularRadiansPerSecond, Meters{config.positionToleranceMeters},
         Radians{config.headingToleranceRadians}, Radians{config.turnInPlaceRadians},
-        config.alignFinalHeading, Meters{config.positionExitToleranceMeters},
-        setting == Setting::Proportional ? BenchMotionTuning{} : BenchMotionTuning{ForwardMinimum, TurnMinimum * multiplier}};
+        config.alignFinalHeading, Meters{config.positionExitToleranceMeters}, setting.minimums};
 }
 
 class MotorProbe final : public codecell::drive::IMotorDriver {
@@ -86,12 +100,11 @@ struct Wheel {
     double drift{};
     double velocity{};
 
-    void advance(double output, double noise, double step)
+    void advance(double output, double noise, double step, double fullScaleSpeed)
     {
         drift += .15 * (noise - drift);
         const double magnitude = std::max(0., std::abs(output) - deadband) / (1. - deadband);
-        const double desired = std::copysign(magnitude * Drive.maxWheelSpeedMetresPerSecond
-            * gain * (1. + drift), output);
+        const double desired = std::copysign(magnitude * fullScaleSpeed * gain * (1. + drift), output);
         velocity += -std::expm1(-step / timeConstant) * (desired - velocity);
     }
 };
@@ -116,8 +129,12 @@ struct Metrics {
     std::uint64_t cycles{}, skipped{}, shaped{};
     std::uint64_t pulseCommands{};
     std::uint64_t atForwardMinimum{}, atTurnMinimum{};
+    std::uint64_t aboveBaselineLinearCap{}, aboveBaselineAngularCap{};
     double maximumAgeMs{};
     double peakInPlaceTurn{};
+    double peakCommandLinear{};
+    double peakCommandAngular{};
+    double peakActualLinear{};
     double measuredHeadingErrorAtArrival{-1.};
     double trueHeadingErrorAtArrival{-1.};
     double pathSqError{};
@@ -154,11 +171,11 @@ double distanceToRoute(const Pose2D& pose, const std::array<WorldPoint2D,4>& rou
 
 class Agent {
 public:
-    Agent(Task task, unsigned seed, Setting setting, Timestamp& now, WorldModel& world, RobotManager& manager)
+    Agent(Task task, unsigned seed, const Setting& setting, Timestamp& now, WorldModel& world, RobotManager& manager)
         : kind(task), id{9u + static_cast<unsigned>(kind)}, setting_(setting), random(seed * 19u + id.value()),
           cameraRandom(seed * 43u + id.value()), point(goalConfig(setting)), path(goalConfig(setting)),
           loop(id, world, manager, usesPath() ? static_cast<IController&>(path) : point,
-               loopConfig(), [&now] { return now; })
+               loopConfig(setting), [&now] { return now; })
     {
         const double lane = .15 + .22 * static_cast<unsigned>(kind);
         pose = {Meters{.12 + uniform(random, -.012, .012)}, Meters{lane + uniform(random, -.01, .01)},
@@ -178,7 +195,7 @@ public:
         };
         left = wheel(seed % 2 != 0);
         right = wheel(seed % 2 != 0);
-        check(drive.configure(Drive, FirmwarePeriod), "Firmware drive configuration rejected");
+        check(drive.configure(setting_.drive, FirmwarePeriod), "Firmware drive configuration rejected");
     }
 
     bool usesPath() const { return kind != Task::Point; }
@@ -231,14 +248,22 @@ public:
         ++metrics.cycles;
         const bool pulse = usesPath() ? path.commandIsPulse() : point.commandIsPulse();
         if (pulse) ++metrics.pulseCommands;
-        if (setting_ != Setting::Proportional && !pulse) {
-            if (cycle.bounded->linearMetersPerSecond == ForwardMinimum) ++metrics.atForwardMinimum;
-            if (cycle.bounded->linearMetersPerSecond == 0.
-                && std::abs(cycle.bounded->angularRadiansPerSecond) == TurnMinimum * turnMultiplier(setting_))
+        const double linear = cycle.bounded->linearMetersPerSecond;
+        const double angular = std::abs(cycle.bounded->angularRadiansPerSecond);
+        if (!pulse) {
+            if (linear > 0. && linear == setting_.minimums.forwardMinimumMetersPerSecond) ++metrics.atForwardMinimum;
+            if (linear == 0. && angular > 0. && angular == setting_.minimums.turnMinimumRadiansPerSecond)
                 ++metrics.atTurnMinimum;
         }
-        if (cycle.bounded->linearMetersPerSecond == 0.)
-            metrics.peakInPlaceTurn = std::max(metrics.peakInPlaceTurn, std::abs(cycle.bounded->angularRadiansPerSecond));
+        if (linear == 0.) metrics.peakInPlaceTurn = std::max(metrics.peakInPlaceTurn, angular);
+        metrics.peakCommandLinear = std::max(metrics.peakCommandLinear, linear);
+        metrics.peakCommandAngular = std::max(metrics.peakCommandAngular, angular);
+        constexpr double CommandRoundingTolerance = 1e-12;
+        if (linear > BaselineDrive.maxLinearMetresPerSecond + CommandRoundingTolerance) ++metrics.aboveBaselineLinearCap;
+        if (angular > BaselineDrive.maxAngularRadiansPerSecond + CommandRoundingTolerance) ++metrics.aboveBaselineAngularCap;
+        check(linear <= setting_.drive.maxLinearMetresPerSecond + CommandRoundingTolerance
+            && angular <= setting_.drive.maxAngularRadiansPerSecond + CommandRoundingTolerance,
+            "Command exceeded the selected profile caps");
         metrics.skipped += cycle.skippedPeriods;
         if (cycle.requested->linearMetersPerSecond != cycle.bounded->linearMetersPerSecond
             || cycle.requested->angularRadiansPerSecond != cycle.bounded->angularRadiansPerSecond) ++metrics.shaped;
@@ -308,14 +333,16 @@ public:
     {
         static_assert(codecell::drive::kLeftWheelChannel == codecell::drive::MotorChannel::M2);
         static_assert(codecell::drive::kRightWheelChannel == codecell::drive::MotorChannel::M1);
-        const double scale = codecell::drive::dutyBoundCounts(Drive);
+        const auto& profile = setting_.drive;
+        const double scale = codecell::drive::dutyBoundCounts(profile);
         const double step = seconds(PhysicsPeriod);
-        const double leftOutput = Drive.leftReversed ? -motors.duty.m2 : motors.duty.m2;
-        const double rightOutput = Drive.rightReversed ? -motors.duty.m1 : motors.duty.m1;
-        left.advance(leftOutput / scale, uniform(random, -.20, .20), step);
-        right.advance(rightOutput / scale, uniform(random, -.20, .20), step);
+        const double leftOutput = profile.leftReversed ? -motors.duty.m2 : motors.duty.m2;
+        const double rightOutput = profile.rightReversed ? -motors.duty.m1 : motors.duty.m1;
+        left.advance(leftOutput / scale, uniform(random, -.20, .20), step, profile.maxWheelSpeedMetresPerSecond);
+        right.advance(rightOutput / scale, uniform(random, -.20, .20), step, profile.maxWheelSpeedMetresPerSecond);
         const double linear = (left.velocity + right.velocity) / 2.;
-        const double turn = (right.velocity - left.velocity) / Drive.trackWidthMetres * step;
+        metrics.peakActualLinear = std::max(metrics.peakActualLinear, linear);
+        const double turn = (right.velocity - left.velocity) / profile.trackWidthMetres * step;
         const double middle = pose.heading.value + turn / 2.;
         pose.x.value += linear * step * std::cos(middle);
         pose.y.value += linear * step * std::sin(middle);
@@ -344,7 +371,7 @@ private:
         return std::lerp(min, max, static_cast<double>(source()) / (static_cast<double>(source.max()) + 1.));
     }
 
-    Setting setting_;
+    const Setting& setting_;
     std::mt19937 random, cameraRandom;
     std::deque<ImagePose> images;
     Duration nextPoll{StartAt};
@@ -353,21 +380,19 @@ private:
     ControlLoop loop;
 };
 
-void run(Setting mode, unsigned seed, std::ostream& results, std::ostream* trace, std::ostream* routes)
+void run(const Setting& setting, unsigned seed, std::ostream& results, std::ostream* trace, std::ostream* routes)
 {
-    constexpr std::array settings{"proportional", "bench_minimums", "bench_turn_plus_50_percent"};
-    const auto setting = settings[static_cast<std::size_t>(mode)];
     Timestamp now{1s};
     WorldModel world;
-    SimulationTransport transport({Duration::zero(), 3.7, Drive.maxLinearMetresPerSecond,
-        Drive.maxAngularRadiansPerSecond, FirmwareValidity});
+    SimulationTransport transport({Duration::zero(), 3.7, setting.drive.maxLinearMetresPerSecond,
+        setting.drive.maxAngularRadiansPerSecond, FirmwareValidity});
     RobotManager manager(transport, world);
     RobotTracker tracker(world, {App.tracking.staleAfter, App.tracking.lostAfter},
         {App.tracking.positionAlpha, App.tracking.headingAlpha});
     world.setWorkspaceFrame(Board, "synthetic-table");
     std::array<std::unique_ptr<Agent>, Tasks.size()> agents;
     for (std::size_t i = 0; i < Tasks.size(); ++i) {
-        agents[i] = std::make_unique<Agent>(Tasks[i], seed, mode, now, world, manager);
+        agents[i] = std::make_unique<Agent>(Tasks[i], seed, setting, now, world, manager);
         auto& robot = *agents[i];
         check(manager.addRobot(robot.id, now) && manager.connect(robot.id), "Simulated robot failed to connect");
         if (routes) {
@@ -402,11 +427,12 @@ void run(Setting mode, unsigned seed, std::ostream& results, std::ostream* trace
                 other.metrics.minimumRobotClearance = std::min(other.metrics.minimumRobotClearance, margin);
             }
             if (trace && elapsed % 10ms == 0ms)
-                *trace << setting << ',' << seed << ',' << name(robot.kind) << ',' << elapsed.count() << ','
+                *trace << setting.name << ',' << seed << ',' << name(robot.kind) << ',' << elapsed.count() << ','
                     << robot.pose.x.value << ',' << robot.pose.y.value << ',' << robot.pose.heading.value << ','
                     << robot.left.velocity << ',' << robot.right.velocity << ',' << robot.motors.duty.m2 << ','
                     << robot.motors.duty.m1 << ',' << robot.setpoint.linearMetersPerSecond << ','
-                    << robot.setpoint.angularRadiansPerSecond << '\n';
+                    << robot.setpoint.angularRadiansPerSecond << ','
+                    << robot.left.drift << ',' << robot.right.drift << '\n';
         }
         if (elapsed < EndAt)
             for (auto& robot : agents) robot->advance();
@@ -419,7 +445,7 @@ void run(Setting mode, unsigned seed, std::ostream& results, std::ostream* trace
             check(m.skipped > 0 && m.firstAfterGapMs >= 0, "Scheduler Gap invariant failed");
         check(robot->motors.duty == MotorDuty{}, "Nonzero firmware output at the end of the run");
         check(m.stopSubmitted, "Run completed without a Stop submission");
-        results << setting << ',' << seed << ',' << (seed % 2 == 0 ? "low" : "high") << ',' << name(robot->kind)
+        results << setting.name << ',' << seed << ',' << (seed % 2 == 0 ? "low" : "high") << ',' << name(robot->kind)
             << ',' << m.outcome << ',' << m.phase << ',' << m.arrivalMs << ',' << distance(robot->pose, robot->target) * 1000.
             << ',' << robot->headingError(robot->pose) << ',' << m.measuredHeadingErrorAtArrival
             << ',' << m.trueHeadingErrorAtArrival
@@ -429,7 +455,8 @@ void run(Setting mode, unsigned seed, std::ostream& results, std::ostream* trace
             << ',' << m.inhibitMs << ',' << m.expiryMs << ',' << m.dutyZeroMs << ',' << m.firstAfterGapMs
             << ',' << m.lastPreGapMotionMs << ',' << (m.stopSubmitted ? 1 : 0) << ',' << m.pulseCommands
             << ',' << m.peakInPlaceTurn << ',' << m.atForwardMinimum << ',' << m.atTurnMinimum
-            << ',' << m.lastPreGapRequestMs << '\n';
+            << ',' << m.lastPreGapRequestMs << ',' << m.peakCommandLinear << ',' << m.peakCommandAngular
+            << ',' << m.peakActualLinear << ',' << m.aboveBaselineLinearCap << ',' << m.aboveBaselineAngularCap << '\n';
     }
 }
 
@@ -467,15 +494,17 @@ try {
                "measured_heading_at_arrival_rad,true_heading_at_arrival_rad,path_rms_mm,"
                "edge_clearance_mm,robot_clearance_mm,submitted,skipped,shaped,max_pose_age_ms,"
                "inhibit_ms,expiry_ms,duty_zero_ms,first_post_gap_ms,last_pre_gap_motion_ms,stop_submitted,"
-               "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms\n";
-    trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s\n";
+               "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms,"
+               "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s\n";
+    trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s,"
+             "left_drift_fraction,right_drift_fraction\n";
     routes << "task,x_m,y_m\n";
-    for (const auto setting : {Setting::Proportional, Setting::Bench, Setting::FasterTurn})
+    for (const auto& setting : Settings)
         for (unsigned seed = 0; seed < count; ++seed)
             run(setting, seed, results, seed == traceSeed ? &trace : nullptr,
-                seed == traceSeed && setting == Setting::Proportional ? &routes : nullptr);
+                seed == traceSeed && &setting == &Settings.front() ? &routes : nullptr);
     for (auto* file : {&results, &trace, &routes}) file->close();
-    std::cout << "Wrote " << count * 3 * Tasks.size() << " robot outcomes to " << directory << '\n';
+    std::cout << "Wrote " << count * Settings.size() * Tasks.size() << " robot outcomes to " << directory << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

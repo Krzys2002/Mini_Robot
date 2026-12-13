@@ -12,9 +12,13 @@ LABELS = {
     "legacy_bench": "Previous bench",
     "bench_minimums": "Bench minimums",
     "bench_turn_plus_50_percent": "Bench +50% turn",
+    "bench_matched_wheel_cap": "Matched 0.15 m/s wheels",
+    "bench_turn_cap_7_5": "7.5 rad/s cap",
+    "bench_forward_0_15": "0.15 / 0.10 m/s forward",
 }
-COLORS = dict(zip(LABELS, ("#245789", "#858287", "#b9582b", "#147f6c")))
-STYLES = dict(zip(LABELS, ("-", ":", "--", "-.")))
+COLORS = dict(zip(LABELS, ("#245789", "#858287", "#b9582b", "#147f6c",
+                          "#4e6382", "#7852a5", "#b52859")))
+STYLES = dict(zip(LABELS, ("-", ":", "--", "-.", ":", "--", "-")))
 TASKS = {
     "point": "Point goal",
     "path": "Drawn path",
@@ -56,6 +60,21 @@ def paired_summary(rows):
     seeds = {seed for seed, _ in keys}
     if keys != {(seed, task) for seed in seeds for task in TASKS}:
         raise ValueError("The simulation output must contain every task for each seed")
+
+    limits_settings = [setting for setting in settings
+                       if "peak_command_mps" in by_task(rows, "point", setting)[0]]
+    if limits_settings:
+        yield "| Setting | Peak forward command (m/s) | Peak turn command (rad/s) | Peak modeled forward speed (m/s) | Commands above 0.10 m/s | Commands above 5 rad/s |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: |"
+        for setting in limits_settings:
+            trials = [row for row in rows if row["setting"] == setting]
+            speeds = [max(values(trials, field))
+                      for field in ("peak_command_mps", "peak_command_rad_s", "peak_actual_mps")]
+            counts = [sum(int(row[field]) for row in trials)
+                      for field in ("commands_above_0_10_mps", "commands_above_5_rad_s")]
+            yield (f"| {LABELS[setting]} | {speeds[0]:.3f} | {speeds[1]:.2f} | "
+                   f"{speeds[2]:.3f} | {counts[0]} | {counts[1]} |")
+        yield ""
 
     yield "| Task | Drag | Setting | Reported arrivals | In tolerance at rest | Median arrival (s) | Median final error (mm) | Median heading error (rad) | Median path RMS (mm) |"
     yield "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
@@ -217,6 +236,24 @@ def draw_plots(rows, trace, routes, directory):
     axes[0].set_ylabel("Largest absolute PWM duty (counts)")
     axes[1].legend(frameon=False, loc="upper right", fontsize=8)
     save(fig, "interruptions.png")
+
+    wheels = by_task(trace, "path", "bench_forward_0_15")
+    if wheels and "left_drift_fraction" in wheels[0]:
+        wheels = [row for row in wheels if int(row["t_ms"]) <= 8000]
+        t = [int(row["t_ms"]) / 1000 for row in wheels]
+        fig, axes = plt.subplots(2, 1, figsize=(9, 5), sharex=True, layout="constrained")
+        fig.suptitle(f"Independent wheel variation on a drawn path\nSeed {seed} · {drag_label}",
+                     fontsize=14, fontweight="bold")
+        for side, color in zip(("left", "right"), ("#245789", "#b9582b")):
+            axes[0].plot(t, [100 * float(row[f"{side}_drift_fraction"]) for row in wheels],
+                         color=color, label=f"{side.capitalize()} wheel", linewidth=1)
+            axes[1].plot(t, [float(row[f"{side}_mps"]) for row in wheels], color=color, linewidth=1.1)
+        axes[0].set_ylabel("Random speed multiplier (%)")
+        axes[1].set(xlabel="Time (s)", ylabel="Simulated wheel speed (m/s)")
+        axes[0].legend(frameon=False, loc="upper right")
+        for axis in axes:
+            axis.grid()
+        save(fig, "wheel-variation.png")
 
 
 def main():

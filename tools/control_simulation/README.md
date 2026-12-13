@@ -5,6 +5,57 @@ the robot was still turning, and the path controller stalled before its first wa
 under high drag. The follow-up retests both fixes using the same seeds and includes a
 third setting with faster turn requests.
 
+## Turn-cap and forward-speed tests
+
+The +50% **cap-only** case raises the commanded turn ceiling from 5 to 7.5 rad/s.
+It keeps the normal turn gains, 2.5 rad/s coarse minimum, 0.10 m/s forward cap,
+and 0.06 m/s forward minimum. The separate forward-speed case uses a 0.15 m/s
+cap and a 0.10 m/s minimum while keeping the turn cap at 5 rad/s.
+
+The firmware drive model needs a 0.15 m/s wheel-speed ceiling for either case.
+At 40 mm track width, turning in place at 7.5 rad/s needs 0.15 m/s at each wheel.
+The benchmark therefore includes a matched control with that same wheel model
+and the original body caps and minimums. The modeled PWM-to-speed calibration
+changes with the wheel ceiling, so compare the two cases with this matched
+control. The original 0.10 m/s wheel profile and earlier +50% gain/minimum
+setting are retained in the output.
+
+| Metric across seeds 0–63 | Matched control | 7.5 rad/s turn cap | 0.15 m/s max, 0.10 m/s min forward |
+| --- | ---: | ---: | ---: |
+| Peak submitted turn | 5.00 rad/s | 7.50 rad/s | 5.00 rad/s |
+| Peak submitted forward speed | 0.100 m/s | 0.100 m/s | 0.150 m/s |
+| Point arrivals confirmed within both tolerances at rest | 36/64 | 35/64 | 37/64 |
+| High-drag path first waypoint reached | 32/32 | 32/32 | 32/32 |
+| High-drag path arrivals confirmed | 11/32 | 11/32 | 30/32 |
+| High-drag paths in endpoint tolerance at rest | 13/32 | 13/32 | 31/32 |
+| Median confirmed high-drag path time | 22.10 s | 22.10 s | 13.75 s |
+
+The higher turn cap produced 86 commands above 5 rad/s across seven point-goal
+runs. It had no effect on the tested paths. The faster forward setting submitted
+5,642 commands above 0.10 m/s. Its peak modeled forward speed reached 0.169 m/s
+because the cap applies to the command and the open-loop plant applies wheel
+gain and disturbances after the firmware output. None of these profiles changes
+the production limits or establishes a physical speed.
+
+Both wheels have independently sampled gain, deadband, time constant, and a
+new random disturbance every 5 ms. The disturbance is filtered before it
+multiplies each wheel's speed. The `left_drift_fraction` and
+`right_drift_fraction` columns in `trace.csv` expose the two disturbances.
+Identical seeds produced the same per-wheel disturbances at every sampled
+time across the settings. The wheel plot shows both independent variations and
+the resulting speeds.
+
+To generate this comparison with the build described below:
+
+```sh
+"$run_dir/control_simulation" "$run_dir/limits" 64 1
+python3 tools/control_simulation/report.py "$run_dir/limits" --plots \
+  > "$run_dir/limits/comparison.md"
+```
+
+The expanded suite ran 1,536 robot outcomes. A rerun produced identical CSVs,
+and the 768 original outcomes matched on every previously recorded field.
+
 ## Follow-up with the same seeds
 
 - **Final heading:** The controller uses the minimum for coarse turns, then uses
