@@ -336,6 +336,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         camera/V4l2Identity.cpp camera/V4l2Identity.hpp
             camera/V4l2CameraDeviceDiscovery.hpp
             camera/V4l2CameraDeviceDiscovery.cpp
+            camera/V4l2Exposure.hpp
+            camera/V4l2Exposure.cpp
             camera/V4l2CameraSource.hpp
             camera/V4l2CameraSource.cpp
         )

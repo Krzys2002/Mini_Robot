@@ -16,7 +16,9 @@ constexpr std::uint8_t UvcManualMode = 0x01;
 constexpr std::uint8_t UvcAperturePriorityMode = 0x08;
 constexpr int AeModeSelector = 0x02;
 constexpr int ExposureSelector = 0x04;
-constexpr std::array<unsigned char, 4> Exposure15600Microseconds{156, 0, 0, 0}; // 100 µs units, little endian.
+constexpr std::uint32_t ExposureUnits = ManualCameraExposureDuration / std::chrono::microseconds{100};
+constexpr std::array<unsigned char, 4> ExposureValue{
+    ExposureUnits & 0xff, (ExposureUnits >> 8) & 0xff, (ExposureUnits >> 16) & 0xff, ExposureUnits >> 24};
 
 // VideoControl camera terminal (UVC 1.0, class-specific INPUT_TERMINAL).
 std::optional<std::uint16_t> cameraTerminal(libusb_device* device)
@@ -138,7 +140,7 @@ std::string MacUsbCameraExposure::setManual(bool enabled)
         connection_ = std::move(connection);
     }
     if (connection_->set(AeModeSelector, std::array{UvcManualMode})
-        && connection_->set(ExposureSelector, Exposure15600Microseconds)) {
+        && connection_->set(ExposureSelector, ExposureValue)) {
         state_ = CameraExposureState::Manual;
         return {};
     }
