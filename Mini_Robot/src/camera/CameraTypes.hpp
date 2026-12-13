@@ -40,6 +40,7 @@ struct CameraCaptureSettings {
 
 enum class CameraState { Stopped, Starting, Streaming, Stopping, Disconnected, Fault };
 enum class CameraExposureState { Unsupported, Automatic, Manual, Unknown };
+inline constexpr auto ManualCameraExposureDuration = std::chrono::microseconds{15600};
 // Unsigned 8-bit channels in the named order; Rgba8 uses straight (not
 // premultiplied) alpha. Image origin is top-left, +u right, +v down.
 enum class PixelFormat { Gray8, Rgb8, Rgba8 };
