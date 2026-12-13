@@ -14,6 +14,7 @@
 #include "../calibration/HomographyFixtures.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDialog>
 #include <QTemporaryDir>
 #include <QEventLoop>
@@ -294,6 +295,43 @@ TEST(DesktopIntegrationTest, ButtonsRequestCameraChangesAndFrameEventsUpdateTheV
     EXPECT_EQ(fixture.label("frameDescription")->text(), QStringLiteral("No frames received"));
     EXPECT_TRUE(fixture.button("startCamera")->isEnabled());
     EXPECT_FALSE(fixture.button("stopCamera")->isEnabled());
+}
+
+TEST(DesktopIntegrationTest, ManualExposureIsOptionalAndUsesCameraAcknowledgements)
+{
+    DesktopFixture fixture;
+    auto* option = fixture.window.findChild<QCheckBox*>(QStringLiteral("cameraManualExposure"));
+    ASSERT_TRUE(option);
+    EXPECT_TRUE(option->isHidden());
+
+    auto& camera = installManualCamera(fixture.controller);
+    camera.publishExposure(CameraExposureState::Automatic);
+    EXPECT_FALSE(option->isHidden());
+    EXPECT_FALSE(option->isEnabled());
+    option->click();
+    EXPECT_TRUE(camera.exposureRequests.empty());
+
+    fixture.controller.startCamera();
+    camera.publishState(CameraState::Streaming, fixture.now);
+    ASSERT_TRUE(option->isEnabled());
+    option->click();
+    EXPECT_EQ(camera.exposureRequests, (std::vector<bool>{true}));
+    camera.publishExposure(CameraExposureState::Automatic); // Enable failed and rolled back.
+    EXPECT_FALSE(option->isChecked());
+
+    option->click();
+    camera.publishExposure(CameraExposureState::Manual);
+    EXPECT_TRUE(option->isChecked());
+    option->click();
+    EXPECT_EQ(camera.exposureRequests, (std::vector<bool>{true, true, false}));
+    camera.publishExposure(CameraExposureState::Automatic);
+    EXPECT_FALSE(option->isChecked());
+
+    fixture.controller.stopCamera();
+    EXPECT_FALSE(option->isEnabled());
+    camera.publishState(CameraState::Stopped, fixture.now);
+    installManualCamera(fixture.controller);
+    EXPECT_TRUE(option->isHidden());
 }
 
 TEST(DesktopIntegrationTest, TransportEventsAndExplicitPoseUpdatesReachTheView)
