@@ -5,9 +5,34 @@ the robot was still turning, and the path controller stalled before its first wa
 under high drag. The follow-up retests both fixes using the same seeds and includes a
 third setting with faster turn requests.
 
+## Path tuning for 1- and 2-second disturbances
+
+The original bench path controller could spend several seconds alternating
+brief turn requests and settling waits near a waypoint. At low wheel output,
+some of those short turns barely overcame the modeled deadband. Bench path
+waypoints now use continuous, bounded in-place steering while the measured
+bearing is outside the forward approach range. Forward pulses still wait for
+a fresh pose captured after the stop and settling interval. Position tolerance,
+arrival confirmation and the point-goal policy are unchanged.
+
+The comparison uses seeds 0–63, the same firmware model, a 0.15 m/s forward cap,
+a 0.10 m/s forward minimum, and the same 24-second cutoff.
+
+| Wheel disturbance redraw | Confirmed high-drag paths before | Confirmed high-drag paths after | Median high-drag arrival before | Median high-drag arrival after | Median high-drag cross-track RMS before / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 s | 28/32 | 32/32 | 15.025 s | 13.325 s | 4.96 / 4.81 mm |
+| 2 s | 27/32 | 32/32 | 15.05 s | 13.70 s | 4.74 / 4.35 mm |
+
+All 32 tuned runs per interval were within 5 mm of the endpoint at rest. The
+tuned setting also finished 32/32 high-drag runs at each interval on seeds
+64–127. The 0.06 m/s minimum with the faster wheel model and 2-second
+disturbances had one fewer confirmed completion, from 11/32 to 10/32, with
+12/32 within endpoint tolerance at rest in both runs. The 7.5 rad/s cap paired
+with that smaller forward minimum gave the same path results.
+
 ## Wheel disturbance redraw interval
 
-The simulator now defaults to a new independent disturbance for each wheel
+The simulator defaults to a new independent disturbance for each wheel
 every **1 second**. Pass `2000` for a 2-second interval or `5` to reproduce
 the original 5 ms runs. Each wheel holds its own draw until the next boundary.
 The existing filter and wheel dynamics continue updating every 5 ms. The

@@ -39,7 +39,10 @@ scales forward and turn requests together within the configured velocity caps.
 
 Add `--ble-visual-angular-step` to enable a 2.5 rad/s minimum for coarse
 in-place turns. Precise bearing and final-heading corrections can request
-smaller turns and wait for a new pose captured while settling. Bench arrival
+smaller turns and wait for a new pose captured while settling. At bench path
+waypoints the robot instead keeps turning in place until its bearing is close
+enough for the next forward move, then waits for a settled pose before moving
+forward. Bench arrival
 requires distinct observations after the settling interval. Precision moves
 use a shorter command validity, limited to 70 ms at the usual 50 ms loop period.
 The run export records the active minimums, the policy requests and the

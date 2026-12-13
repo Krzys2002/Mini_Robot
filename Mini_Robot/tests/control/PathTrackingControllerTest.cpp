@@ -47,6 +47,43 @@ TEST(PathTrackingControllerTest, BenchApproachUsesForwardMinimumAndHandsOffToCur
                 2. * dy / (dx * dx + dy * dy), 1e-12);
 }
 
+TEST(PathTrackingControllerTest, BenchWaypointTurnsUntilItCanSettleForAForwardPulse)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.10, 2.5};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.25, .25), point(.55, .25)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.225}, Meters{.25}, Radians{-.6}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+
+    const auto turn = path.calculate(input);
+    ASSERT_TRUE(turn);
+    EXPECT_DOUBLE_EQ(turn->linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(turn->angularRadiansPerSecond, 2.5);
+    EXPECT_FALSE(path.commandIsPulse());
+
+    input.robot.pose->heading = Radians{0.};
+    input.cycleAt = Timestamp{1050ms};
+    input.robot.poseUpdatedAt = input.cycleAt;
+    const auto stop = path.calculate(input);
+    ASSERT_TRUE(stop);
+    EXPECT_DOUBLE_EQ(stop->linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(stop->angularRadiansPerSecond, 0.);
+
+    input.cycleAt = Timestamp{1250ms};
+    input.robot.poseUpdatedAt = Timestamp{1200ms};
+    const auto hold = path.calculate(input);
+    ASSERT_TRUE(hold);
+    EXPECT_DOUBLE_EQ(hold->linearMetersPerSecond, 0.);
+
+    input.robot.poseUpdatedAt = Timestamp{1220ms};
+    const auto advance = path.calculate(input);
+    ASSERT_TRUE(advance);
+    EXPECT_DOUBLE_EQ(advance->linearMetersPerSecond, .10);
+    EXPECT_TRUE(path.commandIsPulse());
+}
+
 TEST(PathTrackingControllerTest, RejectsInvalidGeometryAndDoesNotSkipAShortLoop)
 {
     PathTrackingController path{config};

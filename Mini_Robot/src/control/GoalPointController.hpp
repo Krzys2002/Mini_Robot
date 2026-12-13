@@ -9,6 +9,9 @@ struct BenchMotionTuning {
     // minimum magnitudes for individual near-goal corrections.
     double forwardMinimumMetersPerSecond{};
     double turnMinimumRadiansPerSecond{};
+    // Path waypoints need a bearing for the next forward move, without
+    // precision alignment to a final heading.
+    bool continuousBearingCorrection{};
 };
 
 struct GoalPointControllerConfig {

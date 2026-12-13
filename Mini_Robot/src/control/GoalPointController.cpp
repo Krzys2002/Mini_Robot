@@ -200,8 +200,9 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
     if (nearPosition && forwardMinimum > 0. && turnMinimum > 0.
         && (result.state == GoalControlState::Approaching || result.state == GoalControlState::TurningToPoint)
         && std::abs(result.error.bearingRadians) > PrecisionBearingLimit) {
-        if (precisionPhase_ == PrecisionPhase::Bearing || std::abs(result.error.bearingRadians)
-            <= PrecisionBearingLimit + turnMinimum * TurnBrakingHorizonSeconds)
+        if (!config_.bench.continuousBearingCorrection
+            && (precisionPhase_ == PrecisionPhase::Bearing || std::abs(result.error.bearingRadians)
+                <= PrecisionBearingLimit + turnMinimum * TurnBrakingHorizonSeconds))
             return turnPulse(input, PrecisionPhase::Bearing, result.error.bearingRadians, command.angularRadiansPerSecond);
         clearPrecision();
         return {0., std::copysign(std::max(std::abs(command.angularRadiansPerSecond), turnMinimum),

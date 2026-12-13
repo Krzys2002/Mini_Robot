@@ -12,6 +12,7 @@ namespace {
 GoalPointControllerConfig positionOnly(GoalPointControllerConfig config)
 {
     config.alignFinalHeading = false;
+    config.bench.continuousBearingCorrection = true;
     return config;
 }
 
