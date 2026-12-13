@@ -127,8 +127,14 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
         direction->installEventFilter(this);
         connect(direction, &QPushButton::released, &controller, &DesktopController::cancelManualDrive);
     }
-    connect(linear, &QDoubleSpinBox::valueChanged, &controller, &DesktopController::cancelManualDrive);
-    connect(angular, &QDoubleSpinBox::valueChanged, &controller, &DesktopController::cancelManualDrive);
+    connect(linear, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        requestedLinearSpeed_ = value;
+        controller_.cancelManualDrive();
+    });
+    connect(angular, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        requestedAngularSpeed_ = value;
+        controller_.cancelManualDrive();
+    });
     connect(&controller, &DesktopController::robotActionsChanged, this,
         [=](bool canConnect, bool canDisconnect, bool drive, bool canStop, bool estop) {
         connectRobot->setEnabled(canConnect);
@@ -142,19 +148,17 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     connect(&controller, &DesktopController::connectionStatusChanged, this,
         [connection](const QString& text, bool, bool) { connection->setText(text); });
     connect(&controller, &DesktopController::telemetryDescriptionChanged, telemetry, &QLabel::setText);
-    // The ceiling follows the selected robot's session (#336). A value the operator left
-    // at the previous ceiling follows it; a deliberately lower value is kept if it fits.
-    const auto applyLimit = [](QDoubleSpinBox* value, double limit) {
+    // Session limits clamp the displayed speed. Only operator edits change the requested speed.
+    const auto applyLimit = [](QDoubleSpinBox* value, double limit, std::optional<double> requested) {
         const QSignalBlocker block(value);
-        const bool atCeiling = value->value() >= value->maximum();
         value->setRange(0, limit);
         value->setSingleStep(limit / kSpeedStepsPerRange);
-        if (atCeiling) value->setValue(limit);
+        value->setValue(requested.value_or(limit));
     };
     connect(&controller, &DesktopController::velocityLimitsChanged, this,
-        [linear, angular, applyLimit](double maximumLinear, double maximumAngular) {
-            applyLimit(linear, maximumLinear);
-            applyLimit(angular, maximumAngular);
+        [this, linear, angular, applyLimit](double maximumLinear, double maximumAngular) {
+            applyLimit(linear, maximumLinear, requestedLinearSpeed_);
+            applyLimit(angular, maximumAngular, requestedAngularSpeed_);
         });
     connect(&controller, &DesktopController::manualStatusChanged, status, &QLabel::setText);
     installEventFilter(this);

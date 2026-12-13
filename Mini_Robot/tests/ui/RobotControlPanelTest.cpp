@@ -105,6 +105,20 @@ TEST(RobotControlPanelTest, UnsetLimitsFollowTheConnectedRobotAndRevertWhenItLea
     EXPECT_DOUBLE_EQ(angular->maximum(), kFallbackMaximumAngularRadiansPerSecond);
     EXPECT_DOUBLE_EQ(angular->value(), kFallbackMaximumAngularRadiansPerSecond);
 }
+TEST(RobotControlPanelTest, ReconnectRestoresOperatorSpeedClampedByFallback)
+{
+    Fixture f{{}, benchRobot};
+    auto* angular = f.window.findChild<QDoubleSpinBox*>("manualAngularSpeed");
+    ASSERT_NE(angular, nullptr);
+    f.connected();
+    angular->setValue(2.0);
+    f.transport.publishState(one, ConnectionState::Disconnected, MonotonicClock::now());
+    EXPECT_DOUBLE_EQ(angular->value(), kFallbackMaximumAngularRadiansPerSecond);
+    f.connected();
+    EXPECT_DOUBLE_EQ(angular->maximum(), 5.0);
+    EXPECT_DOUBLE_EQ(angular->value(), 2.0);
+}
+
 TEST(RobotControlPanelTest, ConfiguredLimitsAreLoweredToTheRobotButNeverRaised)
 {
     ManualControlConfig above;

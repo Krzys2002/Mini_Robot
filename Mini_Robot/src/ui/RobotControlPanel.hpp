@@ -2,6 +2,8 @@
 #include <QWidget>
 #include <QPointer>
 
+#include <optional>
+
 namespace micro_robot {
 class DesktopController;
 // Presentation only. The controller bounds commands and owns connection/input
@@ -17,5 +19,7 @@ protected:
 private:
     DesktopController& controller_;
     QPointer<QWidget> watchedWindow_;
+    std::optional<double> requestedLinearSpeed_;
+    std::optional<double> requestedAngularSpeed_;
 };
 } // namespace micro_robot
