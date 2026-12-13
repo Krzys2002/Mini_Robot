@@ -25,7 +25,7 @@ struct ControlLoopConfig {
 };
 
 enum class ControlLoopState { Stopped, Running, Inhibited };
-enum class VelocityShaping { ConfiguredBenchMinimums, InPlaceBenchMinimumOnly };
+enum class VelocityShaping { ConfiguredBenchMinimums, InPlaceBenchMinimumOnly, PolicyManaged };
 enum class ControlOperationalState { Ready, Running, Paused, LostTracking, LostConnection, EStop, Fault };
 // Shared translation of the authoritative RobotManager session into the
 // control-domain state vocabulary. Tracking and loop lifecycle are layered on top.
@@ -72,8 +72,8 @@ public:
 
     // Target is in the current metric world frame. Invalid values are rejected
     // without modifying the old target. Target changes require a stopped loop.
-    // Both modes restrict the angular minimum to in-place turns. Path tracking
-    // skips the linear minimum to preserve the controller's curvature while moving.
+    // Generic shaping restricts the angular minimum to in-place turns.
+    // PolicyManaged allows the policy to handle minimums using its current phase.
     [[nodiscard]] bool setTarget(Pose2D target, VelocityShaping shaping = VelocityShaping::ConfiguredBenchMinimums);
     // Explicit start/restart only; failure never arms. First poll is due now.
     [[nodiscard]] bool start();

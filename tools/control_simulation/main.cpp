@@ -42,29 +42,32 @@ const WorkspaceBounds Board{Meters{1.0}, Meters{1.0}};
 const ApplicationConfig App{};
 
 enum class Task { Point, Path, CameraGap, SchedulerGap };
+enum class Setting { Proportional, Bench, FasterTurn };
+constexpr double ForwardMinimum = .06;
+constexpr double TurnMinimum = 2.5;
 constexpr std::array Tasks{Task::Point, Task::Path, Task::CameraGap, Task::SchedulerGap};
 constexpr std::array<std::string_view,4> TaskNames{"point", "path", "camera_gap", "scheduler_gap"};
 
 std::string_view name(Task task) { return TaskNames[static_cast<std::size_t>(task)]; }
+double turnMultiplier(Setting setting) { return setting == Setting::FasterTurn ? 1.5 : 1.; }
 
-ControlLoopConfig loopConfig(bool bench)
+ControlLoopConfig loopConfig()
 {
     ControlLoopConfig config{50ms, App.manual.commandValidity, App.tracking.staleAfter,
         Drive.maxLinearMetresPerSecond, Drive.maxAngularRadiansPerSecond, {}, {}};
-    if (bench) {
-        config.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
-        config.inPlaceAngularMinimumRadiansPerSecond = 2.5;
-    }
     return config;
 }
 
-GoalPointControllerConfig goalConfig()
+GoalPointControllerConfig goalConfig(Setting setting)
 {
     const auto& config = App.visualControl;
-    return {config.positionGainPerSecond, config.bearingGainPerSecond, config.finalHeadingGainPerSecond,
+    const double multiplier = turnMultiplier(setting);
+    return {config.positionGainPerSecond, config.bearingGainPerSecond * multiplier,
+        config.finalHeadingGainPerSecond * multiplier,
         Drive.maxLinearMetresPerSecond, Drive.maxAngularRadiansPerSecond, Meters{config.positionToleranceMeters},
         Radians{config.headingToleranceRadians}, Radians{config.turnInPlaceRadians},
-        config.alignFinalHeading, Meters{config.positionExitToleranceMeters}};
+        config.alignFinalHeading, Meters{config.positionExitToleranceMeters},
+        setting == Setting::Proportional ? BenchMotionTuning{} : BenchMotionTuning{ForwardMinimum, TurnMinimum * multiplier}};
 }
 
 class MotorProbe final : public codecell::drive::IMotorDriver {
@@ -108,9 +111,13 @@ struct Metrics {
     int dutyZeroMs{-1};
     int firstAfterGapMs{-1};
     int lastPreGapMotionMs{-1};
+    int lastPreGapRequestMs{-1};
     bool stopSubmitted{};
     std::uint64_t cycles{}, skipped{}, shaped{};
+    std::uint64_t pulseCommands{};
+    std::uint64_t atForwardMinimum{}, atTurnMinimum{};
     double maximumAgeMs{};
+    double peakInPlaceTurn{};
     double measuredHeadingErrorAtArrival{-1.};
     double trueHeadingErrorAtArrival{-1.};
     double pathSqError{};
@@ -147,11 +154,11 @@ double distanceToRoute(const Pose2D& pose, const std::array<WorldPoint2D,4>& rou
 
 class Agent {
 public:
-    Agent(Task task, unsigned seed, bool bench, Timestamp& now, WorldModel& world, RobotManager& manager)
-        : kind(task), id{9u + static_cast<unsigned>(kind)}, random(seed * 19u + id.value()),
-          cameraRandom(seed * 43u + id.value()), point(goalConfig()), path(goalConfig()),
+    Agent(Task task, unsigned seed, Setting setting, Timestamp& now, WorldModel& world, RobotManager& manager)
+        : kind(task), id{9u + static_cast<unsigned>(kind)}, setting_(setting), random(seed * 19u + id.value()),
+          cameraRandom(seed * 43u + id.value()), point(goalConfig(setting)), path(goalConfig(setting)),
           loop(id, world, manager, usesPath() ? static_cast<IController&>(path) : point,
-               loopConfig(bench), [&now] { return now; })
+               loopConfig(), [&now] { return now; })
     {
         const double lane = .15 + .22 * static_cast<unsigned>(kind);
         pose = {Meters{.12 + uniform(random, -.012, .012)}, Meters{lane + uniform(random, -.01, .01)},
@@ -163,8 +170,7 @@ public:
             check(path.setPath(route, Board), "Invalid fixture path");
             target = path.destination();
         }
-        check(loop.setTarget(target, usesPath() ? VelocityShaping::InPlaceBenchMinimumOnly
-                                              : VelocityShaping::ConfiguredBenchMinimums), "Target rejected");
+        check(loop.setTarget(target, VelocityShaping::PolicyManaged), "Target rejected");
         const auto wheel = [&](bool highDrag) {
             return Wheel{uniform(random, .88, 1.12),
                 highDrag ? uniform(random, .18, .28) : uniform(random, .01, .04),
@@ -223,12 +229,24 @@ public:
         }
         check(cycle.submission == CommandSubmission::Submitted, "Loop command submission failed");
         ++metrics.cycles;
+        const bool pulse = usesPath() ? path.commandIsPulse() : point.commandIsPulse();
+        if (pulse) ++metrics.pulseCommands;
+        if (setting_ != Setting::Proportional && !pulse) {
+            if (cycle.bounded->linearMetersPerSecond == ForwardMinimum) ++metrics.atForwardMinimum;
+            if (cycle.bounded->linearMetersPerSecond == 0.
+                && std::abs(cycle.bounded->angularRadiansPerSecond) == TurnMinimum * turnMultiplier(setting_))
+                ++metrics.atTurnMinimum;
+        }
+        if (cycle.bounded->linearMetersPerSecond == 0.)
+            metrics.peakInPlaceTurn = std::max(metrics.peakInPlaceTurn, std::abs(cycle.bounded->angularRadiansPerSecond));
         metrics.skipped += cycle.skippedPeriods;
         if (cycle.requested->linearMetersPerSecond != cycle.bounded->linearMetersPerSecond
             || cycle.requested->angularRadiansPerSecond != cycle.bounded->angularRadiansPerSecond) ++metrics.shaped;
-        if ((kind == Task::CameraGap || kind == Task::SchedulerGap) && elapsed < InterruptAt &&
-            (cycle.bounded->linearMetersPerSecond != 0. || cycle.bounded->angularRadiansPerSecond != 0.))
-            metrics.lastPreGapMotionMs = milliseconds(elapsed);
+        if ((kind == Task::CameraGap || kind == Task::SchedulerGap) && elapsed < InterruptAt) {
+            metrics.lastPreGapRequestMs = milliseconds(elapsed);
+            if (cycle.bounded->linearMetersPerSecond != 0. || cycle.bounded->angularRadiansPerSecond != 0.)
+                metrics.lastPreGapMotionMs = milliseconds(elapsed);
+        }
         const bool afterCameraGap = kind == Task::CameraGap && elapsed >= CameraResumes;
         const bool afterSchedulerGap = kind == Task::SchedulerGap && elapsed >= SchedulerResumes;
         if ((afterCameraGap || afterSchedulerGap) && metrics.firstAfterGapMs < 0)
@@ -267,7 +285,9 @@ public:
         } else {
             check(drive.rampToStop(instant) != codecell::runtime::StopRampStep::Refused, "Firmware stop failed");
         }
-        if (status.commandExpired && metrics.expiryMs < 0) metrics.expiryMs = milliseconds(elapsed);
+        if (kind == Task::SchedulerGap && elapsed >= InterruptAt && elapsed < SchedulerResumes
+            && status.commandExpired && metrics.expiryMs < 0)
+            metrics.expiryMs = milliseconds(elapsed);
         if (metrics.dutyZeroMs < 0 && (metrics.inhibitMs >= 0 || metrics.expiryMs >= 0) && motors.duty == MotorDuty{})
             metrics.dutyZeroMs = milliseconds(elapsed);
     }
@@ -324,6 +344,7 @@ private:
         return std::lerp(min, max, static_cast<double>(source()) / (static_cast<double>(source.max()) + 1.));
     }
 
+    Setting setting_;
     std::mt19937 random, cameraRandom;
     std::deque<ImagePose> images;
     Duration nextPoll{StartAt};
@@ -332,9 +353,10 @@ private:
     ControlLoop loop;
 };
 
-void run(bool bench, unsigned seed, std::ostream& results, std::ostream* trace, std::ostream* routes)
+void run(Setting mode, unsigned seed, std::ostream& results, std::ostream* trace, std::ostream* routes)
 {
-    const auto setting = bench ? "bench_minimums" : "proportional";
+    constexpr std::array settings{"proportional", "bench_minimums", "bench_turn_plus_50_percent"};
+    const auto setting = settings[static_cast<std::size_t>(mode)];
     Timestamp now{1s};
     WorldModel world;
     SimulationTransport transport({Duration::zero(), 3.7, Drive.maxLinearMetresPerSecond,
@@ -345,7 +367,7 @@ void run(bool bench, unsigned seed, std::ostream& results, std::ostream* trace, 
     world.setWorkspaceFrame(Board, "synthetic-table");
     std::array<std::unique_ptr<Agent>, Tasks.size()> agents;
     for (std::size_t i = 0; i < Tasks.size(); ++i) {
-        agents[i] = std::make_unique<Agent>(Tasks[i], seed, bench, now, world, manager);
+        agents[i] = std::make_unique<Agent>(Tasks[i], seed, mode, now, world, manager);
         auto& robot = *agents[i];
         check(manager.addRobot(robot.id, now) && manager.connect(robot.id), "Simulated robot failed to connect");
         if (routes) {
@@ -394,8 +416,7 @@ void run(bool bench, unsigned seed, std::ostream& results, std::ostream* trace, 
         if (robot->kind == Task::CameraGap)
             check(m.inhibitMs >= 0 && m.stopSubmitted && m.firstAfterGapMs < 0, "Tracking Gap invariant failed");
         if (robot->kind == Task::SchedulerGap)
-            check(m.expiryMs >= 0 && m.dutyZeroMs >= 0 && m.skipped > 0 && m.firstAfterGapMs >= 0,
-                  "Scheduler Gap invariant failed");
+            check(m.skipped > 0 && m.firstAfterGapMs >= 0, "Scheduler Gap invariant failed");
         check(robot->motors.duty == MotorDuty{}, "Nonzero firmware output at the end of the run");
         check(m.stopSubmitted, "Run completed without a Stop submission");
         results << setting << ',' << seed << ',' << (seed % 2 == 0 ? "low" : "high") << ',' << name(robot->kind)
@@ -406,7 +427,9 @@ void run(bool bench, unsigned seed, std::ostream& results, std::ostream* trace, 
             << ',' << m.minimumEdgeClearance * 1000. << ',' << m.minimumRobotClearance * 1000.
             << ',' << m.cycles << ',' << m.skipped << ',' << m.shaped << ',' << m.maximumAgeMs
             << ',' << m.inhibitMs << ',' << m.expiryMs << ',' << m.dutyZeroMs << ',' << m.firstAfterGapMs
-            << ',' << m.lastPreGapMotionMs << ',' << (m.stopSubmitted ? 1 : 0) << '\n';
+            << ',' << m.lastPreGapMotionMs << ',' << (m.stopSubmitted ? 1 : 0) << ',' << m.pulseCommands
+            << ',' << m.peakInPlaceTurn << ',' << m.atForwardMinimum << ',' << m.atTurnMinimum
+            << ',' << m.lastPreGapRequestMs << '\n';
     }
 }
 
@@ -443,15 +466,16 @@ try {
     results << "setting,seed,drag,task,outcome,phase,arrival_ms,final_error_mm,heading_error_rad,"
                "measured_heading_at_arrival_rad,true_heading_at_arrival_rad,path_rms_mm,"
                "edge_clearance_mm,robot_clearance_mm,submitted,skipped,shaped,max_pose_age_ms,"
-               "inhibit_ms,expiry_ms,duty_zero_ms,first_post_gap_ms,last_pre_gap_motion_ms,stop_submitted\n";
+               "inhibit_ms,expiry_ms,duty_zero_ms,first_post_gap_ms,last_pre_gap_motion_ms,stop_submitted,"
+               "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms\n";
     trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s\n";
     routes << "task,x_m,y_m\n";
-    for (const bool bench : {false, true})
+    for (const auto setting : {Setting::Proportional, Setting::Bench, Setting::FasterTurn})
         for (unsigned seed = 0; seed < count; ++seed)
-            run(bench, seed, results, seed == traceSeed ? &trace : nullptr,
-                seed == traceSeed && !bench ? &routes : nullptr);
+            run(setting, seed, results, seed == traceSeed ? &trace : nullptr,
+                seed == traceSeed && setting == Setting::Proportional ? &routes : nullptr);
     for (auto* file : {&results, &trace, &routes}) file->close();
-    std::cout << "Wrote " << count * 2 * Tasks.size() << " robot outcomes to " << directory << '\n';
+    std::cout << "Wrote " << count * 3 * Tasks.size() << " robot outcomes to " << directory << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

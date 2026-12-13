@@ -21,6 +21,32 @@ const WorkspaceBounds bounds{Meters{2}, Meters{2}};
 
 WorldPoint2D point(double x, double y) { return {Meters{x}, Meters{y}}; }
 
+TEST(PathTrackingControllerTest, BenchApproachUsesForwardMinimumAndHandsOffToCurvaturePreservingPursuit)
+{
+    auto bench = config;
+    bench.bench = {.08, 1.};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.25, .25), point(.55, .28)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.215}, Meters{.25}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    const auto approach = path.calculate(input);
+    ASSERT_TRUE(approach);
+    EXPECT_TRUE(path.approachingStart());
+    EXPECT_DOUBLE_EQ(approach->linearMetersPerSecond, .08);
+
+    input.cycleAt += 50ms;
+    input.robot.poseUpdatedAt = input.cycleAt;
+    input.robot.pose->x = Meters{.24};
+    const auto pursuit = path.calculate(input);
+    ASSERT_TRUE(pursuit && path.aimPoint());
+    EXPECT_FALSE(path.approachingStart());
+    const double dx = path.aimPoint()->x.value - input.robot.pose->x.value;
+    const double dy = path.aimPoint()->y.value - input.robot.pose->y.value;
+    EXPECT_DOUBLE_EQ(pursuit->linearMetersPerSecond, .08);
+    EXPECT_NEAR(pursuit->angularRadiansPerSecond / pursuit->linearMetersPerSecond,
+                2. * dy / (dx * dx + dy * dy), 1e-12);
+}
+
 TEST(PathTrackingControllerTest, RejectsInvalidGeometryAndDoesNotSkipAShortLoop)
 {
     PathTrackingController path{config};

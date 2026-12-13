@@ -32,17 +32,18 @@ velocity limits in addition to the normal readiness checks. A plain `--ble`
 launch disables visual motion. Manual BLE control retains its separate limits
 and acceptance requirements.
 
-Add `--ble-visual-linear-step` to enable a linear minimum of 0.06 m/s for
-point-goal control. Requests with magnitude above 0.01 m/s and below the
-minimum are raised in the requested direction. Zero and requests at or below
-the threshold keep their value. All requests remain subject to velocity caps.
+Add `--ble-visual-linear-step` to enable a 0.06 m/s forward minimum in
+point and path runs. Near a goal, short forward moves alternate with zero
+velocity and a new camera observation. While following a curve, the policy
+scales forward and turn requests together within the configured velocity caps.
 
-Add `--ble-visual-angular-step` to enable a 2.5 rad/s angular minimum for
-in-place turns. It applies only when the controller requests zero linear
-speed and a nonzero turn rate. It applies to both point and path runs.
-Requests above either minimum keep their magnitude before final limits.
-The run export records the configured minimums, the original requests and
-the final submitted speeds.
+Add `--ble-visual-angular-step` to enable a 2.5 rad/s minimum for coarse
+in-place turns. Precise bearing and final-heading corrections can request
+smaller turns and wait for a new pose captured while settling. Bench arrival
+requires distinct observations after the settling interval. Precision moves
+use a shorter command validity, limited to 70 ms at the usual 50 ms loop period.
+The run export records the active minimums, the policy requests and the
+bounded speeds submitted by the control loop.
 
 CLion's **Micro Robot Desktop (Robot 9 Bench)** run configuration uses both
 minimums with the [bench settings](../../config/robot-9-visual-bench.ini). Enable
@@ -128,10 +129,11 @@ preview. The controller aims up to 6 cm ahead by default and shortens its lookah
 short drawings. At the final waypoint it stops within the configured position
 tolerance. The separate point-goal heading field applies to point control.
 
-Path following uses proportional forward and turn requests while moving so the
-velocity ratio follows the curve. The configured and advertised velocity caps
-and the usual tracking, session and Stop checks apply. The linear bench
-minimum applies to point-goal runs. **Pause** and **Cancel path** stop the active run and retain the drawing. Selecting **Follow path** again starts at the first waypoint. The
+Path following preserves the ratio of forward and turn speed while moving.
+With the forward bench minimum enabled, the first waypoint hands off to
+pursuit within a capture radius bounded by 12 mm, a quarter of the lookahead,
+and a quarter of the first segment. The configured and advertised velocity
+caps and the usual tracking, session and Stop checks apply. **Pause** and **Cancel path** stop the active run and retain the drawing. Selecting **Follow path** again starts at the first waypoint. The
 simulation and supervised BLE launch rules above apply to both modes.
 
 The panel retains its original constructor and `presentPreview` entry point.

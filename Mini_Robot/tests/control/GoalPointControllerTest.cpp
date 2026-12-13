@@ -20,6 +20,37 @@ constexpr double pi = std::numbers::pi;
 const GoalPointControllerConfig config{1.0, 3.0, 2.0, .25, 1.5, Meters{.005}, Radians{.01}, Radians{pi / 3.0}, true, Meters{.01}};
 Pose2D pose(double x, double y, double heading) { return {Meters{x}, Meters{y}, Radians{heading}}; }
 
+TEST(GoalPointControllerTest, BenchHeadingPulseWaitsForNewSettledObservationsBeforeArrival)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 2.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, .20), Timestamp{1s}};
+    const auto observe = [&](std::chrono::milliseconds cycle, std::chrono::milliseconds capture, double heading) {
+        input.cycleAt = Timestamp{cycle};
+        input.robot.poseUpdatedAt = Timestamp{capture};
+        input.robot.pose = pose(.2, .2, heading);
+        return controller.calculate(input).value();
+    };
+
+    EXPECT_DOUBLE_EQ(observe(1000ms, 960ms, 0.).angularRadiansPerSecond, 0.);
+    const auto pulse = observe(1200ms, 1165ms, 0.);
+    EXPECT_GT(pulse.angularRadiansPerSecond, 0.);
+    EXPECT_LT(pulse.angularRadiansPerSecond, bench.bench.turnMinimumRadiansPerSecond);
+    EXPECT_TRUE(controller.commandIsPulse());
+    EXPECT_DOUBLE_EQ(observe(1250ms, 1210ms, .04).angularRadiansPerSecond, 0.);
+    EXPECT_FALSE(controller.commandIsPulse());
+    EXPECT_DOUBLE_EQ(observe(1500ms, 1470ms, .20).angularRadiansPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+    observe(1650ms, 1600ms, .20);
+    observe(1700ms, 1600ms, .20);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+    observe(1740ms, 1670ms, .20);
+    EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
+}
+
 TEST(GoalPointControllerTest, WorldAndRobotErrorsUseMetersAndShortestSignedRadians)
 {
     GoalPointController controller{config};

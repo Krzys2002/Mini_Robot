@@ -111,11 +111,12 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
         cap->setPlaceholderText(QStringLiteral("Use current limits"));
     auto* linearMinimum = startup.benchLinearMinimumMetersPerSecond
         ? addField("visualBenchLinearMinimum", "Bench forward minimum", "m/s",
-            "Point-goal motion only. Enter 0 to disable the minimum.", startup.benchLinearMinimumMetersPerSecond)
+            "Applies to point and path runs. Enter 0 to disable the minimum.", startup.benchLinearMinimumMetersPerSecond)
         : nullptr;
     auto* angularMinimum = startup.benchAngularMinimumRadiansPerSecond
         ? addField("visualBenchAngularMinimum", "Bench turn minimum", "rad/s",
-            "In-place turns only. Enter 0 to disable the minimum.", startup.benchAngularMinimumRadiansPerSecond)
+            "Coarse in-place turns. Precision corrections can turn more slowly. Enter 0 to disable.",
+            startup.benchAngularMinimumRadiansPerSecond)
         : nullptr;
 
     auto* apply = new QPushButton(QStringLiteral("Apply tuning"), editor);

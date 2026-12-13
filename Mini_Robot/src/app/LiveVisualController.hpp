@@ -118,10 +118,11 @@ signals:
     void controllerFaultAcknowledgementChanged(bool available);
 private:
     [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
+    [[nodiscard]] bool commandIsPulse() const noexcept override;
     [[nodiscard]] bool readyForMotion() const;
     [[nodiscard]] bool pathScopeMatches(const VisualPathScope& scope) const;
     [[nodiscard]] bool checkStart(bool ready);
-    bool startRun(Pose2D target, VelocityShaping shaping);
+    bool startRun(Pose2D target);
     void stopFor(std::string_view reason);
     void afterCycle();
     void record();

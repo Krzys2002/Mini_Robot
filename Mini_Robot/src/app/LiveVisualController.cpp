@@ -453,6 +453,9 @@ void LiveVisualController::prepareControllerForRun()
     settings_.goal.turnInPlaceAngle = Radians{tuning_.turnInPlaceRadians};
     settings_.goal.maximumLinearMetersPerSecond = loopConfig.maximumLinearMetersPerSecond;
     settings_.goal.maximumAngularRadiansPerSecond = loopConfig.maximumAngularRadiansPerSecond;
+    settings_.goal.bench = {
+        loopConfig.linearVelocityMinimum ? loopConfig.linearVelocityMinimum->minimumMetersPerSecond : 0.,
+        loopConfig.inPlaceAngularMinimumRadiansPerSecond.value_or(0.)};
     policy_ = GoalPointController{settings_.goal};
     if (!loop_ || loop_->config() != loopConfig) {
         // Start checks for a latched fault before reaching this preparation.
@@ -488,7 +491,7 @@ bool LiveVisualController::start()
     prepareControllerForRun();
     pathController_.reset();
     pathScope_.reset();
-    return startRun(*target_, VelocityShaping::ConfiguredBenchMinimums);
+    return startRun(*target_);
 }
 bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const VisualPathScope& scope)
 {
@@ -504,16 +507,20 @@ bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const
     }
     pathScope_ = scope;
     pathController_ = std::move(path);
-    return startRun(pathController_->destination(), VelocityShaping::InPlaceBenchMinimumOnly);
+    return startRun(pathController_->destination());
 }
 std::optional<VelocityCommand> LiveVisualController::calculate(const ControlInput& input)
 {
     return pathController_ ? pathController_->calculate(input) : policy_.calculate(input);
 }
-bool LiveVisualController::startRun(Pose2D target, VelocityShaping shaping)
+bool LiveVisualController::commandIsPulse() const noexcept
+{
+    return pathController_ ? pathController_->commandIsPulse() : policy_.commandIsPulse();
+}
+bool LiveVisualController::startRun(Pose2D target)
 {
     desktop_.cancelManualDrive();
-    if (!loop_ || !loop_->setTarget(target, shaping) || !loop_->start()) { publish(); return false; }
+    if (!loop_ || !loop_->setTarget(target, VelocityShaping::PolicyManaged) || !loop_->start()) { publish(); return false; }
     desktop_.setExternalControlActive(true);
     scheduler_ = std::make_unique<QtControlLoopScheduler>(*loop_);
     connect(scheduler_.get(), &QtControlLoopScheduler::cycleCompleted, this, &LiveVisualController::afterCycle);
@@ -666,18 +673,14 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         header.insert("path_length_m", pathController_->lengthMeters());
         header.insert("path_lookahead_m", pathController_->lookaheadMeters());
     }
-    const auto linearMinimum = pathController_ ? std::nullopt : loopConfig.linearVelocityMinimum;
-    const auto angularMinimum = loopConfig.inPlaceAngularMinimumRadiansPerSecond;
-    if (linearMinimum) {
-        header.insert("linear_step_threshold_m_s", linearMinimum->thresholdMetersPerSecond);
-        header.insert("linear_step_speed_m_s", linearMinimum->minimumMetersPerSecond);
-    }
-    if (angularMinimum) {
-        header.insert("angular_step_speed_rad_s", *angularMinimum);
+    if (goal.bench.forwardMinimumMetersPerSecond > 0.)
+        header.insert("linear_step_speed_m_s", goal.bench.forwardMinimumMetersPerSecond);
+    if (goal.bench.turnMinimumRadiansPerSecond > 0.) {
+        header.insert("angular_step_speed_rad_s", goal.bench.turnMinimumRadiansPerSecond);
         header.insert("angular_step_in_place_only", true);
     }
-    if (linearMinimum || angularMinimum)
-        header.insert("bench_velocity_shaping", QStringLiteral("minimum"));
+    if (goal.bench.forwardMinimumMetersPerSecond > 0. || goal.bench.turnMinimumRadiansPerSecond > 0.)
+        header.insert("bench_velocity_shaping", QStringLiteral("phase_aware"));
     const auto fileName = runId_ + ".jsonl";
     runExportPath_ = experimentWriter_->beginRun(fileName, QJsonDocument(header).toJson(QJsonDocument::Compact).toStdString());
     experimentActive_ = runExportPath_.has_value();

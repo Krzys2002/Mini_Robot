@@ -1,10 +1,65 @@
 # Visual controller and control loop analysis
 
-The existing bench minimums improved point-goal reachability in this model, but every
-bench run that reported arrival finished outside the 0.03 rad heading tolerance. The
-same settings had no effect on the tested path, which stalled before the first
-waypoint in every high-drag run. These outcomes identify two different failure modes
-to address before using the controller's arrival announcement as an accuracy metric.
+The first sweep exposed two failures. The old bench settings reported arrival while
+the robot was still turning, and the path controller stalled before its first waypoint
+under high drag. The follow-up retests both fixes using the same seeds and includes a
+third setting with faster turn requests.
+
+## Follow-up with the same seeds
+
+- **Final heading:** The controller uses the minimum for coarse turns, then uses
+  short, adaptive corrections near the target angle. Each precision move has a
+  70 ms command lifetime at the 50 ms loop period. Between moves, the controller
+  requests zero and waits for a new pose captured after the settling interval.
+  Arrival requires two distinct in-tolerance observations at least 50 ms apart
+  after a longer zero-velocity hold. The alignment phase keeps its position
+  hysteresis while turning and checks position again before reporting arrival.
+- **Path start:** The forward minimum now applies during first-waypoint approach.
+  The handoff radius is at most 12 mm and shrinks with the lookahead and first
+  segment length. The pursuit policy applies the minimum within both caps while
+  preserving curvature. Near the endpoint it uses the same precision approach
+  and confirmed stopping behavior as position-only point control.
+- **Settings:** The proportional setting uses both minimums disabled.
+  The repaired bench run uses 60 mm/s forward and 2.5 rad/s for coarse in-place
+  turns. The **+50% turn** run keeps 60 mm/s and sets the coarse turn minimum
+  to 3.75 rad/s, bearing gain to 4.5/s, and final heading gain to 3.0/s.
+  The ceiling stays at 5 rad/s. Pure-pursuit arcs retain their velocity ratio.
+  The faster setting is in the simulation. The desktop keeps its existing
+  launch values and tuning fields.
+
+The follow-up produced 768 robot outcomes using seeds 0–63, the same firmware,
+poses, drag draws, delays and sensor noise, and the same 24 s cutoff. Every
+original proportional metric matched the previous run. The counters also
+recorded 33,304 and 33,298 cruise commands at the forward minimum, and 785
+and 434 coarse turns at the respective angular minimums.
+
+| Metric | Previous bench | Repaired bench | Repaired +50% turn |
+| --- | ---: | ---: | ---: |
+| Point arrivals confirmed by 24 s | 64/64 | 37/64 | 33/64 |
+| Confirmed arrivals also within both tolerances at rest | 0/64 | 37/37 | 33/33 |
+| Median settled heading error among confirmed arrivals | 0.328 rad | 0.007 rad | 0.005 rad |
+| Point runs in tolerance at rest, including timeouts | 0/64 | 41/64 | 39/64 |
+| High-drag path first waypoint reached | 0/32 | 32/32 | 32/32 |
+| High-drag path endpoint in tolerance at rest | 0/32 | 32/32 | 32/32 |
+| Median high-drag path arrival | — | 18.15 s | 17.80 s |
+
+Every arrival confirmed by either repaired setting also met both tolerances
+at rest. Some timeouts were within tolerance when evaluated at rest.
+At 24 s, 27 point runs had not confirmed arrival in the repaired bench setting
+and 31 had not confirmed arrival with faster turns. Most of those runs still
+showed heading alignment as the controller phase. The faster turns reduced
+median high-drag path time by 0.35 s and produced four fewer confirmed point
+arrivals. In a separate check using seeds 64–127, the normal and faster settings
+confirmed 35 and 38 point arrivals respectively, all within tolerance at rest.
+Both completed 32/32 high-drag paths again. The two samples show no consistent
+point-arrival advantage from raising the turn rate.
+
+Camera dropouts still inhibited every run with no commands after recovery.
+All scheduler pauses exercised the simulated watchdog. Its expiry was
+75–205 ms after the last request in the repaired bench setting and 205 ms in
+the faster setting for the simulated pause instant. The desktop issued a
+new command when polling resumed with fresh tracking. These timings describe
+the simulation, including its setpoint and duty model.
 
 ## Versions and execution path
 
@@ -52,7 +107,7 @@ portable class. The desktop and robot production targets are outside the simulat
 | [Drawn path](../../Mini_Robot/src/control/PathTrackingController.cpp) | Approaches the first waypoint as a position-only goal, then advances a bounded projection along the drawing. Pure pursuit uses a nominal 60 mm lookahead and couples yaw rate to forward speed to preserve curvature. | Uses the position-only point policy near the endpoint and applies the 5 mm endpoint tolerance. It has no final heading requirement. |
 
 The default gains are 1/s for range, 3/s for bearing, and 2/s for final heading.
-The proportional setting uses them directly. The bench setting uses the same gains
+The proportional setting uses them directly. The **previous bench** setting used the same gains
 and caps with the existing launch minimums from [main.cpp](../../Mini_Robot/src/app/main.cpp).
 Point runs raise forward commands above 10 mm/s to at least 60 mm/s. Both policies
 can raise nonzero turns in place to 2.5 rad/s, including point-goal final alignment.
@@ -89,7 +144,7 @@ Path mode skips the linear minimum, including during approach to its first waypo
   and before the run ends. Only the uninterrupted path contributes RMS to
   the table. Median arrival times only include controller-reported arrivals.
 
-## Reference results
+## Previous reference results
 
 128 tabletop trials produced 512 robot outcomes.
 
@@ -130,16 +185,12 @@ Path mode skips the linear minimum, including during approach to its first waypo
   forces. These fixtures exercise parallel independent control, leaving shared
   path coordination and obstacle avoidance outside the experiment.
 
-### Controller changes suggested by the evidence
+### Changes identified in the first sweep
 
-First test a phase-specific turn profile for final alignment. Limit the yaw rate as
-the heading error closes, then only announce arrival after a confirmed low-motion
-interval and a fresh observation inside the final tolerance. A separate path test
-should use a stiction-aware first-waypoint approach that keeps the coupled
-forward/angular behavior of the pursuit phase intact. Measure the PWM-to-speed
-curves and yaw stopping transient per wheel before selecting compensation or
-acceptance values for a physical robot. The threshold values in this study are
-simulation inputs and should not be used as actuator settings.
+The follow-up implements a phase-specific final turn and a first-waypoint approach
+that carries the bench minimum into path mode. The modeled drag, lag and noise
+are simulation inputs. Physical wheel response and stopping behavior still need
+measurement before evaluating real-robot accuracy with these settings.
 
 ### Coverage and limits
 
@@ -169,9 +220,24 @@ git archive "$firmware" Mini_Robot/firmware/codecell-c6/include |
 cmake -S tools/control_simulation -B "$run_dir" -DCMAKE_BUILD_TYPE=Release \
   -DCODECELL_INCLUDE_DIR="$run_dir/firmware-pr-340/Mini_Robot/firmware/codecell-c6/include"
 cmake --build "$run_dir" --target control_simulation --parallel
-"$run_dir/control_simulation" "$run_dir/reference" 64 0
-python3 tools/control_simulation/report.py "$run_dir/reference" --plots \
-  > "$run_dir/reference/summary.md"
+"$run_dir/control_simulation" "$run_dir/repaired" 64 0
+python3 tools/control_simulation/report.py "$run_dir/repaired" --plots \
+  > "$run_dir/repaired/summary.md"
+```
+
+To regenerate the earlier baseline and include it in the comparison:
+
+```sh
+mkdir -p "$run_dir/previous-source"
+git archive 04db9b9 Mini_Robot tools/control_simulation |
+  tar -xf - -C "$run_dir/previous-source"
+cmake -S "$run_dir/previous-source/tools/control_simulation" -B "$run_dir/previous-build" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCODECELL_INCLUDE_DIR="$run_dir/firmware-pr-340/Mini_Robot/firmware/codecell-c6/include"
+cmake --build "$run_dir/previous-build" --target control_simulation --parallel
+"$run_dir/previous-build/control_simulation" "$run_dir/reference" 64 0
+python3 tools/control_simulation/report.py "$run_dir/repaired" --baseline "$run_dir/reference" --plots \
+  > "$run_dir/repaired/comparison.md"
 ```
 
 The simulator requires C++20 and CMake 3.24. Python 3 generates the summary.

@@ -97,11 +97,11 @@ int main(int argc, char* argv[])
         QStringLiteral("robot-id")};
     arguments.addOption(bleVisualControlOption);
     const QCommandLineOption bleVisualLinearMinimumOption{QStringLiteral("ble-visual-linear-step"),
-        QStringLiteral("In a BLE visual bench session, raise linear requests above %1 m/s in magnitude to at least %2 m/s before final limits.")
-            .arg(benchLinearVelocityMinimum.thresholdMetersPerSecond).arg(benchLinearVelocityMinimum.minimumMetersPerSecond)};
+        QStringLiteral("In a BLE visual bench session, use a %1 m/s forward minimum and short moves near goals.")
+            .arg(benchLinearVelocityMinimum.minimumMetersPerSecond)};
     arguments.addOption(bleVisualLinearMinimumOption);
     const QCommandLineOption bleVisualAngularMinimumOption{QStringLiteral("ble-visual-angular-step"),
-        QStringLiteral("In a BLE visual bench session, use a minimum magnitude of %1 rad/s for in-place turns before final limits.")
+        QStringLiteral("In a BLE visual bench session, use a %1 rad/s in-place turn minimum with slower precision corrections.")
             .arg(benchInPlaceAngularMinimumRadiansPerSecond)};
     arguments.addOption(bleVisualAngularMinimumOption);
     const QCommandLineOption exitAfterStartupOption{QStringLiteral("exit-after-startup"),
