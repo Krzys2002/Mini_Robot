@@ -5,6 +5,49 @@ the robot was still turning, and the path controller stalled before its first wa
 under high drag. The follow-up retests both fixes using the same seeds and includes a
 third setting with faster turn requests.
 
+## Offline controller auto-tuning
+
+`autotune.py` runs the actual controller in the standalone simulator and
+produces a recommendation for the existing visual tuning fields. It searches
+81 combinations of forward gain, bearing gain, final heading gain, and path
+lookahead. The evaluation uses the four scenarios, 1-second and 2-second wheel
+disturbances, a 0.15 m/s forward cap, a 0.10 m/s minimum, and a 5 rad/s turn cap.
+The tolerances and robot model stay fixed during the search.
+
+The tuner ranks candidates by verified point arrivals, then by the weakest
+point result across disturbance intervals and drag levels, high-drag path
+time and cross-track error, and point-goal time. A candidate must preserve
+verified path and post-pause arrivals in each interval and drag group. The
+checks also cover false arrival reports, workspace and robot clearances,
+camera-loss inhibition, and resumption after a scheduler pause. The tuning
+uses simulated pose and controller outcomes throughout.
+
+```sh
+mkdir -p "$run_dir/autotune"
+python3 tools/control_simulation/autotune.py "$run_dir/control_simulation" "$run_dir/autotune" \
+  > "$run_dir/autotune/report.md"
+```
+
+By default the search uses seeds 0–63 and checks the single training winner
+against the baseline on seeds 64–127. The candidate must improve the
+holdout score without losing verified point arrivals at either disturbance
+interval. If it fails, the recommendation retains the baseline.
+`--train-seeds` and `--holdout-seeds` accept even counts to retain equal
+low- and high-drag samples. The script uses Python 3.10 or later. It writes
+`recommendation.json` and `candidates.csv` in the output directory.
+
+In the default sweep, the training winner improved verified point arrivals
+from 71 to 79. On the holdout seeds it completed 66 versus 74 for the baseline,
+so the tuner retained the original gains. An expanded run with 192 training
+seeds and 128 holdout seeds also retained the baseline. Its candidate raised
+the total holdout point count from 137 to 140, while at the 2-second interval
+it fell from 68 to 63.
+
+The recommendation maps to **Forward gain**, **Bearing gain**, **Final heading
+gain**, and **Path lookahead** in the desktop tuning panel. The tool writes
+simulation files only. Applying a recommendation to a robot requires validating
+the wheel model and the real control behavior for that setup.
+
 ## Path tuning for 1- and 2-second disturbances
 
 The original bench path controller could spend several seconds alternating

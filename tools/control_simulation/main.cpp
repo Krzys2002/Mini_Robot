@@ -19,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -48,20 +49,29 @@ const WorkspaceBounds Board{Meters{1.0}, Meters{1.0}};
 const ApplicationConfig App{};
 
 enum class Task { Point, Path, CameraGap, SchedulerGap };
+struct Tuning {
+    double forwardGain{VisualControlConfig{}.positionGainPerSecond};
+    double bearingGain{VisualControlConfig{}.bearingGainPerSecond};
+    double headingGain{VisualControlConfig{}.finalHeadingGainPerSecond};
+    Meters lookahead{PathTrackingController::DefaultLookaheadMeters};
+};
+constexpr Tuning DefaultTuning{};
 struct Setting {
     std::string_view name;
     codecell::drive::DriveProfile drive;
     BenchMotionTuning minimums;
-    double turnGainMultiplier{1.};
+    Tuning tuning{};
 };
 constexpr BenchMotionTuning BenchMinimums{.06, 2.5};
+constexpr Setting ForwardBenchSetting{"bench_forward_0_15", HigherForwardDrive, {.10, 2.5}};
 constexpr std::array Settings{
     Setting{"proportional", BaselineDrive, {}},
     Setting{"bench_minimums", BaselineDrive, BenchMinimums},
-    Setting{"bench_turn_plus_50_percent", BaselineDrive, {.06, 3.75}, 1.5},
+    Setting{"bench_turn_plus_50_percent", BaselineDrive, {.06, 3.75},
+        {DefaultTuning.forwardGain, 1.5 * DefaultTuning.bearingGain, 1.5 * DefaultTuning.headingGain}},
     Setting{"bench_matched_wheel_cap", MatchedDrive, BenchMinimums},
     Setting{"bench_turn_cap_7_5", HigherTurnCapDrive, BenchMinimums},
-    Setting{"bench_forward_0_15", HigherForwardDrive, {.10, 2.5}},
+    ForwardBenchSetting,
 };
 constexpr std::array Tasks{Task::Point, Task::Path, Task::CameraGap, Task::SchedulerGap};
 constexpr std::array<std::string_view,4> TaskNames{"point", "path", "camera_gap", "scheduler_gap"};
@@ -77,9 +87,8 @@ ControlLoopConfig loopConfig(const Setting& setting)
 GoalPointControllerConfig goalConfig(const Setting& setting)
 {
     const auto& config = App.visualControl;
-    const double multiplier = setting.turnGainMultiplier;
-    return {config.positionGainPerSecond, config.bearingGainPerSecond * multiplier,
-        config.finalHeadingGainPerSecond * multiplier,
+    const auto& tuning = setting.tuning;
+    return {tuning.forwardGain, tuning.bearingGain, tuning.headingGain,
         setting.drive.maxLinearMetresPerSecond, setting.drive.maxAngularRadiansPerSecond, Meters{config.positionToleranceMeters},
         Radians{config.headingToleranceRadians}, Radians{config.turnInPlaceRadians},
         config.alignFinalHeading, Meters{config.positionExitToleranceMeters}, setting.minimums};
@@ -175,7 +184,8 @@ class Agent {
 public:
     Agent(Task task, unsigned seed, const Setting& setting, Timestamp& now, WorldModel& world, RobotManager& manager)
         : kind(task), id{9u + static_cast<unsigned>(kind)}, setting_(setting), random(seed * 19u + id.value()),
-          cameraRandom(seed * 43u + id.value()), point(goalConfig(setting)), path(goalConfig(setting)),
+          cameraRandom(seed * 43u + id.value()), point(goalConfig(setting)),
+          path(goalConfig(setting), setting.tuning.lookahead),
           loop(id, world, manager, usesPath() ? static_cast<IController&>(path) : point,
                loopConfig(setting), [&now] { return now; })
     {
@@ -486,8 +496,11 @@ std::ofstream output(const std::filesystem::path& path)
 
 int main(int argc, char** argv)
 try {
-    if (argc != 4 && argc != 5) {
-        std::cerr << "Usage: control_simulation OUTPUT_DIRECTORY SEED_COUNT TRACE_SEED [DISTURBANCE_INTERVAL_MS]\n";
+    const bool tuning = argc > 1 && std::string_view{argv[1]} == "--tune";
+    if (tuning ? argc != 10 : argc != 4 && argc != 5) {
+        std::cerr << "Usage: control_simulation OUTPUT_DIRECTORY SEED_COUNT TRACE_SEED [DISTURBANCE_INTERVAL_MS]\n"
+                     "   or: control_simulation --tune OUTPUT_DIRECTORY FIRST_SEED SEED_COUNT DISTURBANCE_INTERVAL_MS"
+                     " FORWARD_GAIN BEARING_GAIN FINAL_HEADING_GAIN LOOKAHEAD_M\n";
         return 2;
     }
     const auto number = [](const std::string& value) {
@@ -496,17 +509,33 @@ try {
         if (parsed != value.size() || result < 0) throw std::invalid_argument("Invalid seed argument");
         return static_cast<unsigned>(result);
     };
-    const auto count = number(argv[2]);
-    const auto traceSeed = number(argv[3]);
-    const auto disturbancePeriod = argc == 5 ? std::chrono::milliseconds{number(argv[4])} : DefaultDisturbancePeriod;
-    check(count <= 10000 && traceSeed < count, "Seed count must be 1–10000 and trace seed must lie in the run");
+    const auto count = number(argv[tuning ? 4 : 2]);
+    const auto firstSeed = tuning ? number(argv[3]) : 0u;
+    const auto traceSeed = tuning ? firstSeed : number(argv[3]);
+    const auto disturbancePeriod = tuning ? std::chrono::milliseconds{number(argv[5])}
+        : argc == 5 ? std::chrono::milliseconds{number(argv[4])} : DefaultDisturbancePeriod;
+    check(count > 0 && count <= 10000, "Seed count must be 1–10000");
+    check(tuning || traceSeed < count, "Trace seed must lie in the run");
     check(disturbancePeriod >= PhysicsPeriod && disturbancePeriod % PhysicsPeriod == 0ms,
           "Disturbance interval must be a positive multiple of the 5 ms physics tick");
-    const std::filesystem::path directory(argv[1]);
+    Setting candidate = ForwardBenchSetting;
+    std::span<const Setting> profiles = Settings;
+    if (tuning) {
+        const auto numeric = [](const std::string& value) {
+            std::size_t parsed{};
+            const double parsedValue = std::stod(value, &parsed);
+            if (parsed != value.size() || !std::isfinite(parsedValue) || parsedValue <= 0.)
+                throw std::invalid_argument("Tuning values must be positive finite numbers");
+            return parsedValue;
+        };
+        candidate.tuning = {numeric(argv[6]), numeric(argv[7]), numeric(argv[8]), Meters{numeric(argv[9])}};
+        check(candidate.tuning.bearingGain > candidate.tuning.forwardGain, "Bearing gain must exceed forward gain");
+        profiles = std::span<const Setting>{&candidate, 1};
+    }
+    const std::filesystem::path directory(argv[tuning ? 2 : 1]);
     std::filesystem::create_directories(directory);
     auto results = output(directory / "runs.csv");
-    auto trace = output(directory / "trace.csv");
-    auto routes = output(directory / "routes.csv");
+    std::ofstream trace, routes;
     results << "setting,seed,drag,task,outcome,phase,arrival_ms,final_error_mm,heading_error_rad,"
                "measured_heading_at_arrival_rad,true_heading_at_arrival_rad,path_rms_mm,"
                "edge_clearance_mm,robot_clearance_mm,submitted,skipped,shaped,max_pose_age_ms,"
@@ -514,16 +543,26 @@ try {
                "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms,"
                "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s,"
                "disturbance_interval_ms\n";
-    trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s,"
-             "left_drift_fraction,right_drift_fraction,disturbance_interval_ms,left_disturbance_fraction,"
-             "right_disturbance_fraction\n";
-    routes << "task,x_m,y_m\n";
-    for (const auto& setting : Settings)
-        for (unsigned seed = 0; seed < count; ++seed)
-            run(setting, seed, disturbancePeriod, results, seed == traceSeed ? &trace : nullptr,
-                seed == traceSeed && &setting == &Settings.front() ? &routes : nullptr);
-    for (auto* file : {&results, &trace, &routes}) file->close();
-    std::cout << "Wrote " << count * Settings.size() * Tasks.size() << " robot outcomes at a "
+    if (!tuning) {
+        trace = output(directory / "trace.csv");
+        routes = output(directory / "routes.csv");
+        trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s,"
+                 "left_drift_fraction,right_drift_fraction,disturbance_interval_ms,left_disturbance_fraction,"
+                 "right_disturbance_fraction\n";
+        routes << "task,x_m,y_m\n";
+    }
+    for (const auto& setting : profiles)
+        for (unsigned seed = firstSeed; seed < firstSeed + count; ++seed) {
+            const bool captureTrace = !tuning && seed == traceSeed;
+            run(setting, seed, disturbancePeriod, results, captureTrace ? &trace : nullptr,
+                captureTrace && &setting == &profiles.front() ? &routes : nullptr);
+        }
+    results.close();
+    if (!tuning) {
+        trace.close();
+        routes.close();
+    }
+    std::cout << "Wrote " << count * profiles.size() * Tasks.size() << " robot outcomes at a "
               << disturbancePeriod.count() << " ms disturbance interval to " << directory << '\n';
     return 0;
 } catch (const std::exception& error) {
