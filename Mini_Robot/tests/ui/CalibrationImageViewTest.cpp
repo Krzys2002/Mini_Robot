@@ -130,6 +130,37 @@ TEST_F(CalibrationImageViewTest, ZoomAndPanPreservePointIdentityAndFitRestoresVi
     expectPixel(149, 72);
 }
 
+TEST_F(CalibrationImageViewTest, FlipsMirrorZoomedAndPannedPixelsAroundViewportCenter)
+{
+    view_.setFrame(imageFrame());
+    pressButton("workspaceImageZoomIn");
+    pressButton("workspaceImagePan");
+    const QPointF center{160, 90};
+    const QPointF delta{24, 16};
+    pointer(QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
+    pointer(QEvent::MouseMove, center + delta, Qt::NoButton, Qt::LeftButton);
+    pointer(QEvent::MouseButtonRelease, center + delta, Qt::LeftButton, Qt::NoButton);
+    pressButton("workspaceImagePan");
+
+    const QPointF pick{144.5, 68.5};
+    click(pick);
+    ASSERT_EQ(clicks_.size(), 1U);
+    const auto pixel = clicks_.back();
+    const auto level = grayAt(pick);
+    const QPointF mirroredX{2 * center.x() - pick.x(), pick.y()};
+    pressButton("workspaceImageFlipHorizontal");
+    click(mirroredX);
+    expectPixel(pixel.u, pixel.v);
+    EXPECT_EQ(grayAt(mirroredX), level);
+
+    const QPointF mirroredXY{mirroredX.x(), 2 * center.y() - pick.y()};
+    pressButton("workspaceImageFlipVertical");
+    click(mirroredXY);
+    expectPixel(pixel.u, pixel.v);
+    EXPECT_EQ(grayAt(mirroredXY), level);
+    EXPECT_EQ(clicks_.size(), 3U);
+}
+
 TEST_F(CalibrationImageViewTest, LetterboxAndMissingFrameCannotAddPoints)
 {
     click({60.5, 55.5});

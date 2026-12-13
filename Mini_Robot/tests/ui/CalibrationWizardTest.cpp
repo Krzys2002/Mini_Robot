@@ -14,6 +14,7 @@
 #include "../calibration/CaptureFixtures.hpp"
 #include "../calibration/IntrinsicFixtures.hpp"
 #include "../calibration/HomographyFixtures.hpp"
+#include "../calibration/ReferenceFixtures.hpp"
 
 #include <QApplication>
 #include <QComboBox>
@@ -59,14 +60,30 @@ bool processUntil(const std::function<bool()>& predicate)
     }
     return predicate();
 }
-void answerCalibrationWarning(QMessageBox::StandardButton answer = QMessageBox::Ok)
+template<typename Action>
+void answerCalibrationWarning(Action action, QMessageBox::StandardButton answer = QMessageBox::Ok,
+                              const QString& expectedText = {})
 {
-    QTimer::singleShot(0, [answer] {
+    bool handled = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
         auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        ASSERT_NE(box, nullptr);
-        ASSERT_EQ(box->icon(), QMessageBox::Warning);
-        box->button(answer)->click();
+        if (!box) return;
+        EXPECT_EQ(box->icon(), QMessageBox::Warning);
+        if (!expectedText.isEmpty()) {
+            EXPECT_TRUE(box->text().contains(expectedText)) << box->text().toStdString();
+        }
+        if (auto* button = box->button(answer)) {
+            handled = true;
+            button->click();
+        } else {
+            box->reject();
+        }
     });
+    timer.start(0);
+    action();
+    EXPECT_TRUE(handled) << "Expected a calibration confirmation";
 }
 class DeterministicDetector final : public ICalibrationDetector {
 public:
@@ -270,8 +287,7 @@ TEST(CalibrationWizardTest, RemovingSolvedViewKeepsOtherCapturesAndRequiresRecal
     f.button("calibrationRemove")->click();
     EXPECT_EQ(f.controller->session().views().size(), 4U);
     ASSERT_TRUE(f.controller->profile());
-    answerCalibrationWarning();
-    f.button("calibrationRemove")->click();
+    answerCalibrationWarning([&] { f.button("calibrationRemove")->click(); });
     EXPECT_EQ(f.controller->session().state(), CalibrationCaptureState::Collecting);
     ASSERT_EQ(f.controller->session().views().size(), 3U);
     EXPECT_EQ(f.controller->session().views()[0].frame, keptFrame);
@@ -415,21 +431,17 @@ TEST(CalibrationWizardTest, RemovalRecaptureRestartAndCancelUpdateProgress)
     CaptureFixture fixture;
     fixture.button("calibrationRestart")->click();
     fixture.capture(1);
-    answerCalibrationWarning(QMessageBox::Cancel);
-    fixture.button("calibrationRemove")->click();
+    answerCalibrationWarning([&] { fixture.button("calibrationRemove")->click(); }, QMessageBox::Cancel);
     ASSERT_EQ(fixture.controller->session().views().size(), 1U);
-    answerCalibrationWarning();
-    fixture.button("calibrationRemove")->click();
+    answerCalibrationWarning([&] { fixture.button("calibrationRemove")->click(); });
     EXPECT_TRUE(fixture.controller->session().views().empty());
     fixture.capture(2);
     EXPECT_EQ(fixture.controller->session().views().size(), 1U);
-    answerCalibrationWarning();
-    fixture.button("calibrationRestart")->click();
+    answerCalibrationWarning([&] { fixture.button("calibrationRestart")->click(); });
     EXPECT_TRUE(fixture.controller->session().views().empty());
     fixture.capture(3);
     fixture.wizard->show();
-    answerCalibrationWarning();
-    fixture.wizard->close();
+    answerCalibrationWarning([&] { fixture.wizard->close(); });
     EXPECT_EQ(fixture.controller->session().state(), CalibrationCaptureState::Cancelled);
     EXPECT_TRUE(fixture.controller->session().views().empty());
 }
@@ -745,6 +757,74 @@ TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabl
     EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
 }
+TEST(GuidedCalibrationTest, SurveyedReferencesFinishAndGeometryEditResetStageAccess)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const auto profile = commissionedReferenceProfile();
+    ASSERT_TRUE(QtCalibrationProfileStore{directory.path()}.save(profile.intrinsics).empty());
+    ASSERT_TRUE(QtWorkspaceProfileStore{directory.path()}.save(profile).empty());
+
+    CaptureFixture fixture{{}, directory.path()};
+    auto frame = std::make_shared<Frame>(*captureFrame(1, profile.intrinsics.width, profile.intrinsics.height));
+    frame->capturedAt = MonotonicClock::now();
+    fixture.controller->receiveFrame(frame);
+    ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
+    ASSERT_TRUE(fixture.controller->profile());
+    WorkspaceCalibrationController workspace{std::make_unique<OpenCvWorkspaceHomographySolver>(),
+        std::make_unique<DeterministicUndistorter>(), std::make_unique<QtWorkspaceProfileStore>(directory.path()),
+        fixture.logger.channel("workspace")};
+    workspace.setInput(fixture.controller->profile(), true);
+    workspace.configure(QString::fromStdString(profile.workspaceId), 1, .5, .5, .25);
+    workspace.load();
+    ASSERT_TRUE(processUntil([&] { return !workspace.busy(); }));
+    ASSERT_TRUE(workspace.draftProfile() && workspace.draftProfile()->references)
+        << workspace.message().toStdString();
+
+    SimulationTransport transport;
+    WorldModel world;
+    RobotManager robots{transport, world};
+    DesktopController desktop{robots, world, RobotId{1}, fixture.logger.channel("desktop")};
+    MainWindow window{desktop};
+    window.bindCalibration(*fixture.controller);
+    window.bindWorkspaceCalibration(workspace);
+    window.show();
+    const auto button = [&window](const char* name) { return window.findChild<QPushButton*>(name); };
+
+    button("openCalibration")->click();
+    ASSERT_TRUE(button("chooseWorkspaceCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
+    button("chooseWorkspaceCalibration")->click();
+    auto* advance = button("workspaceCalibrationNext");
+    ASSERT_TRUE(advance && advance->isEnabled());
+    advance->click();
+    ASSERT_TRUE(advance->isEnabled());
+    answerCalibrationWarning([&] { advance->click(); }, QMessageBox::Ok, "also activates its Robot and surveyed reference calibrations");
+    auto* acceptRobot = button("robotCalibrationNext");
+    ASSERT_TRUE(acceptRobot && acceptRobot->isEnabled());
+    acceptRobot->click();
+    auto* references = window.findChild<QDialog*>("otherCalibration");
+    ASSERT_TRUE(references && references->isVisible());
+    auto* finish = references->findChild<QPushButton*>("otherCalibrationFinish");
+    ASSERT_TRUE(finish && finish->isEnabled());
+    finish->click();
+    EXPECT_FALSE(references->isVisible());
+    ASSERT_TRUE(workspace.profile() && workspace.profile()->references);
+
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    button("openCalibration")->click();
+    ASSERT_TRUE(button("chooseOtherCalibration")->isEnabled());
+    workspace.configure(QString::fromStdString(profile.workspaceId), 1.1, .5, .5, .25);
+    EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
+    EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
+
+    answerCalibrationWarning([&] { window.close(); }, QMessageBox::Cancel, "calibration work that has not been saved");
+    EXPECT_TRUE(window.isVisible());
+    answerCalibrationWarning([&] { window.close(); }, QMessageBox::Ok, "calibration work that has not been saved");
+    EXPECT_FALSE(window.isVisible());
+}
+
 TEST(CalibrationWizardTest, StaleAndOutOfOrderFramesCannotBeCaptured)
 {
     CaptureFixture fixture;
@@ -863,8 +943,7 @@ TEST(CalibrationProfileUiTest, SavesCalculatedProfileAndReloadsAfterControllerRe
         ASSERT_TRUE(processUntil([&] { return !fixture.controller->busy(); }));
         ASSERT_TRUE(fixture.controller->result());
         ASSERT_TRUE(fixture.button("calibrationSaveProfile")->isEnabled());
-        answerCalibrationWarning();
-        fixture.button("calibrationSaveProfile")->click();
+        answerCalibrationWarning([&] { fixture.button("calibrationSaveProfile")->click(); });
         ASSERT_TRUE(processUntil([&] { return !fixture.controller->profileBusy(); }));
         EXPECT_TRUE(fixture.controller->profileMessage().contains(QStringLiteral("saved")));
     }

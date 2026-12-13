@@ -104,19 +104,25 @@ struct ReferenceWorkflow {
 template<typename Callback>
 void useModal(QPushButton& opener, Callback handle)
 {
-    QTimer::singleShot(0, &opener, [handle] {
+    bool handled = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &opener, [&] {
         auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-        ASSERT_TRUE(modal);
+        if (!modal) return;
+        handled = true;
         handle(*modal);
         if (modal->isVisible()) modal->done(QDialog::Rejected);
     });
+    timer.start(0);
     opener.click();
+    EXPECT_TRUE(handled) << "Expected the registry editor to open";
 }
 
-void answerWarning(QMessageBox::StandardButton answer)
+void answerWarning(QPushButton& opener, QMessageBox::StandardButton answer)
 {
-    QTimer::singleShot(0, [answer] {
-        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+    useModal(opener, [answer](QDialog& modal) {
+        auto* warning = qobject_cast<QMessageBox*>(&modal);
         ASSERT_TRUE(warning && warning->button(answer));
         warning->button(answer)->click();
     });
@@ -257,8 +263,7 @@ TEST(ReferenceWorkflowTest, RegistryEditorAddsEditsAndConfirmsRemovalOfStructure
     ASSERT_EQ(list->rowCount(), initial + 1);
     EXPECT_EQ(list->item(initial, 1)->text(), "201");
     confirmed->setChecked(true);
-    answerWarning(QMessageBox::Ok);
-    apply->click();
+    answerWarning(*apply, QMessageBox::Ok);
     ASSERT_NE(f.workspace->draftProfile()->references->revision, revision);
     EXPECT_EQ(f.workspace->draftProfile()->references->markers.back().id, 201);
     EXPECT_TRUE(f.workspace->draftProfile()->references->markers.back().independentlySurveyed);
@@ -267,20 +272,16 @@ TEST(ReferenceWorkflowTest, RegistryEditorAddsEditsAndConfirmsRemovalOfStructure
 
     tabs->setCurrentIndex(0);
     list->selectRow(initial);
-    answerWarning(QMessageBox::Cancel);
-    remove->click();
+    answerWarning(*remove, QMessageBox::Cancel);
     ASSERT_EQ(list->rowCount(), initial + 1);
-    answerWarning(QMessageBox::Ok);
-    remove->click();
+    answerWarning(*remove, QMessageBox::Ok);
     EXPECT_EQ(list->rowCount(), initial);
     EXPECT_EQ(f.workspace->draftProfile()->references->markers.back().id, 201);
     auto* close = dialog.findChild<QPushButton*>("closeReferences");
     ASSERT_TRUE(close);
-    answerWarning(QMessageBox::Cancel);
-    close->click();
+    answerWarning(*close, QMessageBox::Cancel);
     EXPECT_TRUE(dialog.isVisible());
-    answerWarning(QMessageBox::Ok);
-    close->click();
+    answerWarning(*close, QMessageBox::Ok);
     EXPECT_FALSE(dialog.isVisible());
 }
 
@@ -306,8 +307,7 @@ TEST(ReferenceWorkflowTest, RegistryEditorRejectsOversizedImportAndRemainsScroll
         EXPECT_EQ(rows->toPlainText(), oversized);
         EXPECT_TRUE(error->text().contains(QString::number(static_cast<int>(MaximumReferenceMarkers))));
         rows->setPlainText(line);
-        answerWarning(QMessageBox::Cancel);
-        commit->click();
+        answerWarning(*commit, QMessageBox::Cancel);
         EXPECT_TRUE(entry.isVisible());
     });
     EXPECT_EQ(list->rowCount(), initial);
@@ -322,8 +322,7 @@ TEST(ReferenceWorkflowTest, RegistryEditorRejectsOversizedImportAndRemainsScroll
         auto* commit = entry.findChild<QPushButton*>("commitReferenceImport");
         ASSERT_TRUE(rows && commit);
         rows->setPlainText(line);
-        answerWarning(QMessageBox::Ok);
-        commit->click();
+        answerWarning(*commit, QMessageBox::Ok);
     });
     ASSERT_EQ(list->rowCount(), 1);
     EXPECT_EQ(list->item(0, 1)->text(), "205");
