@@ -28,6 +28,7 @@ using namespace std::chrono_literals;
 using codecell::drive::MotorDuty;
 
 constexpr auto PhysicsPeriod = 5ms;
+constexpr auto DefaultDisturbancePeriod = 1s;
 constexpr auto FirmwarePeriod = codecell::timing::kControlPeriod;
 constexpr auto StartAt = 75ms;
 constexpr auto InterruptAt = 2000ms;
@@ -99,10 +100,11 @@ struct Wheel {
     double timeConstant{};
     double drift{};
     double velocity{};
+    double disturbance{};
 
-    void advance(double output, double noise, double step, double fullScaleSpeed)
+    void advance(double output, double step, double fullScaleSpeed)
     {
-        drift += .15 * (noise - drift);
+        drift += .15 * (disturbance - drift);
         const double magnitude = std::max(0., std::abs(output) - deadband) / (1. - deadband);
         const double desired = std::copysign(magnitude * fullScaleSpeed * gain * (1. + drift), output);
         velocity += -std::expm1(-step / timeConstant) * (desired - velocity);
@@ -329,6 +331,12 @@ public:
         }
     }
 
+    void drawDisturbance()
+    {
+        left.disturbance = uniform(random, -.20, .20);
+        right.disturbance = uniform(random, -.20, .20);
+    }
+
     void advance()
     {
         static_assert(codecell::drive::kLeftWheelChannel == codecell::drive::MotorChannel::M2);
@@ -338,8 +346,8 @@ public:
         const double step = seconds(PhysicsPeriod);
         const double leftOutput = profile.leftReversed ? -motors.duty.m2 : motors.duty.m2;
         const double rightOutput = profile.rightReversed ? -motors.duty.m1 : motors.duty.m1;
-        left.advance(leftOutput / scale, uniform(random, -.20, .20), step, profile.maxWheelSpeedMetresPerSecond);
-        right.advance(rightOutput / scale, uniform(random, -.20, .20), step, profile.maxWheelSpeedMetresPerSecond);
+        left.advance(leftOutput / scale, step, profile.maxWheelSpeedMetresPerSecond);
+        right.advance(rightOutput / scale, step, profile.maxWheelSpeedMetresPerSecond);
         const double linear = (left.velocity + right.velocity) / 2.;
         metrics.peakActualLinear = std::max(metrics.peakActualLinear, linear);
         const double turn = (right.velocity - left.velocity) / profile.trackWidthMetres * step;
@@ -380,7 +388,8 @@ private:
     ControlLoop loop;
 };
 
-void run(const Setting& setting, unsigned seed, std::ostream& results, std::ostream* trace, std::ostream* routes)
+void run(const Setting& setting, unsigned seed, std::chrono::milliseconds disturbancePeriod,
+         std::ostream& results, std::ostream* trace, std::ostream* routes)
 {
     Timestamp now{1s};
     WorldModel world;
@@ -407,7 +416,9 @@ void run(const Setting& setting, unsigned seed, std::ostream& results, std::ostr
     auto nextCapture = 0ms;
     for (auto elapsed = 0ms; elapsed <= EndAt; elapsed += PhysicsPeriod) {
         now = Timestamp{1s + elapsed};
+        const bool redrawDisturbance = elapsed % disturbancePeriod == 0ms;
         for (auto& robot : agents) {
+            if (redrawDisturbance) robot->drawDisturbance();
             if (elapsed >= nextCapture) robot->capture(now, elapsed);
             robot->deliver(tracker, now);
             robot->poll(elapsed);
@@ -432,7 +443,9 @@ void run(const Setting& setting, unsigned seed, std::ostream& results, std::ostr
                     << robot.left.velocity << ',' << robot.right.velocity << ',' << robot.motors.duty.m2 << ','
                     << robot.motors.duty.m1 << ',' << robot.setpoint.linearMetersPerSecond << ','
                     << robot.setpoint.angularRadiansPerSecond << ','
-                    << robot.left.drift << ',' << robot.right.drift << '\n';
+                    << robot.left.drift << ',' << robot.right.drift << ','
+                    << disturbancePeriod.count() << ',' << robot.left.disturbance << ','
+                    << robot.right.disturbance << '\n';
         }
         if (elapsed < EndAt)
             for (auto& robot : agents) robot->advance();
@@ -456,7 +469,8 @@ void run(const Setting& setting, unsigned seed, std::ostream& results, std::ostr
             << ',' << m.lastPreGapMotionMs << ',' << (m.stopSubmitted ? 1 : 0) << ',' << m.pulseCommands
             << ',' << m.peakInPlaceTurn << ',' << m.atForwardMinimum << ',' << m.atTurnMinimum
             << ',' << m.lastPreGapRequestMs << ',' << m.peakCommandLinear << ',' << m.peakCommandAngular
-            << ',' << m.peakActualLinear << ',' << m.aboveBaselineLinearCap << ',' << m.aboveBaselineAngularCap << '\n';
+            << ',' << m.peakActualLinear << ',' << m.aboveBaselineLinearCap << ',' << m.aboveBaselineAngularCap
+            << ',' << disturbancePeriod.count() << '\n';
     }
 }
 
@@ -472,8 +486,8 @@ std::ofstream output(const std::filesystem::path& path)
 
 int main(int argc, char** argv)
 try {
-    if (argc != 4) {
-        std::cerr << "Usage: control_simulation OUTPUT_DIRECTORY SEED_COUNT TRACE_SEED\n";
+    if (argc != 4 && argc != 5) {
+        std::cerr << "Usage: control_simulation OUTPUT_DIRECTORY SEED_COUNT TRACE_SEED [DISTURBANCE_INTERVAL_MS]\n";
         return 2;
     }
     const auto number = [](const std::string& value) {
@@ -484,7 +498,10 @@ try {
     };
     const auto count = number(argv[2]);
     const auto traceSeed = number(argv[3]);
+    const auto disturbancePeriod = argc == 5 ? std::chrono::milliseconds{number(argv[4])} : DefaultDisturbancePeriod;
     check(count <= 10000 && traceSeed < count, "Seed count must be 1–10000 and trace seed must lie in the run");
+    check(disturbancePeriod >= PhysicsPeriod && disturbancePeriod % PhysicsPeriod == 0ms,
+          "Disturbance interval must be a positive multiple of the 5 ms physics tick");
     const std::filesystem::path directory(argv[1]);
     std::filesystem::create_directories(directory);
     auto results = output(directory / "runs.csv");
@@ -495,16 +512,19 @@ try {
                "edge_clearance_mm,robot_clearance_mm,submitted,skipped,shaped,max_pose_age_ms,"
                "inhibit_ms,expiry_ms,duty_zero_ms,first_post_gap_ms,last_pre_gap_motion_ms,stop_submitted,"
                "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms,"
-               "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s\n";
+               "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s,"
+               "disturbance_interval_ms\n";
     trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s,"
-             "left_drift_fraction,right_drift_fraction\n";
+             "left_drift_fraction,right_drift_fraction,disturbance_interval_ms,left_disturbance_fraction,"
+             "right_disturbance_fraction\n";
     routes << "task,x_m,y_m\n";
     for (const auto& setting : Settings)
         for (unsigned seed = 0; seed < count; ++seed)
-            run(setting, seed, results, seed == traceSeed ? &trace : nullptr,
+            run(setting, seed, disturbancePeriod, results, seed == traceSeed ? &trace : nullptr,
                 seed == traceSeed && &setting == &Settings.front() ? &routes : nullptr);
     for (auto* file : {&results, &trace, &routes}) file->close();
-    std::cout << "Wrote " << count * Settings.size() * Tasks.size() << " robot outcomes to " << directory << '\n';
+    std::cout << "Wrote " << count * Settings.size() * Tasks.size() << " robot outcomes at a "
+              << disturbancePeriod.count() << " ms disturbance interval to " << directory << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

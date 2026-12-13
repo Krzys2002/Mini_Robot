@@ -61,6 +61,11 @@ def paired_summary(rows):
     if keys != {(seed, task) for seed in seeds for task in TASKS}:
         raise ValueError("The simulation output must contain every task for each seed")
 
+    intervals = {row["disturbance_interval_ms"] for row in rows if "disturbance_interval_ms" in row}
+    if len(intervals) == 1:
+        yield f"Wheel disturbance redraw interval: {intervals.pop()} ms."
+        yield ""
+
     limits_settings = [setting for setting in settings
                        if "peak_command_mps" in by_task(rows, "point", setting)[0]]
     if limits_settings:
@@ -241,14 +246,20 @@ def draw_plots(rows, trace, routes, directory):
     if wheels and "left_drift_fraction" in wheels[0]:
         wheels = [row for row in wheels if int(row["t_ms"]) <= 8000]
         t = [int(row["t_ms"]) / 1000 for row in wheels]
+        interval = int(wheels[0].get("disturbance_interval_ms", "5"))
         fig, axes = plt.subplots(2, 1, figsize=(9, 5), sharex=True, layout="constrained")
-        fig.suptitle(f"Independent wheel variation on a drawn path\nSeed {seed} · {drag_label}",
+        fig.suptitle(f"Independent wheel variation on a drawn path\nSeed {seed} · {drag_label} · {interval / 1000:g} s redraw",
                      fontsize=14, fontweight="bold")
         for side, color in zip(("left", "right"), ("#245789", "#b9582b")):
             axes[0].plot(t, [100 * float(row[f"{side}_drift_fraction"]) for row in wheels],
                          color=color, label=f"{side.capitalize()} wheel", linewidth=1)
+            if interval >= 1000 and f"{side}_disturbance_fraction" in wheels[0]:
+                axes[0].step(t, [100 * float(row[f"{side}_disturbance_fraction"]) for row in wheels],
+                             where="post", color=color, alpha=.5, linestyle="--")
             axes[1].plot(t, [float(row[f"{side}_mps"]) for row in wheels], color=color, linewidth=1.1)
-        axes[0].set_ylabel("Random speed multiplier (%)")
+        axes[0].set_ylabel("Speed disturbance (%)")
+        if interval >= 1000 and "left_disturbance_fraction" in wheels[0]:
+            axes[0].set_title("Dashed: held draw   Solid: filtered disturbance", loc="left", fontsize=9)
         axes[1].set(xlabel="Time (s)", ylabel="Simulated wheel speed (m/s)")
         axes[0].legend(frameon=False, loc="upper right")
         for axis in axes:

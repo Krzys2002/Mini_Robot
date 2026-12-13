@@ -5,6 +5,39 @@ the robot was still turning, and the path controller stalled before its first wa
 under high drag. The follow-up retests both fixes using the same seeds and includes a
 third setting with faster turn requests.
 
+## Wheel disturbance redraw interval
+
+The simulator now defaults to a new independent disturbance for each wheel
+every **1 second**. Pass `2000` for a 2-second interval or `5` to reproduce
+the original 5 ms runs. Each wheel holds its own draw until the next boundary.
+The existing filter and wheel dynamics continue updating every 5 ms. The
+per-wheel gain, deadband, time constant, and camera noise model use the same
+seeded draws as before.
+
+The 64-seed reruns across all six settings produced 1,536 outcomes per interval.
+The table highlights the forward-speed setting from the turn-cap study.
+
+| Wheel disturbance redraw | Confirmed point arrivals | Confirmed high-drag paths | Median confirmed high-drag path time |
+| --- | ---: | ---: | ---: |
+| 5 ms | 37/64 | 30/32 | 13.75 s |
+| 1 s | 37/64 | 28/32 | 15.03 s |
+| 2 s | 34/64 | 27/32 | 15.05 s |
+
+All reported point arrivals for this setting met the modeled position and
+heading tolerances at rest. The slower redraws held each wheel's speed bias
+longer and reduced path completions within the 24-second cutoff.
+
+```sh
+for interval in 5 1000 2000; do
+  output="$run_dir/disturbance-${interval}ms"
+  "$run_dir/control_simulation" "$output" 64 1 "$interval"
+  python3 tools/control_simulation/report.py "$output" --plots > "$output/summary.md"
+done
+```
+
+In the wheel plot, dashed lines show the sampled values and solid lines show
+the filtered disturbance applied to each wheel. Both are also in `trace.csv`.
+
 ## Turn-cap and forward-speed tests
 
 The +50% **cap-only** case raises the commanded turn ceiling from 5 to 7.5 rad/s.
@@ -48,7 +81,7 @@ the resulting speeds.
 To generate this comparison with the build described below:
 
 ```sh
-"$run_dir/control_simulation" "$run_dir/limits" 64 1
+"$run_dir/control_simulation" "$run_dir/limits" 64 1 5
 python3 tools/control_simulation/report.py "$run_dir/limits" --plots \
   > "$run_dir/limits/comparison.md"
 ```
@@ -271,7 +304,7 @@ git archive "$firmware" Mini_Robot/firmware/codecell-c6/include |
 cmake -S tools/control_simulation -B "$run_dir" -DCMAKE_BUILD_TYPE=Release \
   -DCODECELL_INCLUDE_DIR="$run_dir/firmware-pr-340/Mini_Robot/firmware/codecell-c6/include"
 cmake --build "$run_dir" --target control_simulation --parallel
-"$run_dir/control_simulation" "$run_dir/repaired" 64 0
+"$run_dir/control_simulation" "$run_dir/repaired" 64 0 5
 python3 tools/control_simulation/report.py "$run_dir/repaired" --plots \
   > "$run_dir/repaired/summary.md"
 ```
@@ -292,8 +325,9 @@ python3 tools/control_simulation/report.py "$run_dir/repaired" --baseline "$run_
 ```
 
 The simulator requires C++20 and CMake 3.24. Python 3 generates the summary.
-The `--plots` option uses Matplotlib, verified with version 3.10.7. The two last simulator arguments
-select the number of seeds and the representative seed to trace. Use seed 0 for
+The `--plots` option uses Matplotlib, verified with version 3.10.7. Supply the
+seed count, the representative seed to trace, and optionally the disturbance
+redraw interval in milliseconds. Use seed 0 for
 the low-drag example or seed 1 for the high-drag example.
 `runs.csv` contains per-robot metrics including terminal controller phase,
 `trace.csv` contains PWM and wheel motion for the selected seed, and `routes.csv`
