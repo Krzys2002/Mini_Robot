@@ -62,6 +62,7 @@ public:
     {
         owner_.receiveCameraState(state);
     }
+    void onCameraExposureChanged() override { owner_.publishCameraExposure(); }
     void onCameraError(const CameraError& error) override
     {
         owner_.log_.error("Camera error: " + error.message);
@@ -222,6 +223,21 @@ void DesktopController::publishCameraActions()
     const bool stopping = cameraRequest_ == CameraState::Stopping || state == CameraState::Stopping;
     emit cameraActionsChanged(ready && !cameraRequest_ && !active,
                               ready && !stopping && (active || cameraRequest_.has_value()));
+    if (publication == cameraPublicationGeneration_) publishCameraExposure();
+}
+
+void DesktopController::publishCameraExposure()
+{
+    const auto state = camera_ ? camera_->exposureState() : CameraExposureState::Unsupported;
+    emit cameraExposureChanged(state, camera_ && camera_->state() == CameraState::Streaming
+        && !cameraRequest_ && !replacementPending_ && !shuttingDown_);
+}
+
+void DesktopController::setManualCameraExposure(bool enabled)
+{
+    if (camera_ && camera_->state() == CameraState::Streaming && !cameraRequest_
+        && !replacementPending_ && !shuttingDown_)
+        camera_->setManualExposure(enabled);
 }
 
 void DesktopController::startCamera()

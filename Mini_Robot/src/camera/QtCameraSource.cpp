@@ -1,5 +1,8 @@
 #include "camera/QtCameraSource.hpp"
 #include "camera/FramePixelBufferPool.hpp"
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+#include "camera/MacUsbCameraExposure.hpp"
+#endif
 
 #include <QCamera>
 #include <QCameraDevice>
@@ -124,6 +127,14 @@ public:
         postState(CameraState::Stopped);
     }
 
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    void setManualExposure(std::uint64_t generation, bool enabled)
+    {
+        if (generation != generation_ || !desired_ || failed_ || lastState_ != CameraState::Streaming) return;
+        applyExposure(enabled);
+    }
+#endif
+
 private:
     struct NativeMailbox {
         std::mutex mutex;
@@ -174,6 +185,18 @@ private:
         }, Qt::QueuedConnection);
     }
 
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    void applyExposure(bool enabled)
+    {
+        if (auto error = exposure_.setManual(enabled); !error.empty())
+            reportError(CameraErrorCode::BackendFailure, error);
+        QMetaObject::invokeMethod(&owner_,
+            [owner = &owner_, generation = generation_, state = exposure_.state()] {
+                owner->receiveExposure(generation, state);
+            }, Qt::QueuedConnection);
+    }
+#endif
+
     void releaseCapture()
     {
         // Disconnect before stopping: inactive/error signals during teardown are
@@ -194,6 +217,9 @@ private:
         video_.reset();
         nativeMailbox_.reset();
         mailbox_.reset();
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+        if (exposure_.state() != CameraExposureState::Automatic) applyExposure(false);
+#endif
     }
 
     void fail(CameraErrorCode code, const std::string& message)
@@ -264,6 +290,9 @@ private:
     std::shared_ptr<NativeMailbox> nativeMailbox_;
     std::shared_ptr<Mailbox> mailbox_;
     FramePixelBufferPool pixelBuffers_;
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    MacUsbCameraExposure exposure_;
+#endif
     std::optional<CameraState> lastState_;
     std::uint64_t generation_{};
     std::uint64_t sequence_{};
@@ -274,6 +303,9 @@ private:
 QtCameraSource::QtCameraSource(CameraDevice device, CameraCaptureSettings settings)
     : device_(std::move(device)), settings_(settings)
 {
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    if (MacUsbCameraExposure::supports(device_.id)) exposureState_ = CameraExposureState::Automatic;
+#endif
     backend_ = new Backend(*this);
     backend_->moveToThread(&worker_);
     connect(&worker_, &QThread::finished, backend_, &QObject::deleteLater);
@@ -384,6 +416,26 @@ void QtCameraSource::receiveError(std::uint64_t generation, const CameraError& e
 {
     if (generation != generation_) return;
     if (auto sink = sink_.lock()) sink->onCameraError(error);
+}
+
+void QtCameraSource::setManualExposure(bool enabled)
+{
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    if (exposureState_ == CameraExposureState::Unsupported || state_ != CameraState::Streaming || stopRequested_)
+        return;
+    QMetaObject::invokeMethod(backend_, [backend = backend_, generation = generation_, enabled] {
+        backend->setManualExposure(generation, enabled);
+    }, Qt::QueuedConnection);
+#else
+    (void)enabled;
+#endif
+}
+
+void QtCameraSource::receiveExposure(std::uint64_t generation, CameraExposureState state)
+{
+    if (generation != generation_) return;
+    exposureState_ = state;
+    if (auto sink = sink_.lock()) sink->onCameraExposureChanged();
 }
 
 QtCameraSourceFactory::QtCameraSourceFactory(CameraCaptureSettings settings) : settings_(settings) {}

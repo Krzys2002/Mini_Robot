@@ -25,6 +25,15 @@ shutting down. Stop is enabled during startup and streaming; both buttons are
 disabled while stopping. Repeated requests are guarded in `DesktopController`,
 including requests issued directly through its slots before backend state events.
 
+On macOS builds with libusb, a supported `32e4:9422` USB camera offers
+**Manual exposure (15.6 ms)** while streaming. It starts unchecked. Select it to
+use a fixed shutter, and clear it to restore automatic exposure without stopping
+the stream. Stopping, changing cameras, or closing the app also restores
+automatic exposure when the source has opted into manual exposure. The adapter
+reports USB write or readback failures in the status bar. Connect a single unit
+of this model when using the control so the adapter can identify the intended
+device. Without libusb, camera streaming works as usual.
+
 A failure reports a persistent status-bar message and an Error record through
 the controller's application log channel, then a quiescent Fault state permits
 retry. Start/stop requests and state changes are logged with the source name in

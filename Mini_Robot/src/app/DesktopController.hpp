@@ -91,6 +91,7 @@ public slots:
     void clearEmergencyStop();
     void startCamera();
     void stopCamera();
+    void setManualCameraExposure(bool enabled);
     void connectRobot();
     void disconnectRobot();
     // Composition code must drain backend stop/disconnect events before destruction.
@@ -112,6 +113,7 @@ signals:
     void activeCameraChanged(const QString& description, bool present);
     // Availability includes pending requests, source replacement, and shutdown.
     void cameraActionsChanged(bool canStart, bool canStop);
+    void cameraExposureChanged(CameraExposureState state, bool canChange);
     void cameraStatusChanged(const QString& status, bool active);
     // Same-owner-thread consumers may retain immutable frames. No work queues here.
     void frameAvailable(FramePtr frame);
@@ -140,6 +142,7 @@ private:
     [[nodiscard]] bool selectedAmbiguous() const;
     void publishActiveCamera();
     void publishCameraActions();
+    void publishCameraExposure();
     void requestCameraStop();
     void applyCameraReplacement();
     void receiveFrame(FramePtr frame);
