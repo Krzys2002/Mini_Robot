@@ -12,6 +12,7 @@ namespace {
 GoalPointControllerConfig positionOnly(GoalPointControllerConfig config)
 {
     config.alignFinalHeading = false;
+    config.bench.continuousBearingCorrection = true;
     return config;
 }
 
@@ -53,6 +54,8 @@ bool PathTrackingController::setPath(std::span<const WorldPoint2D> points, const
     stalled_ = false;
     approachingStart_ = true;
     arrived_ = false;
+    pulseRequested_ = false;
+    pointController_.reset();
     aimPoint_ = path_.front().point;
     return true;
 }
@@ -123,20 +126,34 @@ bool PathTrackingController::checkProgress(double remaining, Timestamp now)
 
 std::optional<VelocityCommand> PathTrackingController::calculate(const ControlInput& input)
 {
+    pulseRequested_ = false;
     if (path_.empty() || !input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
     if (arrived_ || stalled_) return VelocityCommand{};
     const auto& pose = *input.robot.pose;
-    if (approachingStart_) {
-        const auto approach = pointController_.evaluate(pose, asPointGoal(path_.front().point));
-        if (!approach) return {};
-        if (approach->state != GoalControlState::Arrived)
-            return checkProgress(approach->error.distanceMeters, input.cycleAt) ? approach->command : VelocityCommand{};
-        approachingStart_ = false;
-        lastProgressAt_.reset();
-    }
-
     const auto& config = pointController_.config();
     const double lookahead = lookaheadMeters();
+    if (approachingStart_) {
+        const auto& start = path_.front().point;
+        // The first waypoint is a handoff to pursuit. Limit the capture radius
+        // to a fraction of both lookahead and the first segment on short paths.
+        const double entryRadius = std::min({.012, lookahead / 4., path_[1].distance / 4.});
+        const double startDistance = std::hypot(pose.x.value - start.x.value, pose.y.value - start.y.value);
+        if (config.bench.forwardMinimumMetersPerSecond == 0. || startDistance > entryRadius) {
+            auto pointInput = input;
+            pointInput.target = asPointGoal(start);
+            const auto approach = pointController_.calculate(pointInput);
+            if (!approach) return {};
+            if (pointController_.controlState() != GoalControlState::Arrived) {
+                if (!checkProgress(startDistance, input.cycleAt)) return VelocityCommand{};
+                pulseRequested_ = pointController_.commandIsPulse();
+                return approach;
+            }
+        }
+        approachingStart_ = false;
+        lastProgressAt_.reset();
+        pointController_.reset();
+    }
+
     updateProgress({pose.x, pose.y}, lookahead);
     const double remaining = lengthMeters() - progress_;
     const auto& end = path_.back().point;
@@ -144,14 +161,19 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
     const double distanceToGo = remaining > lookahead ? remaining : std::min(lookahead, endpointDistance);
     if (!checkProgress(distanceToGo, input.cycleAt)) return VelocityCommand{};
     aimPoint_ = pointAt(std::min(progress_ + lookahead, lengthMeters()));
+    if (remaining <= lookahead) {
+        auto pointInput = input;
+        pointInput.target = destination();
+        const auto command = pointController_.calculate(pointInput);
+        pulseRequested_ = pointController_.commandIsPulse();
+        if (pointController_.controlState() == GoalControlState::Arrived) {
+            progress_ = lengthMeters();
+            arrived_ = true;
+        }
+        return command;
+    }
     auto approach = pointController_.evaluate(pose, asPointGoal(*aimPoint_));
     if (!approach) return {};
-    if (remaining <= lookahead && approach->state == GoalControlState::Arrived) {
-        progress_ = lengthMeters();
-        arrived_ = true;
-        return VelocityCommand{};
-    }
-    if (remaining <= lookahead) return approach->command;
 
     // A loop may put the lookahead point back at the measured position. Aim at
     // an earlier point in the same pursuit window instead of faulting or
@@ -168,7 +190,9 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
     const double distance = approach->error.distanceMeters;
     if (distance < MinimumPursuitChordMeters) return VelocityCommand{};
     if (std::abs(bearing) >= config.turnInPlaceAngle.value) {
-        const double angular = std::clamp(config.bearingGainPerSecond * bearing,
+        const double requested = std::copysign(std::max(std::abs(config.bearingGainPerSecond * bearing),
+            config.bench.turnMinimumRadiansPerSecond), bearing);
+        const double angular = std::clamp(requested,
             -config.maximumAngularRadiansPerSecond, config.maximumAngularRadiansPerSecond);
         return VelocityCommand{0.0, angular};
     }
@@ -179,7 +203,10 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
     const double curvatureNumerator = 2.0 * std::sin(bearing);
     const double speedForTurn = curvatureNumerator == 0.0 ? config.maximumLinearMetersPerSecond
         : (config.maximumAngularRadiansPerSecond / std::abs(curvatureNumerator)) * distance;
-    const double linear = std::min(speedForDistance * turnScale, speedForTurn);
+    // Keep the pursuit curvature when applying the forward minimum. The
+    // angular cap may still reduce the speed through a tight turn.
+    const double linear = std::min(std::max(speedForDistance * turnScale, config.bench.forwardMinimumMetersPerSecond),
+                                   speedForTurn);
     const double angular = std::clamp((linear / distance) * curvatureNumerator,
         -config.maximumAngularRadiansPerSecond, config.maximumAngularRadiansPerSecond);
     return VelocityCommand{linear, angular};

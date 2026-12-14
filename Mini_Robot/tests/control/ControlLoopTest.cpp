@@ -16,6 +16,7 @@ const ControlLoopConfig config{20ms, 100ms, 80ms, .2, 1.0};
 const Pose2D target{Meters{1}, Meters{2}, Radians{-3.13}};
 struct Policy final : IController {
     std::optional<VelocityCommand> output{VelocityCommand{.1, .5}};
+    bool pulse{};
     std::function<void()> during;
     std::vector<ControlInput> inputs;
     std::optional<VelocityCommand> calculate(const ControlInput& input) override
@@ -24,6 +25,7 @@ struct Policy final : IController {
         if (during) during();
         return output;
     }
+    bool commandIsPulse() const noexcept override { return pulse; }
 };
 struct ControlLoopTest : testing::Test {
     Timestamp now{1s};
@@ -198,6 +200,30 @@ TEST_F(ControlLoopTest, ObservationAgeMustBeStrictlyBelowConfiguredMaximum)
     EXPECT_TRUE(loop.start());
     EXPECT_TRUE(loop.poll());
     EXPECT_EQ(loop.operationalState(), ControlOperationalState::Running);
+}
+
+TEST_F(ControlLoopTest, PolicyManagedPulseKeepsItsTurnRateAndExpiresBeforeTheNormalCommand)
+{
+    policy.output = VelocityCommand{0., .45};
+    policy.pulse = true;
+    auto benchConfig = config;
+    benchConfig.inPlaceAngularMinimumRadiansPerSecond = 1.;
+    ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+    ASSERT_TRUE(bench.setTarget(target, VelocityShaping::PolicyManaged));
+    ASSERT_TRUE(bench.start());
+    ASSERT_TRUE(bench.poll());
+    transport.advanceTo(now);
+    const auto command = transport.lastSentCommand(id);
+    ASSERT_TRUE(command);
+    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(command->payload).angularRadiansPerSecond, .45);
+    EXPECT_EQ(command->validFor, 40ms);
+    transport.advanceTo(now + 39ms);
+    EXPECT_FALSE(transport.robotStatus(id)->commandExpired);
+    transport.advanceTo(now + 40ms);
+    EXPECT_TRUE(transport.robotStatus(id)->commandExpired);
+    now += 40ms;
+    bench.stop();
+    transport.advanceTo(now);
 }
 
 TEST_F(ControlLoopTest, StaleLostInvalidatedAndUnknownTrackingNeverEnterController)

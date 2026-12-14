@@ -20,6 +20,9 @@ class IController {
 public:
     virtual ~IController() = default;
     [[nodiscard]] virtual std::optional<VelocityCommand> calculate(const ControlInput& input) = 0;
+    // Applies to the last successful calculation. The loop gives a pulse
+    // a shorter lifetime so a delayed next tick cannot hold it indefinitely.
+    [[nodiscard]] virtual bool commandIsPulse() const noexcept { return false; }
 };
 
 } // namespace micro_robot

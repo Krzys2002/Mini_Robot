@@ -70,8 +70,8 @@ struct VisualControlConfig {
     double positionGainPerSecond{1.0};
     double bearingGainPerSecond{3.0};
     double finalHeadingGainPerSecond{2.0};
-    double positionToleranceMeters{0.005};
-    double positionExitToleranceMeters{0.01};
+    double positionToleranceMeters{0.01};
+    double positionExitToleranceMeters{0.02};
     double headingToleranceRadians{0.03};
     double turnInPlaceRadians{std::numbers::pi / 3.0};
     bool alignFinalHeading{true};

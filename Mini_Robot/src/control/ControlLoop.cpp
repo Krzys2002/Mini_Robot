@@ -265,7 +265,8 @@ bool ControlLoop::poll()
                                               v.linearMetersPerSecond);
     }
     if (const auto minimum = config_.inPlaceAngularMinimumRadiansPerSecond;
-        minimum && v.linearMetersPerSecond == 0.0 && v.angularRadiansPerSecond != 0.0) {
+        minimum && shaping_ != VelocityShaping::PolicyManaged
+        && v.linearMetersPerSecond == 0.0 && v.angularRadiansPerSecond != 0.0) {
         const double floor = std::min(*minimum, config_.maximumAngularRadiansPerSecond);
         v.angularRadiansPerSecond = std::copysign(std::max(std::abs(v.angularRadiansPerSecond), floor),
                                                 v.angularRadiansPerSecond);
@@ -275,7 +276,10 @@ bool ControlLoop::poll()
     cycle.bounded = VelocityCommand{v.linearMetersPerSecond / scale, v.angularRadiansPerSecond / scale};
     cycle.finishedAt = finished;
     if (sequence_) cycle.commandSequence = sequence_();
-    cycle.submission = robots_.sendCommand(id_, {*cycle.bounded, finished, config_.commandValidity,
+    const auto pulseGrace = std::min({config_.period, std::chrono::milliseconds{20},
+                                     config_.commandValidity - config_.period});
+    const auto validity = controller_.commandIsPulse() ? config_.period + pulseGrace : config_.commandValidity;
+    cycle.submission = robots_.sendCommand(id_, {*cycle.bounded, finished, validity,
         {currentTransportModelVersion, cycle.commandSequence}});
     if (*cycle.submission != CommandSubmission::Submitted) {
         inhibit(cycle, ControlCycleResult::SubmissionRejected, finished); return true;

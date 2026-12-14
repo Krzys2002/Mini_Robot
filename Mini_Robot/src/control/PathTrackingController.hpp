@@ -20,6 +20,7 @@ public:
                                     Meters lookahead = Meters{DefaultLookaheadMeters});
     [[nodiscard]] bool setPath(std::span<const WorldPoint2D> points, const WorkspaceBounds& bounds);
     [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
+    [[nodiscard]] bool commandIsPulse() const noexcept override { return pulseRequested_; }
     [[nodiscard]] bool arrived() const noexcept { return arrived_; }
     [[nodiscard]] bool stalled() const noexcept { return stalled_; }
     [[nodiscard]] bool approachingStart() const noexcept { return approachingStart_; }
@@ -51,6 +52,7 @@ private:
     bool stalled_{};
     bool approachingStart_{true};
     bool arrived_{};
+    bool pulseRequested_{};
     std::optional<WorldPoint2D> aimPoint_;
 };
 

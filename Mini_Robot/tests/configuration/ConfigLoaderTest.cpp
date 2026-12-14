@@ -609,8 +609,8 @@ TEST(ConfigLoaderTest, VisualControlTuningIsConfigurableAndRelationshipsAreValid
     EXPECT_FALSE(inconsistent.diagnostics.empty());
     EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.positionGainPerSecond, 1.0);
     EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.bearingGainPerSecond, 3.0);
-    EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.positionToleranceMeters, .005);
-    EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.positionExitToleranceMeters, .01);
+    EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.positionToleranceMeters, .01);
+    EXPECT_DOUBLE_EQ(inconsistent.config.visualControl.positionExitToleranceMeters, .02);
 
     for (const auto value : {"0", "-1", "nan", "inf", "1junk"}) {
         const auto invalid = micro_robot::parseConfig(

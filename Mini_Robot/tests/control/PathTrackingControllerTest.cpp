@@ -21,6 +21,69 @@ const WorkspaceBounds bounds{Meters{2}, Meters{2}};
 
 WorldPoint2D point(double x, double y) { return {Meters{x}, Meters{y}}; }
 
+TEST(PathTrackingControllerTest, BenchApproachUsesForwardMinimumAndHandsOffToCurvaturePreservingPursuit)
+{
+    auto bench = config;
+    bench.bench = {.08, 1.};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.25, .25), point(.55, .28)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.215}, Meters{.25}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    const auto approach = path.calculate(input);
+    ASSERT_TRUE(approach);
+    EXPECT_TRUE(path.approachingStart());
+    EXPECT_DOUBLE_EQ(approach->linearMetersPerSecond, .08);
+
+    input.cycleAt += 50ms;
+    input.robot.poseUpdatedAt = input.cycleAt;
+    input.robot.pose->x = Meters{.24};
+    const auto pursuit = path.calculate(input);
+    ASSERT_TRUE(pursuit && path.aimPoint());
+    EXPECT_FALSE(path.approachingStart());
+    const double dx = path.aimPoint()->x.value - input.robot.pose->x.value;
+    const double dy = path.aimPoint()->y.value - input.robot.pose->y.value;
+    EXPECT_DOUBLE_EQ(pursuit->linearMetersPerSecond, .08);
+    EXPECT_NEAR(pursuit->angularRadiansPerSecond / pursuit->linearMetersPerSecond,
+                2. * dy / (dx * dx + dy * dy), 1e-12);
+}
+
+TEST(PathTrackingControllerTest, BenchWaypointTurnsUntilItCanSettleForAForwardPulse)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.10, 2.5};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.25, .25), point(.55, .25)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.225}, Meters{.25}, Radians{-.6}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+
+    const auto turn = path.calculate(input);
+    ASSERT_TRUE(turn);
+    EXPECT_DOUBLE_EQ(turn->linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(turn->angularRadiansPerSecond, 2.5);
+    EXPECT_FALSE(path.commandIsPulse());
+
+    input.robot.pose->heading = Radians{0.};
+    input.cycleAt = Timestamp{1050ms};
+    input.robot.poseUpdatedAt = input.cycleAt;
+    const auto stop = path.calculate(input);
+    ASSERT_TRUE(stop);
+    EXPECT_DOUBLE_EQ(stop->linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(stop->angularRadiansPerSecond, 0.);
+
+    input.cycleAt = Timestamp{1250ms};
+    input.robot.poseUpdatedAt = Timestamp{1200ms};
+    const auto hold = path.calculate(input);
+    ASSERT_TRUE(hold);
+    EXPECT_DOUBLE_EQ(hold->linearMetersPerSecond, 0.);
+
+    input.robot.poseUpdatedAt = Timestamp{1220ms};
+    const auto advance = path.calculate(input);
+    ASSERT_TRUE(advance);
+    EXPECT_DOUBLE_EQ(advance->linearMetersPerSecond, .10);
+    EXPECT_TRUE(path.commandIsPulse());
+}
+
 TEST(PathTrackingControllerTest, RejectsInvalidGeometryAndDoesNotSkipAShortLoop)
 {
     PathTrackingController path{config};
@@ -68,6 +131,35 @@ TEST(PathTrackingControllerTest, CoincidentLookaheadPursuesAnEarlierPointInTheLo
     EXPECT_FALSE(path.arrived());
     EXPECT_GT(command->linearMetersPerSecond, 0.);
     EXPECT_DOUBLE_EQ(path.aimPoint()->x.value, .03);
+}
+
+TEST(PathTrackingControllerTest, BenchEndpointDoesNotPulseOnInToleranceJitter)
+{
+    auto bench = config;
+    bench.bench = {.10, 1.};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.4, .4), point(.5, .4)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.4}, Meters{.4}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    ASSERT_TRUE(path.calculate(input));
+    // The local projection window advances no more than one lookahead each cycle.
+    const auto sample = [&](std::chrono::milliseconds at, double error) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose->x = Meters{.5 - error};
+        return path.calculate(input).value();
+    };
+    (void)sample(1050ms, .05);
+    (void)sample(1100ms, .03);
+    EXPECT_DOUBLE_EQ(sample(1150ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1470ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_FALSE(path.arrived());
+    EXPECT_DOUBLE_EQ(sample(1520ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_FALSE(path.arrived());
+    EXPECT_DOUBLE_EQ(sample(1570ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1620ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_TRUE(path.arrived());
+    EXPECT_FALSE(path.commandIsPulse());
 }
 
 TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTransport)

@@ -150,6 +150,11 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
             COMMAND micro_robot_tests --gtest_filter=VisionDebugViewTest.*)
         set_tests_properties(VisionDebug.ScaleFactor${suffix} PROPERTIES
             ENVIRONMENT "QT_SCALE_FACTOR=${factor}" LABELS "ui;gui")
+        add_test(NAME VisualControl.ScaleFactor${suffix}
+            COMMAND micro_robot_tests
+                --gtest_filter=LiveVisualControlTest.TargetPanelAppliesCoordinatesStartsStopsAndRendersAtScale:LiveVisualControlTest.UndistortedPreviewKeepsTargetAndWaypointsInTheDisplayedCoordinateSpace)
+        set_tests_properties(VisualControl.ScaleFactor${suffix} PROPERTIES
+            ENVIRONMENT "QT_SCALE_FACTOR=${factor}" LABELS "ui;gui")
     endforeach()
 endif()
 

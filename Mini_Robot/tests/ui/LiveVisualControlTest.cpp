@@ -948,7 +948,7 @@ TEST_F(LiveVisualControlTest, BenchTuningCanDisableAndRestoreTheInPlaceMinimum)
     batch->status = MetricObservationStatus::Valid;
     batch->measurements.push_back({RobotId{1}, {}, now, sequence, 20, {}});
     bench.receiveMeasurements(batch);
-    ASSERT_TRUE(bench.setTarget(0, 0, .2));
+    ASSERT_TRUE(bench.setTarget(0, 0, .8));
     ASSERT_TRUE(bench.start());
     ASSERT_TRUE(bench.lastCycle()->bounded);
     EXPECT_DOUBLE_EQ(bench.lastCycle()->bounded->angularRadiansPerSecond, 2.5);
@@ -966,7 +966,7 @@ TEST_F(LiveVisualControlTest, BenchTuningCanDisableAndRestoreTheInPlaceMinimum)
     apply->click();
     ASSERT_TRUE(bench.start());
     ASSERT_TRUE(bench.lastCycle()->bounded);
-    EXPECT_NEAR(bench.lastCycle()->bounded->angularRadiansPerSecond, .4, 1e-12);
+    EXPECT_NEAR(bench.lastCycle()->bounded->angularRadiansPerSecond, 1.6, 1e-12);
     bench.pause();
     restore->click();
     ASSERT_TRUE(bench.start());
@@ -1439,8 +1439,8 @@ TEST_F(LiveVisualControlTest, HeadingArrivalUsesTheControllerExitTolerance)
     ASSERT_TRUE(visual.start());
     ASSERT_TRUE(visual.running());
     now += LiveVisualSettings::period;
-    // The fixture filters with alpha 0.25, yielding x=-0.007 m and heading=0.2 rad.
-    sample(-.028, 0, .8);
+    // The fixture filters with alpha 0.25, yielding x=-0.014 m and heading=0.2 rad.
+    sample(-.056, 0, .8);
     EXPECT_FALSE(visual.running());
     ASSERT_TRUE(std::holds_alternative<StopCommand>(transport.commands.back().second.payload));
     EXPECT_TRUE(visual.description().contains("Arrived"));
