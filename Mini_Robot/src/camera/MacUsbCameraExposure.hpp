@@ -16,6 +16,7 @@ public:
     [[nodiscard]] static bool supports(const std::string& qtDeviceId);
     [[nodiscard]] CameraExposureState state() const;
     [[nodiscard]] std::string setManual(bool enabled);
+    void forgetDisconnectedDevice();
 
 private:
     struct Connection;
