@@ -32,12 +32,12 @@ velocity limits in addition to the normal readiness checks. A plain `--ble`
 launch disables visual motion. Manual BLE control retains its separate limits
 and acceptance requirements.
 
-Add `--ble-visual-linear-step` to enable a 0.06 m/s forward minimum in
+Add `--ble-visual-linear-minimum` to enable a 0.06 m/s forward minimum in
 point and path runs. Near a goal, short forward moves alternate with zero
 velocity and a new camera observation. While following a curve, the policy
 scales forward and turn requests together within the configured velocity caps.
 
-Add `--ble-visual-angular-step` to enable a 2.5 rad/s minimum for coarse
+Add `--ble-visual-angular-minimum` to enable a 2.5 rad/s minimum for coarse
 in-place turns. Precise bearing and final-heading corrections can request
 smaller turns and wait for a new pose captured while settling. At bench path
 waypoints the robot instead keeps turning in place until its bearing is close
@@ -138,6 +138,12 @@ pursuit within a capture radius bounded by 12 mm, a quarter of the lookahead,
 and a quarter of the first segment. The configured and advertised velocity
 caps and the usual tracking, session and Stop checks apply. **Pause** and **Cancel path** stop the active run and retain the drawing. Selecting **Follow path** again starts at the first waypoint. The
 simulation and supervised BLE launch rules above apply to both modes.
+
+The earlier `--ble-visual-linear-step` and `--ble-visual-angular-step` flags
+are aliases. The desktop forward minimum is 0.06 m/s when enabled. The offline
+tuner's reference configuration uses a 0.10 m/s minimum. A drawing at or below
+position tolerance is rejected. Eight seconds without measurable path progress
+ends the run with zero and Stop. Start again explicitly after resolving the stall.
 
 The panel retains its original constructor and `presentPreview` entry point.
 Automation can identify controls by `pathEditorBegin`, `pathEditorUndo`,

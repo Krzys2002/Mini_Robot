@@ -531,6 +531,9 @@ bool LiveVisualController::startRun(Pose2D target)
     scheduler_ = std::make_unique<QtControlLoopScheduler>(*loop_);
     connect(scheduler_.get(), &QtControlLoopScheduler::cycleCompleted, this, &LiveVisualController::afterCycle);
     status_ = pathController_ ? QStringLiteral("Following drawn path") : QStringLiteral("Running");
+    if (settings_.goal.bench.forwardMinimumMetersPerSecond > loop_->config().maximumLinearMetersPerSecond
+        || settings_.goal.bench.turnMinimumRadiansPerSecond > loop_->config().maximumAngularRadiansPerSecond)
+        status_ += QStringLiteral(" — a bench minimum is limited by the active speed cap");
     if (!startExperimentRun(target)) status_ += QStringLiteral(" — experiment export unavailable");
     if (!scheduler_->start()) {
         finishExperimentRun("scheduler_start_failed");
@@ -685,8 +688,11 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         header.insert("path_length_m", pathController_->lengthMeters());
         header.insert("path_lookahead_m", pathController_->lookaheadMeters());
     }
-    if (goal.bench.forwardMinimumMetersPerSecond > 0.)
+    if (goal.bench.forwardMinimumMetersPerSecond > 0.) {
         header.insert("linear_step_speed_m_s", goal.bench.forwardMinimumMetersPerSecond);
+        header.insert("linear_step_threshold_m_s", 0.0);
+    }
+    if (settings_.benchRobot) header.insert("bench_robot_id", static_cast<int>(settings_.benchRobot->value()));
     if (goal.bench.turnMinimumRadiansPerSecond > 0.) {
         header.insert("angular_step_speed_rad_s", goal.bench.turnMinimumRadiansPerSecond);
         header.insert("angular_step_in_place_only", true);
