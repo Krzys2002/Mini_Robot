@@ -7,9 +7,10 @@
 
 namespace micro_robot {
 
-struct LinearVelocityStep {
+struct LinearVelocityMinimum {
     double thresholdMetersPerSecond;
-    double speedMetersPerSecond;
+    double minimumMetersPerSecond;
+    bool operator==(const LinearVelocityMinimum&) const = default;
 };
 
 struct ControlLoopConfig {
@@ -18,11 +19,13 @@ struct ControlLoopConfig {
     Duration maximumObservationAge;
     double maximumLinearMetersPerSecond;
     double maximumAngularRadiansPerSecond;
-    std::optional<LinearVelocityStep> linearVelocityStep{};
-    std::optional<double> angularStepRadiansPerSecond{};
+    std::optional<LinearVelocityMinimum> linearVelocityMinimum{};
+    std::optional<double> inPlaceAngularMinimumRadiansPerSecond{};
+    bool operator==(const ControlLoopConfig&) const = default;
 };
 
 enum class ControlLoopState { Stopped, Running, Inhibited };
+enum class VelocityShaping { ConfiguredBenchMinimums, InPlaceBenchMinimumOnly };
 enum class ControlOperationalState { Ready, Running, Paused, LostTracking, LostConnection, EStop, Fault };
 // Shared translation of the authoritative RobotManager session into the
 // control-domain state vocabulary. Tracking and loop lifecycle are layered on top.
@@ -69,7 +72,9 @@ public:
 
     // Target is in the current metric world frame. Invalid values are rejected
     // without modifying the old target. Target changes require a stopped loop.
-    [[nodiscard]] bool setTarget(Pose2D target);
+    // Both modes restrict the angular minimum to in-place turns. Path tracking
+    // skips the linear minimum to preserve the controller's curvature while moving.
+    [[nodiscard]] bool setTarget(Pose2D target, VelocityShaping shaping = VelocityShaping::ConfiguredBenchMinimums);
     // Explicit start/restart only; failure never arms. First poll is due now.
     [[nodiscard]] bool start();
     // Controller/clock faults remain latched until explicitly acknowledged while
@@ -99,6 +104,7 @@ private:
     Clock clock_;
     Sequence sequence_;
     std::optional<Pose2D> target_;
+    VelocityShaping shaping_{VelocityShaping::ConfiguredBenchMinimums};
     std::optional<std::string> frame_;
     ControlLoopState state_{ControlLoopState::Stopped};
     ControlOperationalState operationalState_{ControlOperationalState::Ready};
