@@ -63,6 +63,7 @@ public:
     // Robot-advertised velocity limits of a managed Connected session (#336); nullopt
     // otherwise, so no limits outlive the session that reported them.
     [[nodiscard]] std::optional<RobotMotionLimits> motionLimits(RobotId id) const;
+    [[nodiscard]] bool hasInvalidMotionLimits(RobotId id) const;
     // Submitted means handed to adapter, never delivered/executed. Adapter owns
     // command validation, dispatch-time freshness, wire sequence and watchdogs.
     [[nodiscard]] CommandSubmission sendCommand(RobotId id, const RobotCommand& command);
