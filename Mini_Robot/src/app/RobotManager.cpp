@@ -7,6 +7,13 @@
 
 namespace micro_robot {
 namespace {
+bool validMotionLimits(const RobotMotionLimits& limits)
+{
+    return std::isfinite(limits.maximumLinearMetersPerSecond) && limits.maximumLinearMetersPerSecond > 0.
+        && std::isfinite(limits.maximumAngularRadiansPerSecond) && limits.maximumAngularRadiansPerSecond > 0.
+        && limits.maximumCommandValidity > std::chrono::milliseconds::zero();
+}
+
 const char* connectionName(ConnectionState state)
 {
     switch (state) {
@@ -122,7 +129,15 @@ std::optional<TransportSecurityStatus> RobotManager::securityStatus(RobotId id) 
 std::optional<RobotMotionLimits> RobotManager::motionLimits(RobotId id) const
 {
     if (connectionState(id) != ConnectionState::Connected) return std::nullopt;
-    return transport_.motionLimits(id);
+    const auto limits = transport_.motionLimits(id);
+    return limits && validMotionLimits(*limits) ? limits : std::nullopt;
+}
+
+bool RobotManager::hasInvalidMotionLimits(RobotId id) const
+{
+    if (connectionState(id) != ConnectionState::Connected) return false;
+    const auto limits = transport_.motionLimits(id);
+    return limits && !validMotionLimits(*limits);
 }
 CommandSubmission RobotManager::sendCommand(RobotId id, const RobotCommand& command)
 {
@@ -134,7 +149,7 @@ CommandSubmission RobotManager::sendCommand(RobotId id, const RobotCommand& comm
         return CommandSubmission::NotConnected;
     if (std::holds_alternative<VelocityCommand>(command.payload)) {
         if (state.emergencyStopRequested) return CommandSubmission::EmergencyStopped;
-        if (state.safetyFault) return CommandSubmission::SafetyFault;
+        if (state.safetyFault || hasInvalidMotionLimits(id)) return CommandSubmission::SafetyFault;
         if (state.motionAllowedAfter && (command.issuedAt < *state.motionAllowedAfter
             || (state.strictMotionBarrier && command.issuedAt == *state.motionAllowedAfter)))
             return CommandSubmission::StaleSession;

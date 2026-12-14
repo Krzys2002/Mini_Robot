@@ -47,9 +47,11 @@ bool PathTrackingController::setPath(std::span<const WorldPoint2D> points, const
         if (length >= MinimumSegmentMeters && distance > previous.distance)
             path.push_back({point, distance});
     }
-    if (path.size() < 2) return false;
+    if (path.size() < 2 || path.back().distance <= pointController_.config().positionTolerance.value) return false;
     path_ = std::move(path);
     progress_ = 0.0;
+    lastProgressAt_.reset();
+    stalled_ = false;
     approachingStart_ = true;
     arrived_ = false;
     pulseRequested_ = false;
@@ -64,7 +66,6 @@ Pose2D PathTrackingController::destination() const noexcept
 }
 double PathTrackingController::lookaheadMeters() const noexcept
 {
-    constexpr double ShortPathLookaheadFraction = 0.25;
     return std::min(lookahead_.value, lengthMeters() * ShortPathLookaheadFraction);
 }
 
@@ -113,11 +114,21 @@ void PathTrackingController::updateProgress(WorldPoint2D position, double lookah
     progress_ = bestProgress;
 }
 
+bool PathTrackingController::checkProgress(double remaining, Timestamp now)
+{
+    if (!lastProgressAt_ || bestRemaining_ - remaining >= MinimumSegmentMeters) {
+        bestRemaining_ = remaining;
+        lastProgressAt_ = now;
+    }
+    stalled_ = now >= *lastProgressAt_ && now - *lastProgressAt_ >= NoProgressTimeout;
+    return !stalled_;
+}
+
 std::optional<VelocityCommand> PathTrackingController::calculate(const ControlInput& input)
 {
     pulseRequested_ = false;
     if (path_.empty() || !input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
-    if (arrived_) return VelocityCommand{};
+    if (arrived_ || stalled_) return VelocityCommand{};
     const auto& pose = *input.robot.pose;
     const auto& config = pointController_.config();
     const double lookahead = lookaheadMeters();
@@ -126,23 +137,29 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
         // The first waypoint is a handoff to pursuit. Limit the capture radius
         // to a fraction of both lookahead and the first segment on short paths.
         const double entryRadius = std::min({.012, lookahead / 4., path_[1].distance / 4.});
-        if (config.bench.forwardMinimumMetersPerSecond == 0.
-            || std::hypot(pose.x.value - start.x.value, pose.y.value - start.y.value) > entryRadius) {
+        const double startDistance = std::hypot(pose.x.value - start.x.value, pose.y.value - start.y.value);
+        if (config.bench.forwardMinimumMetersPerSecond == 0. || startDistance > entryRadius) {
             auto pointInput = input;
             pointInput.target = asPointGoal(start);
             const auto approach = pointController_.calculate(pointInput);
             if (!approach) return {};
             if (pointController_.controlState() != GoalControlState::Arrived) {
+                if (!checkProgress(startDistance, input.cycleAt)) return VelocityCommand{};
                 pulseRequested_ = pointController_.commandIsPulse();
                 return approach;
             }
         }
         approachingStart_ = false;
+        lastProgressAt_.reset();
         pointController_.reset();
     }
 
     updateProgress({pose.x, pose.y}, lookahead);
     const double remaining = lengthMeters() - progress_;
+    const auto& end = path_.back().point;
+    const double endpointDistance = std::hypot(pose.x.value - end.x.value, pose.y.value - end.y.value);
+    const double distanceToGo = remaining > lookahead ? remaining : std::min(lookahead, endpointDistance);
+    if (!checkProgress(distanceToGo, input.cycleAt)) return VelocityCommand{};
     aimPoint_ = pointAt(std::min(progress_ + lookahead, lengthMeters()));
     if (remaining <= lookahead) {
         auto pointInput = input;
@@ -161,7 +178,6 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
     // A loop may put the lookahead point back at the measured position. Aim at
     // an earlier point in the same pursuit window instead of faulting or
     // skipping the loop. Avoid dividing by a near-zero pursuit chord.
-    constexpr double MinimumPursuitChordMeters = 1e-6;
     auto knot = std::ranges::lower_bound(path_, progress_ + lookahead, {}, &Knot::distance);
     while (approach && approach->error.distanceMeters < MinimumPursuitChordMeters && knot != path_.begin()) {
         --knot;

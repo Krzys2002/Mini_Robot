@@ -120,6 +120,12 @@ CameraExposureState MacUsbCameraExposure::state() const
     return state_;
 }
 
+void MacUsbCameraExposure::forgetDisconnectedDevice()
+{
+    connection_.reset();
+    state_ = CameraExposureState::Unknown;
+}
+
 std::string MacUsbCameraExposure::setManual(bool enabled)
 {
     if (!enabled) {

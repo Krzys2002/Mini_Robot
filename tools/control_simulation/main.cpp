@@ -331,6 +331,11 @@ public:
             case GoalControlState::Arrived: break;
             }
         }
+        if (usesPath() && path.stalled()) {
+            metrics.outcome = "stalled";
+            stop();
+            return;
+        }
         if (usesPath() ? path.arrived() : point.controlState() == GoalControlState::Arrived) {
             metrics.arrivalMs = milliseconds(elapsed - StartAt);
             metrics.outcome = "arrived";

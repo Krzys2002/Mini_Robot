@@ -101,6 +101,24 @@ TEST(PathTrackingControllerTest, RejectsInvalidGeometryAndDoesNotSkipAShortLoop)
     EXPECT_NEAR(path.aimPoint()->x.value, .4135, 1e-12);
 }
 
+TEST(PathTrackingControllerTest, RejectsSubToleranceDrawingsAndStopsWhenPoseMakesNoProgress)
+{
+    PathTrackingController path{config};
+    EXPECT_FALSE(path.setPath(std::array{point(.4, .4), point(.403, .4)}, bounds));
+    ASSERT_TRUE(path.setPath(std::array{point(.4, .4), point(.7, .4)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.4}, Meters{.4}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    ASSERT_GT(path.calculate(input).value().linearMetersPerSecond, 0.);
+    input.cycleAt += PathTrackingController::NoProgressTimeout;
+    input.robot.poseUpdatedAt = input.cycleAt;
+    const auto command = path.calculate(input);
+    ASSERT_TRUE(command);
+    EXPECT_TRUE(path.stalled());
+    EXPECT_FALSE(path.arrived());
+    EXPECT_DOUBLE_EQ(command->linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(command->angularRadiansPerSecond, 0.);
+}
+
 TEST(PathTrackingControllerTest, CoincidentLookaheadPursuesAnEarlierPointInTheLoop)
 {
     PathTrackingController path{config};

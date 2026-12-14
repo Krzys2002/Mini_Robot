@@ -208,7 +208,8 @@ bool LiveVisualController::canAcknowledgeControllerFault() const
 std::optional<ControlCycle> LiveVisualController::lastCycle() const { return loop_ ? loop_->lastCycle() : std::nullopt; }
 QString LiveVisualController::commandDescription() const
 {
-    const auto cycle = lastCycle();
+    const auto cycle = classifySessionOperationalState(robots_.session(selected_)) == ControlOperationalState::Ready
+        ? lastCycle() : std::nullopt;
     const auto speed = [](const std::optional<VelocityCommand>& command) {
         return command && std::isfinite(command->linearMetersPerSecond) && std::isfinite(command->angularRadiansPerSecond)
             ? QStringLiteral("%1 m/s · %2 rad/s").arg(command->linearMetersPerSecond, 0, 'f', 3)
@@ -280,7 +281,12 @@ bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32
 {
     if (running()) return false;
     if (!std::isfinite(heading)) {
-        status_ = QStringLiteral("Image target rejected — stale frame or camera, resolution, or calibration changed");
+        status_ = QStringLiteral("Image target rejected — enter a valid target heading");
+        publish();
+        return false;
+    }
+    if (!desktop_.workspaceCalibrationProfile() || !desktop_.workspaceCalibrationProfile()->homography) {
+        status_ = QStringLiteral("Image target requires an active tabletop calibration");
         publish();
         return false;
     }
@@ -502,7 +508,7 @@ bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const
     prepareControllerForRun();
     PathTrackingController path{settings_.goal, Meters{tuning_.pathLookaheadMeters}};
     if (!path.setPath(points, *bounds)) {
-        status_ = QStringLiteral("Draw a path with at least two distinct points inside the active workspace");
+        status_ = QStringLiteral("Draw a path longer than the position tolerance inside the active workspace");
         publish(); return false;
     }
     pathScope_ = scope;
@@ -539,6 +545,7 @@ bool LiveVisualController::acknowledgeControllerFault()
 {
     if (!canAcknowledgeControllerFault() || !loop_->acknowledgeControllerFault()) return false;
     policy_.reset();
+    pathScope_.reset();
     status_ = QStringLiteral("Controller fault acknowledged — explicit Start required");
     publish();
     return true;
@@ -583,6 +590,7 @@ void LiveVisualController::stopFor(std::string_view reason)
                                   : QStringLiteral("Stopped — explicit Start required");
     }
     finishExperimentRun(reason);
+    if (!loop_ || !loop_->hasLatchedControllerFault()) pathScope_.reset();
     desktop_.setExternalControlActive(false);
     publish();
 }
@@ -624,6 +632,10 @@ void LiveVisualController::afterCycle()
         const auto state = operationalState();
         const auto cycle = loop_->lastCycle();
         finishExperimentRun(cycle ? cycleStopReason(*cycle, state) : "control_inhibited");
+        if (!loop_->hasLatchedControllerFault()) pathScope_.reset();
+    } else if (pathController_ && pathController_->stalled()) {
+        stopFor("path_stalled");
+        status_ = QStringLiteral("Path stopped — no progress for 8 seconds; select Follow path to retry");
     } else if (pathController_ ? pathController_->arrived() : policy_.controlState() == GoalControlState::Arrived) {
         stopFor("arrival");
         status_ = pathController_ ? QStringLiteral("Path complete — zero/Stop submitted")
