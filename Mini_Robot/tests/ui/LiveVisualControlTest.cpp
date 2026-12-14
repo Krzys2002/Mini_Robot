@@ -264,6 +264,25 @@ TEST_F(LiveVisualControlTest, MetricBridgeUsesFilteredPoseAndLogsOriginalProvena
     EXPECT_TRUE(visual.description().contains("Actual: x 0.250"));
     EXPECT_TRUE(visual.description().contains("Target: x 1.000"));
 }
+TEST_F(LiveVisualControlTest, ChangedAdvertisedLimitsCannotBypassControllerFault)
+{
+    transport.limits = RobotMotionLimits{.10, 1., 200ms};
+    run();
+    now -= 1ms;
+    visual.refresh();
+    ASSERT_FALSE(visual.running());
+
+    transport.limits = RobotMotionLimits{.08, .5, 200ms};
+    now = Timestamp{1s} + 1ms;
+    sample(0, 0);
+    ASSERT_TRUE(visual.canAcknowledgeControllerFault());
+    const auto count = transport.commands.size();
+    EXPECT_FALSE(visual.start());
+    EXPECT_EQ(transport.commands.size(), count);
+    EXPECT_TRUE(visual.acknowledgeControllerFault());
+    EXPECT_TRUE(visual.start());
+}
+
 TEST_F(LiveVisualControlTest, StartBoundsCommandsByTheRobotAdvertisedLimits)
 {
     // #336: the robot rejects anything above its Robot Info, so Start bounds the caps.
