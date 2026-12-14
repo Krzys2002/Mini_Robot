@@ -20,6 +20,7 @@ add_library(micro_robot_camera_api INTERFACE)
 target_link_libraries(micro_robot_camera_api INTERFACE micro_robot_common)
 target_sources(micro_robot_camera_api INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/CameraTypes.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/camera/FramePixelBufferPool.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraSource.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraDeviceDiscovery.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/camera/ICameraSourceFactory.hpp"
@@ -312,6 +313,18 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     target_link_libraries(micro_robot_camera_discovery PUBLIC
         micro_robot_camera_api Qt6::Multimedia
     )
+    if(APPLE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(MICRO_ROBOT_LIBUSB QUIET IMPORTED_TARGET libusb-1.0)
+        endif()
+        if(TARGET PkgConfig::MICRO_ROBOT_LIBUSB)
+            target_sources(micro_robot_camera_discovery PRIVATE
+                camera/MacUsbCameraExposure.cpp camera/MacUsbCameraExposure.hpp)
+            target_link_libraries(micro_robot_camera_discovery PRIVATE PkgConfig::MICRO_ROBOT_LIBUSB)
+            target_compile_definitions(micro_robot_camera_discovery PRIVATE MICRO_ROBOT_MAC_USB_EXPOSURE)
+        endif()
+    endif()
     micro_robot_target_defaults(micro_robot_camera_discovery)
 
     if(MICRO_ROBOT_CAMERA_BACKEND STREQUAL "V4L2")
@@ -323,6 +336,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         camera/V4l2Identity.cpp camera/V4l2Identity.hpp
             camera/V4l2CameraDeviceDiscovery.hpp
             camera/V4l2CameraDeviceDiscovery.cpp
+            camera/V4l2Exposure.hpp
+            camera/V4l2Exposure.cpp
             camera/V4l2CameraSource.hpp
             camera/V4l2CameraSource.cpp
         )

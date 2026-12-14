@@ -115,6 +115,7 @@ TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorte
     connect(&worker_, &QThread::finished, workerContext_, &QObject::deleteLater);
     worker_.start();
     timer_.setInterval(PreviewInterval);
+    timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, &TopViewDialog::tick);
     resetPreview();
 }
@@ -215,8 +216,7 @@ void TopViewDialog::tick()
             running_ = false;
             if (epoch != generation_ || !isVisible() || !current(*frame)) return;
             if (output.isNull()) {
-                displayedAt_.reset();
-                image_->setImage({});
+                // Retain the last good image until its normal expiry.
                 status_->setText(QStringLiteral("Could not rectify the camera frame. Check the tabletop calibration."));
                 return;
             }

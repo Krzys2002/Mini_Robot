@@ -25,6 +25,18 @@ shutting down. Stop is enabled during startup and streaming; both buttons are
 disabled while stopping. Repeated requests are guarded in `DesktopController`,
 including requests issued directly through its slots before backend state events.
 
+Supported cameras offer **Manual exposure (15.6 ms)** while streaming. Select it
+to use a fixed shutter, and clear it to restore automatic exposure without
+stopping the stream. Stopping, changing cameras, or closing the app also restores
+automatic exposure when the app enabled manual exposure. The status bar reports
+an error if the camera settings cannot be written or confirmed.
+
+On Linux, this option uses the V4L2 capture node when the driver supports an
+exact 15.6 ms shutter and an automatic exposure mode. It restores the camera's
+original automatic mode when available. On macOS, the option requires libusb
+and a supported `32e4:9422` USB camera. Connect a single unit of this model so
+the macOS adapter can identify it.
+
 A failure reports a persistent status-bar message and an Error record through
 the controller's application log channel, then a quiescent Fault state permits
 retry. Start/stop requests and state changes are logged with the source name in

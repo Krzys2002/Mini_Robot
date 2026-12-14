@@ -81,6 +81,8 @@ private:
     QPushButton* followPathButton_{};
     QPushButton* startButton_{};
     QTimer previewGateTimer_;
+    QTimer markerDropoutTimer_;
+    VisionDebugFramePtr latestPreview_;
     QString previewSource_, previewWorkspaceRevision_;
     MetricPath draftPath_, finishedPath_;
     std::vector<WorldPoint2D> stroke_;

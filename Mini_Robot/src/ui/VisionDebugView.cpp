@@ -54,6 +54,22 @@ bool drawableFrame(const VisionDebugFramePtr& preview)
         && preview->frame->height <= static_cast<std::uint32_t>(std::numeric_limits<int>::max())
         && preview->frame->strideBytes <= static_cast<std::size_t>(std::numeric_limits<qsizetype>::max());
 }
+bool missesDisplayedMarker(const VisionDebugFrame& displayed, const VisionDebugFrame& latest, bool undistorted)
+{
+    if (!latest.detections->error.empty()
+        || latest.inputGeneration != displayed.inputGeneration
+        || latest.frame->width != displayed.frame->width || latest.frame->height != displayed.frame->height
+        || latest.frame->capturedAt <= displayed.frame->capturedAt)
+        return false;
+    const auto& previousMarkers = undistorted ? displayed.undistorted->markers : displayed.markers;
+    const auto& latestMarkers = undistorted ? latest.undistorted->markers : latest.markers;
+    return std::any_of(previousMarkers.begin(), previousMarkers.end(), [&](const auto& marker) {
+        return marker.robotId && marker.geometry
+            && std::none_of(latestMarkers.begin(), latestMarkers.end(), [&](const auto& current) {
+                return current.robotId == marker.robotId && current.geometry;
+            });
+    });
+}
 void paintVisionMarkers(QPainter& painter, const VisionOverlay& view, const std::vector<MarkerDebugOverlay>& markers)
 {
     const QFontMetricsF metrics(painter.font());
@@ -123,6 +139,16 @@ VisionOverlay::VisionOverlay(QWidget* parent) : CameraImageView(parent)
     setMinimumSize(320, 200);
     setEmptyMessage(QStringLiteral("No current processed frame"));
     setPointPickingEnabled(true);
+}
+
+bool VisionOverlay::shouldHoldForMarkerDropout(const VisionDebugFramePtr& latest, bool undistorted) const
+{
+    if (!isVisible() || !markersVisible_ || !preview_ || !drawableFrame(latest)
+        || undistorted != undistorted_ || (undistorted && !latest->undistorted)) return false;
+    const auto now = MonotonicClock::now();
+    return now >= preview_->frame->capturedAt
+        && now - preview_->frame->capturedAt < CameraFrameTimeout - MarkerDropoutGrace
+        && missesDisplayedMarker(*preview_, *latest, undistorted);
 }
 
 void VisionOverlay::present(VisionDebugFramePtr preview, bool undistorted)
@@ -298,7 +324,11 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     overlay_->setPointPickingEnabled(false);
     auto* imageTools = new QHBoxLayout;
     imageTools->addWidget(overlay_->createControls(this), 1);
-    imageTools->addWidget(overlay_->createMarkerToggle(this));
+    auto* markers = overlay_->createMarkerToggle(this);
+    connect(markers, &QCheckBox::toggled, this, [this](bool visible) {
+        if (!visible) showLatestPreview();
+    });
+    imageTools->addWidget(markers);
     layout->addLayout(imageTools);
     layout->addWidget(overlay_, 1);
     connect(overlay_,&VisionOverlay::paintCompleted,&vision,&VisionController::recordOverlayPaint);
@@ -310,6 +340,7 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     auto* copy = buttons->addButton(QStringLiteral("Copy snapshot"), QDialogButtonBox::ActionRole);
     connect(copy, &QPushButton::clicked, this, [this] {
+        refreshDiagnostics();
         QApplication::clipboard()->setText(diagnostics_->toPlainText());
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
@@ -320,8 +351,12 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
         if(batch && batch->provenance.inputGeneration!=vision_.inputGeneration()) return;
         metric_=std::move(batch);
     });
-    ageTimer_.setInterval(200);
-    connect(&ageTimer_, &QTimer::timeout, this, [this] { refreshDiagnostics(); });
+    diagnosticsTimer_.setInterval(DiagnosticsInterval);
+    connect(&diagnosticsTimer_, &QTimer::timeout, this, &VisionDebugDialog::refreshDiagnostics);
+    markerDropoutTimer_.setInterval(VisionOverlay::MarkerDropoutGrace);
+    markerDropoutTimer_.setSingleShot(true);
+    markerDropoutTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&markerDropoutTimer_, &QTimer::timeout, this, &VisionDebugDialog::showLatestPreview);
     present({}, {});
 }
 void VisionDebugDialog::present(const QString& sourceId, VisionDebugFramePtr preview)
@@ -329,29 +364,55 @@ void VisionDebugDialog::present(const QString& sourceId, VisionDebugFramePtr pre
     // A previous direct signal observer can invalidate the service and publish a
     // clear before this observer receives the outer (old) signal invocation.
     if (preview && preview->inputGeneration != vision_.inputGeneration()) return;
+    const bool hadPreview = bool(preview_);
+    const bool wasExpired = previewExpired_;
+    const bool sameSource = sourceId_ == sourceId;
     sourceId_ = sourceId;
     previewExpired_ = false;
     preview_ = drawableFrame(preview) ? std::move(preview) : VisionDebugFramePtr{};
-    overlay_->present(preview_);
-    if (isVisible()) ageTimer_.start();
-    refreshDiagnostics();
+    const auto now = MonotonicClock::now();
+    if (isVisible()) expirePreview(now);
+    if (sameSource && overlay_->shouldHoldForMarkerDropout(preview_, false)) {
+        // Hold both pixels and geometry. Later misses cannot extend the hold.
+        if (!markerDropoutTimer_.isActive()) markerDropoutTimer_.start();
+    } else {
+        showLatestPreview();
+    }
+    if (hadPreview != bool(preview_) || wasExpired != previewExpired_) refreshDiagnostics();
 }
 void VisionDebugDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
     refreshDiagnostics(); // Recheck age before displaying a retained hidden preview.
-    ageTimer_.start();
+    diagnosticsTimer_.start();
 }
 void VisionDebugDialog::hideEvent(QHideEvent* event)
 {
-    ageTimer_.stop();
+    diagnosticsTimer_.stop();
+    showLatestPreview();
     QDialog::hideEvent(event);
 }
+
+void VisionDebugDialog::showLatestPreview()
+{
+    markerDropoutTimer_.stop();
+    overlay_->present(preview_);
+}
+
+bool VisionDebugDialog::expirePreview(Timestamp now)
+{
+    if (!preview_ || now - preview_->frame->capturedAt < CameraFrameTimeout) return false;
+    preview_.reset();
+    previewExpired_ = true;
+    return true;
+}
+
 void VisionDebugDialog::refreshDiagnostics()
 {
     if (!isVisible()) return;
     const auto diagnosticsStart=MonotonicClock::now();
-    const auto report=vision_.localizationReport(MonotonicClock::now());
+    if (expirePreview(diagnosticsStart)) showLatestPreview();
+    const auto report=vision_.localizationReport(diagnosticsStart);
     const auto number=[](std::optional<double> v) {return v?QString::number(*v,'f',2):QStringLiteral("unavailable");};
     const auto latency=[&](const QString& name,const LatencyDistribution& d) {
         return QStringLiteral("\n%1 ms p50/p95/p99: %2 / %3 / %4 (n=%5)").arg(name,number(d.p50Milliseconds),number(d.p95Milliseconds),number(d.p99Milliseconds)).arg(d.samples);
@@ -379,25 +440,20 @@ void VisionDebugDialog::refreshDiagnostics()
         scroll->setValue(position);
         vision_.recordDiagnostics(MonotonicClock::now() - diagnosticsStart);
     };
-    const auto now = MonotonicClock::now();
-    const auto age = preview_ && now >= preview_->frame->capturedAt
-        ? now - preview_->frame->capturedAt : Duration::zero();
-    if (preview_ && age >= CameraFrameTimeout) {
-        preview_.reset();
-        overlay_->present({});
-        previewExpired_ = true;
-    }
     if (!preview_) {
         updateText(previewExpired_ ? QStringLiteral("Preview expired: no current processed frame")
                                    : QStringLiteral("No current processed frame"));
         return;
     }
     const auto& detections = *preview_->detections;
+    const auto age = std::max(Duration::zero(), diagnosticsStart - preview_->frame->capturedAt);
     QString text = QStringLiteral("Source %1 · frame %2 · %3 × %4 raw pixels\nObservation age %5 ms · detector %6 ms · output FPS %7")
         .arg(sourceId_).arg(detections.frameSequence).arg(detections.width).arg(detections.height)
         .arg(std::chrono::duration<double, std::milli>(age).count(), 0, 'f', 1)
         .arg(std::chrono::duration<double, std::milli>(detections.processingTime).count(), 0, 'f', 2)
         .arg(preview_->outputFramesPerSecond ? QString::number(*preview_->outputFramesPerSecond, 'f', 1) : QStringLiteral("n/a"));
+    if (const auto displayed = overlay_->preview(); displayed && displayed != preview_)
+        text += QStringLiteral("\nShowing matched frame %1 during a brief marker detection gap.").arg(displayed->frame->sequence);
     text+=QStringLiteral("\nTime source: %1 · upstream buffering %2 · exposure uncertainty %3 ms")
         .arg(QString::fromUtf8(observationTimeSourceName(preview_->frame->timing.observationSource)))
         .arg(preview_->frame->timing.upstreamBufferingKnown?QStringLiteral("documented by source"):QStringLiteral("unknown"))

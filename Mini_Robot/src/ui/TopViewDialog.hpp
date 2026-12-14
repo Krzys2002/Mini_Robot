@@ -42,7 +42,7 @@ private:
     void tick();
     [[nodiscard]] bool compatible() const;
 
-    static constexpr auto PreviewInterval = std::chrono::milliseconds{150};
+    static constexpr auto PreviewInterval = std::chrono::milliseconds{33};
     std::unique_ptr<ICalibrationUndistorter> undistorter_;
     QThread worker_;
     QObject* workerContext_{};

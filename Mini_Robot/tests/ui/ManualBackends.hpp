@@ -26,6 +26,14 @@ public:
     CameraState state() const override { return state_; }
     void start() override { ++startRequests; }
     void stop() override { ++stopRequests; }
+    CameraExposureState exposureState() const override { return exposure_; }
+    void setManualExposure(bool enabled) override { exposureRequests.push_back(enabled); }
+
+    void publishExposure(CameraExposureState state)
+    {
+        exposure_ = state;
+        if (auto sink = sink_.lock()) sink->onCameraExposureChanged();
+    }
 
     void publishState(CameraState state, Timestamp at)
     {
@@ -45,12 +53,14 @@ public:
 
     int startRequests{};
     int stopRequests{};
+    std::vector<bool> exposureRequests;
     // Copy before handing ownership away to observe destruction afterwards.
     std::shared_ptr<bool> alive{std::make_shared<bool>(true)};
 
 private:
     CameraInfo info_;
     CameraState state_{CameraState::Stopped};
+    CameraExposureState exposure_{CameraExposureState::Unsupported};
     std::weak_ptr<ICameraEvents> sink_;
 };
 

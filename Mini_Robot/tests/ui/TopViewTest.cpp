@@ -98,6 +98,7 @@ struct UndistorterState {
     std::atomic<int> calls{};
     std::atomic<std::uint64_t> latestSequence{};
     std::binary_semaphore releaseFirst{0};
+    std::uint64_t failedSequence{};
 };
 
 class BlockingUndistorter final : public ICalibrationUndistorter {
@@ -108,6 +109,7 @@ public:
         state_.latestSequence = frame.sequence;
         if (++state_.calls == 1 && !state_.releaseFirst.try_acquire_for(2s))
             return {{}, "Test did not release first frame."};
+        if (state_.failedSequence == frame.sequence) return {{}, "Synthetic rectification failure."};
         return {std::make_shared<const Frame>(frame), {}};
     }
 private:
@@ -117,6 +119,7 @@ private:
 TEST(TopViewTest, OnlyProcessesCompatibleVisibleFramesAndFencesOldWork)
 {
     UndistorterState state;
+    state.failedSequence = 9;
     TopViewDialog dialog{std::make_unique<BlockingUndistorter>(state)};
     auto* status = dialog.findChild<QLabel*>(QStringLiteral("topViewStatus"));
     auto* image = dialog.findChild<CameraImageView*>(QStringLiteral("topViewImage"));
@@ -155,6 +158,16 @@ TEST(TopViewTest, OnlyProcessesCompatibleVisibleFramesAndFencesOldWork)
     QSignalSpy picked(image, &CameraImageView::imagePicked);
     QTest::mouseClick(image, Qt::LeftButton, {}, image->rect().center());
     EXPECT_EQ(picked.count(), 0);
+
+    QSignalSpy availability(image, &CameraImageView::frameAvailabilityChanged);
+    dialog.receiveFrame(gradientFrame(9));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return status->text().startsWith(QStringLiteral("Could not rectify")); }));
+    EXPECT_TRUE(zoom->isEnabled());
+    EXPECT_EQ(availability.count(), 0);
+    dialog.receiveFrame(gradientFrame(10));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return status->text() == QStringLiteral("Live rectified camera"); }));
+    EXPECT_EQ(availability.count(), 0);
+
     dialog.setCalibration({});
     EXPECT_TRUE(status->text().contains(QStringLiteral("Accept tabletop calibration")));
     EXPECT_FALSE(zoom->isEnabled());

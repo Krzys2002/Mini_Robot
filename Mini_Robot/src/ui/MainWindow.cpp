@@ -17,12 +17,14 @@
 #include "app/DesktopController.hpp"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStatusBar>
 #include <QVBoxLayout>
@@ -119,6 +121,18 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     cameraLayout->addWidget(cameraStatus);
     cameraLayout->addWidget(frameDescription);
     cameraLayout->addLayout(cameraButtons);
+    auto* manualExposure = new QCheckBox(QStringLiteral("Manual exposure (15.6 ms)"), cameraGroup);
+    manualExposure->setObjectName(QStringLiteral("cameraManualExposure"));
+    manualExposure->setToolTip(QStringLiteral("Available while this USB camera is streaming. Clear to restore automatic exposure."));
+    manualExposure->hide();
+    connect(manualExposure, &QCheckBox::clicked, &controller, &DesktopController::setManualCameraExposure);
+    connect(&controller, &DesktopController::cameraExposureChanged, manualExposure,
+        [manualExposure](CameraExposureState state, bool canChange) {
+            const QSignalBlocker blocker(manualExposure);
+            manualExposure->setVisible(state != CameraExposureState::Unsupported);
+            manualExposure->setEnabled(canChange);
+            manualExposure->setChecked(state == CameraExposureState::Manual || state == CameraExposureState::Unknown);
+        });
     layout->addWidget(cameraGroup);
 
     viewActions_ = new QHBoxLayout;

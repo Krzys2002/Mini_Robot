@@ -179,6 +179,68 @@ TEST(VisionDebugViewTest, HiddenDialogDefersDiagnosticsAndRefreshesOnShow)
     EXPECT_FALSE(dialog.findChild<VisionOverlay*>("visionOverlay")->preview());
     vision.shutdown();
 }
+TEST(VisionDebugViewTest, FrameBurstsAdvanceTheOverlayWithoutRebuildingTheDiagnostics)
+{
+    Logger logger;
+    VisionController vision{std::make_unique<NoMarkers>(), logger.channel("vision")};
+    VisionDebugDialog dialog{vision};
+    dialog.show();
+    auto* overlay = dialog.findChild<VisionOverlay*>("visionOverlay");
+    auto* diagnostics = dialog.findChild<QPlainTextEdit*>("visionDiagnostics");
+    ASSERT_TRUE(overlay && diagnostics);
+    emit vision.previewAvailable("camera-a", debugPreview());
+    ASSERT_TRUE(diagnostics->toPlainText().contains("frame 42"));
+
+    QSignalSpy textChanges(diagnostics, &QPlainTextEdit::textChanged);
+    for (std::uint64_t sequence = 43; sequence <= 60; ++sequence) {
+        const auto preview = debugPreview();
+        auto frame = std::make_shared<Frame>(*preview->frame);
+        auto detections = std::make_shared<MarkerDetections>(*preview->detections);
+        frame->sequence = detections->frameSequence = sequence;
+        const auto next = makeVisionDebugFrame(frame, detections, RobotMarkerMap{});
+        emit vision.previewAvailable("camera-a", next);
+        EXPECT_EQ(overlay->preview(), next);
+    }
+    EXPECT_EQ(textChanges.count(), 0);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return diagnostics->toPlainText().contains("frame 60"); }));
+    vision.shutdown();
+}
+TEST(VisionDebugViewTest, BriefMarkerMissHoldsMatchingImageAndOverlayUntilRecoveryOrTimeout)
+{
+    Logger logger;
+    VisionController vision{std::make_unique<NoMarkers>(), logger.channel("vision")};
+    VisionDebugDialog dialog{vision};
+    dialog.show();
+    auto* overlay = dialog.findChild<VisionOverlay*>("visionOverlay");
+    ASSERT_TRUE(overlay);
+    const auto snapshot = [](std::uint64_t sequence, bool hasMarkers) {
+        const auto example = debugPreview();
+        auto frame = std::make_shared<Frame>(*example->frame);
+        auto detections = std::make_shared<MarkerDetections>(*example->detections);
+        frame->sequence = detections->frameSequence = sequence;
+        if (!hasMarkers) detections->markers.clear();
+        return makeVisionDebugFrame(frame, detections, RobotMarkerMap{});
+    };
+    const auto good = snapshot(1, true);
+    emit vision.previewAvailable("camera-a", good);
+    emit vision.previewAvailable("camera-a", snapshot(2, false));
+    EXPECT_EQ(overlay->preview(), good);
+
+    const auto recovered = snapshot(3, true);
+    emit vision.previewAvailable("camera-a", recovered);
+    EXPECT_EQ(overlay->preview(), recovered);
+    emit vision.previewAvailable("camera-a", snapshot(4, false));
+    EXPECT_EQ(overlay->preview(), recovered);
+    const auto missing = snapshot(5, false);
+    emit vision.previewAvailable("camera-a", missing);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return overlay->preview() == missing; }));
+
+    emit vision.previewAvailable("camera-a", snapshot(6, true));
+    emit vision.previewAvailable("camera-a", snapshot(7, false));
+    emit vision.previewAvailable("camera-a", {});
+    EXPECT_FALSE(overlay->preview());
+    vision.shutdown();
+}
 TEST(VisionDebugViewTest, WorkerUsesInjectedRobotMarkerMap)
 {
     class OneMarker final : public IMarkerDetector {
