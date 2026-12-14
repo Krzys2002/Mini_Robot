@@ -249,3 +249,31 @@ TEST(BleProtocolSafetyTest, EmergencyClearUsesCommandCharacteristicWithResponse)
     EXPECT_EQ(frame.endpoint, micro_robot::BleEndpoint::Command);
     EXPECT_TRUE(frame.withResponse);
 }
+
+namespace {
+using namespace micro_robot;
+// #336: the desktop clamps to the converted Robot Info limits. For every representable
+// advertised value the converted limit must survive the encoder's own range check, and
+// the conversion must not lose more than the floating-point rounding it corrects.
+TEST(BleProtocolTest, ConvertedRobotInfoLimitsAreAcceptedByTheEncoderForEveryAdvertisedValue)
+{
+    for (std::uint32_t raw = 1; raw <= ble_wire::maximumSigned; ++raw) {
+        const auto milli = static_cast<std::uint16_t>(raw);
+        const BleRobotInfo info{RobotId{7}, milli, milli, 500, 100};
+        const auto converted = toRobotMotionLimits(info);
+        ASSERT_NEAR(converted.maximumLinearMetersPerSecond, raw / 1000.0, 1e-12) << raw;
+        ASSERT_LE(converted.maximumLinearMetersPerSecond, raw / 1000.0) << raw;
+        ASSERT_EQ(converted.maximumAngularRadiansPerSecond, converted.maximumLinearMetersPerSecond) << raw;
+        const auto encoded = encodeBleCommand(
+            velocity(-converted.maximumLinearMetersPerSecond, converted.maximumAngularRadiansPerSecond), info, 0, now);
+        ASSERT_TRUE(encoded.frame) << raw << ": " << encoded.error;
+    }
+}
+TEST(BleProtocolTest, ConvertsTheBenchRobotInfoToSiLimits)
+{
+    const auto converted = toRobotMotionLimits(BleRobotInfo{RobotId{7}, 100, 5000, 200, 100});
+    EXPECT_DOUBLE_EQ(converted.maximumLinearMetersPerSecond, 0.1);
+    EXPECT_DOUBLE_EQ(converted.maximumAngularRadiansPerSecond, 5.0);
+    EXPECT_EQ(converted.maximumCommandValidity, std::chrono::milliseconds{200});
+}
+} // namespace

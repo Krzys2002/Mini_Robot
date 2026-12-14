@@ -363,4 +363,12 @@ std::optional<TransportSecurityStatus> BleTransport::securityStatus(RobotId id) 
     if (found == sessions_.end()) return std::nullopt;
     return found->second.security;
 }
+std::optional<RobotMotionLimits> BleTransport::motionLimits(RobotId id) const
+{
+    // Robot Info is kept from the identity read; expose it only for a Connected session.
+    const auto found = sessions_.find(id);
+    if (found == sessions_.end() || found->second.state != ConnectionState::Connected || !found->second.info)
+        return std::nullopt;
+    return toRobotMotionLimits(*found->second.info);
+}
 } // namespace micro_robot

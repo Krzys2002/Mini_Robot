@@ -260,6 +260,35 @@ TEST(BleTransportTest, RepeatedConnectDisconnectResetsSessionAndRejectsOldTokens
     }
     EXPECT_EQ(f.backend->closes, 3);
 }
+TEST(BleTransportTest, ExposesRobotInfoLimitsOnlyForTheConnectedSessionThatReadThem)
+{
+    // #336: the desktop's velocity ceilings follow each session's Robot Info.
+    Fixture f;
+    EXPECT_FALSE(f.transport->motionLimits(robot));
+    f.connecting();
+    EXPECT_FALSE(f.transport->motionLimits(robot));
+    emit f.backend->ready(f.backend->links.at(robot)); drain();
+    auto limits = f.transport->motionLimits(robot);
+    ASSERT_TRUE(limits);
+    EXPECT_DOUBLE_EQ(limits->maximumLinearMetersPerSecond, 0.3);
+    EXPECT_DOUBLE_EQ(limits->maximumAngularRadiansPerSecond, 6.0);
+    EXPECT_EQ(limits->maximumCommandValidity, 500ms);
+    const auto token = f.backend->links.at(robot);
+    f.transport->disconnect(robot); drain();
+    EXPECT_FALSE(f.transport->motionLimits(robot)) << "a disconnecting session no longer bounds commands";
+    emit f.backend->closed(token); drain();
+    EXPECT_FALSE(f.transport->motionLimits(robot));
+
+    // A new session with different Robot Info reports its own limits, never the old ones.
+    f.connecting();
+    emit f.backend->IBleBackend::ready(f.backend->links.at(robot), BleRobotInfo{robot, 100, 5000, 200, 100}); drain();
+    ASSERT_EQ(f.transport->connectionState(robot), ConnectionState::Connected);
+    limits = f.transport->motionLimits(robot);
+    ASSERT_TRUE(limits);
+    EXPECT_DOUBLE_EQ(limits->maximumLinearMetersPerSecond, 0.1);
+    EXPECT_DOUBLE_EQ(limits->maximumAngularRadiansPerSecond, 5.0);
+    EXPECT_EQ(limits->maximumCommandValidity, 200ms);
+}
 TEST(BleTransportTest, RepeatedUnexpectedLinkLossReconnectsWithoutLeakingOrReplayingSessions)
 {
     Fixture f;
@@ -948,8 +977,10 @@ TEST(BleTransportTest, ManualServiceBoundsMotionStopsAndUsesDedicatedEmergencyEn
     ASSERT_FALSE(f.backend->writes.empty());
     const auto& sent = f.backend->writes.back().request;
     ASSERT_FALSE(sent.emergencyStop);
-    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(sent.command.payload).linearMetersPerSecond, 0.1);
-    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(sent.command.payload).angularRadiansPerSecond, -1);
+    // Unset manual limits follow the fake robot's Robot Info (300 mm/s, 6000 mrad/s; #336).
+    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(sent.command.payload).linearMetersPerSecond, 0.3);
+    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(sent.command.payload).angularRadiansPerSecond, -6);
+    EXPECT_EQ(f.backend->writes.back().frame.bytes.size(), 10U) << "the encoder accepted the clamped velocity";
     controller.stopManualDrive(); drain();
     EXPECT_TRUE(std::holds_alternative<StopCommand>(f.backend->writes.back().request.command.payload));
     controller.emergencyStop(); drain();
