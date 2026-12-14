@@ -34,7 +34,20 @@ Q_LOGGING_CATEGORY(captureLog, "micro_robot.camera.capture")
 class QtCameraSource::Backend final : public QObject {
 public:
     explicit Backend(QtCameraSource& owner) : owner_(owner) {}
-    ~Backend() override { releaseCapture(); }
+    ~Backend() override
+    {
+        releaseCapture();
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+        if (exposureContext_) {
+            QMetaObject::invokeMethod(exposureContext_, [this] {
+                (void)exposure_.setManual(false);
+                exposure_.forgetDisconnectedDevice();
+            }, Qt::BlockingQueuedConnection);
+            exposureWorker_.quit();
+            exposureWorker_.wait();
+        }
+#endif
+    }
 
     void start(std::uint64_t generation, const std::string& id, CameraCaptureSettings settings)
     {
@@ -51,7 +64,7 @@ public:
             if (std::none_of(inputs.begin(), inputs.end(), [&](const QCameraDevice& input) {
                     return input.id().toHex().toStdString() == id;
                 })) {
-                fail(CameraErrorCode::Unavailable, "Selected camera was disconnected");
+                fail(CameraErrorCode::Unavailable, "Selected camera was disconnected", true);
             }
         });
         watchdog_ = std::make_unique<QTimer>();
@@ -124,6 +137,12 @@ public:
         desired_ = false;
         failed_ = false;
         releaseCapture();
+#ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+        if (exposureContext_) {
+            stopAwaitingExposure_ = generation;
+            return;
+        }
+#endif
         postState(CameraState::Stopped);
     }
 
@@ -131,7 +150,14 @@ public:
     void setManualExposure(std::uint64_t generation, bool enabled)
     {
         if (generation != generation_ || !desired_ || failed_ || lastState_ != CameraState::Streaming) return;
-        applyExposure(enabled);
+        if (!exposureContext_) {
+            exposureContext_ = new QObject;
+            exposureContext_->moveToThread(&exposureWorker_);
+            connect(&exposureWorker_, &QThread::finished, exposureContext_, &QObject::deleteLater);
+            exposureWorker_.start();
+        }
+        pendingExposure_ = ExposureRequest{generation, enabled, false};
+        dispatchExposure();
     }
 #endif
 
@@ -186,18 +212,50 @@ private:
     }
 
 #ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
-    void applyExposure(bool enabled)
+    struct ExposureRequest {
+        std::uint64_t generation;
+        bool manual;
+        bool disconnected;
+    };
+
+    void dispatchExposure()
     {
-        if (auto error = exposure_.setManual(enabled); !error.empty())
-            reportError(CameraErrorCode::BackendFailure, error);
-        QMetaObject::invokeMethod(&owner_,
-            [owner = &owner_, generation = generation_, state = exposure_.state()] {
-                owner->receiveExposure(generation, state);
+        if (exposureBusy_) return;
+        // A session's restore always precedes the next session's latest user request.
+        auto request = pendingRestore_ ? std::exchange(pendingRestore_, {})
+                                       : std::exchange(pendingExposure_, {});
+        if (!request) {
+            if (std::exchange(stopAwaitingExposure_, {}) == generation_) postState(CameraState::Stopped);
+            return;
+        }
+        exposureBusy_ = true;
+        QMetaObject::invokeMethod(exposureContext_, [this, request = *request] {
+            std::string error;
+            if (request.disconnected)
+                exposure_.forgetDisconnectedDevice();
+            else
+                error = exposure_.setManual(request.manual);
+            QMetaObject::invokeMethod(this, [this, request, error = std::move(error), state = exposure_.state()] {
+                if (request.generation == generation_ && !request.disconnected) {
+                    if (!error.empty()) {
+                        if (desired_ && !failed_)
+                            reportError(CameraErrorCode::BackendFailure, error);
+                        else
+                            qCWarning(captureLog) << QString::fromStdString(error);
+                    }
+                    QMetaObject::invokeMethod(&owner_,
+                        [owner = &owner_, generation = request.generation, state] {
+                            owner->receiveExposure(generation, state);
+                        }, Qt::QueuedConnection);
+                }
+                exposureBusy_ = false;
+                dispatchExposure();
             }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
     }
 #endif
 
-    void releaseCapture()
+    void releaseCapture([[maybe_unused]] bool deviceRemoved = false)
     {
         // Disconnect before stopping: inactive/error signals during teardown are
         // not a new capture failure. Release native resources on the worker before
@@ -218,11 +276,15 @@ private:
         nativeMailbox_.reset();
         mailbox_.reset();
 #ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
-        if (exposure_.state() != CameraExposureState::Automatic) applyExposure(false);
+        if (exposureContext_) {
+            pendingExposure_.reset();
+            pendingRestore_ = ExposureRequest{generation_, false, deviceRemoved};
+            dispatchExposure();
+        }
 #endif
     }
 
-    void fail(CameraErrorCode code, const std::string& message)
+    void fail(CameraErrorCode code, const std::string& message, bool deviceRemoved = false)
     {
         if (failed_) return;
         failed_ = true;
@@ -236,9 +298,9 @@ private:
             ? CameraState::Disconnected : CameraState::Fault;
         // Failure may arrive inside a native object's signal. Defer destruction
         // until that callback has returned; a concurrent stop supersedes it.
-        QTimer::singleShot(0, this, [this, generation = generation_, code, message, terminal] {
+        QTimer::singleShot(0, this, [this, generation = generation_, code, message, terminal, deviceRemoved] {
             if (generation != generation_) return;
-            releaseCapture();
+            releaseCapture(deviceRemoved);
             reportError(code, message);
             postState(terminal);
         });
@@ -291,7 +353,15 @@ private:
     std::shared_ptr<Mailbox> mailbox_;
     FramePixelBufferPool pixelBuffers_;
 #ifdef MICRO_ROBOT_MAC_USB_EXPOSURE
+    // Only the USB worker accesses the native exposure session. The capture
+    // worker holds one pending user request and preserves restore ordering.
+    QThread exposureWorker_;
+    QObject* exposureContext_{};
     MacUsbCameraExposure exposure_;
+    std::optional<ExposureRequest> pendingExposure_;
+    std::optional<ExposureRequest> pendingRestore_;
+    std::optional<std::uint64_t> stopAwaitingExposure_;
+    bool exposureBusy_{};
 #endif
     std::optional<CameraState> lastState_;
     std::uint64_t generation_{};
