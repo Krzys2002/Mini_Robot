@@ -14,12 +14,14 @@ class PathTrackingController final : public IController {
 public:
     static constexpr double DefaultLookaheadMeters = 0.06;
     static constexpr double MinimumSegmentMeters = 0.001;
+    static constexpr auto NoProgressTimeout = std::chrono::seconds{8};
 
     explicit PathTrackingController(GoalPointControllerConfig config,
                                     Meters lookahead = Meters{DefaultLookaheadMeters});
     [[nodiscard]] bool setPath(std::span<const WorldPoint2D> points, const WorkspaceBounds& bounds);
     [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
     [[nodiscard]] bool arrived() const noexcept { return arrived_; }
+    [[nodiscard]] bool stalled() const noexcept { return stalled_; }
     [[nodiscard]] bool approachingStart() const noexcept { return approachingStart_; }
     [[nodiscard]] double progressMeters() const noexcept { return progress_; }
     [[nodiscard]] double lengthMeters() const noexcept { return path_.empty() ? 0.0 : path_.back().distance; }
@@ -36,11 +38,17 @@ private:
     [[nodiscard]] std::size_t segmentAt(double distance) const;
     [[nodiscard]] WorldPoint2D pointAt(double distance) const;
     void updateProgress(WorldPoint2D position, double lookahead);
+    [[nodiscard]] bool checkProgress(double remaining, Timestamp now);
+    static constexpr double ShortPathLookaheadFraction = 0.25;
+    static constexpr double MinimumPursuitChordMeters = 1e-6;
 
     GoalPointController pointController_;
     Meters lookahead_;
     std::vector<Knot> path_;
     double progress_{};
+    double bestRemaining_{};
+    std::optional<Timestamp> lastProgressAt_;
+    bool stalled_{};
     bool approachingStart_{true};
     bool arrived_{};
     std::optional<WorldPoint2D> aimPoint_;

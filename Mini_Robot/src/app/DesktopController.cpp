@@ -428,6 +428,12 @@ void DesktopController::publishVelocityLimits(RobotId id, ConnectionState state)
     const auto resolved = velocityLimits();
     emit velocityLimitsChanged(resolved.linear.value, resolved.angular.value);
     if (state != ConnectionState::Connected) return;
+    if (robots_.hasInvalidMotionLimits(id)) {
+        const auto message = QStringLiteral("Invalid robot-advertised velocity limits — motion unavailable");
+        log_.warning(message.toStdString(), id);
+        emit manualStatusChanged(message);
+        return;
+    }
     const auto advertised = robots_.motionLimits(id);
     const auto axis = [](const char* name, const char* unit, const ResolvedVelocityLimit& limit,
                          const std::optional<double>& configured, std::optional<double> robot) {
@@ -493,7 +499,8 @@ bool DesktopController::externalControlPermitted() const
     return !unsafe && initialized_ && !shuttingDown_ && !manualFault_ && !selectedAmbiguous()
         && session && session->connectRequested && !session->removing
         && session->connection == ConnectionState::Connected && !session->emergencyStopRequested
-        && session->safety == DesktopSafetyState::Ready && !session->safetyFault;
+        && session->safety == DesktopSafetyState::Ready && !session->safetyFault
+        && !robots_.hasInvalidMotionLimits(robotId_);
 }
 
 void DesktopController::setExternalControlActive(bool active)
