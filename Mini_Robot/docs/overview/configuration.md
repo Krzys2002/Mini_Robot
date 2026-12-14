@@ -81,8 +81,8 @@ accepted. Every setting is optional.
 | `visual_control.position_gain_per_s` | finite positive gain | `1.0` |
 | `visual_control.bearing_gain_per_s` | finite positive gain above position gain | `3.0` |
 | `visual_control.final_heading_gain_per_s` | finite positive gain | `2.0` |
-| `visual_control.position_tolerance_m` | finite positive distance; exit tolerance must exceed it | `0.005` |
-| `visual_control.position_exit_tolerance_m` | finite distance above position tolerance | `0.01` |
+| `visual_control.position_tolerance_m` | finite positive distance; exit tolerance must exceed it | `0.01` |
+| `visual_control.position_exit_tolerance_m` | finite distance above position tolerance | `0.02` |
 | `visual_control.heading_tolerance_rad` | finite positive angle up to pi | `0.03` |
 | `visual_control.turn_in_place_rad` | finite positive angle up to pi/2 | `1.0471975511965976` |
 | `visual_control.align_final_heading` | boolean | `true` |

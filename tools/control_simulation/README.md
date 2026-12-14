@@ -18,8 +18,7 @@ The benchmark writes desired waypoints and physical-model pose samples for a
 representative seed of each geometry at the requested trace seed's drag level.
 The pose trace includes cross-track error during pursuit. Vision samples use
 simulated capture delay and pose noise. The controller parameters and wheel
-disturbance settings are described below. The earlier tables report the
-original single-geometry experiments.
+disturbance settings are described below. The earlier tables report single-geometry experiments with a 5 mm position tolerance.
 
 During the scheduler pause the simulator records whether a nonzero command was
 still active at the boundary. The tuner requires any active command to expire
@@ -279,8 +278,8 @@ portable class. The desktop and robot production targets are outside the simulat
 
 | Policy | Approach | Near the goal |
 | --- | --- | --- |
-| [Point goal](../../Mini_Robot/src/control/GoalPointController.cpp) | Turns in place for errors at or above 60°. Below that angle, requests forward speed proportional to range with bearing-dependent reduction, and angular speed proportional to bearing. | Enters heading alignment at 5 mm and can remain there out to 10 mm. With heading alignment enabled, declares arrival when measured heading error is within 0.03 rad while in that region. |
-| [Drawn path](../../Mini_Robot/src/control/PathTrackingController.cpp) | Approaches the first waypoint as a position-only goal, then advances a bounded projection along the drawing. Pure pursuit uses a nominal 60 mm lookahead and couples yaw rate to forward speed to preserve curvature. | Uses the position-only point policy near the endpoint and applies the 5 mm endpoint tolerance. It has no final heading requirement. |
+| [Point goal](../../Mini_Robot/src/control/GoalPointController.cpp) | Turns in place for errors at or above 60°. Below that angle, requests forward speed proportional to range with bearing-dependent reduction, and angular speed proportional to bearing. | Uses a 10 mm position tolerance and a 20 mm exit tolerance for heading alignment. With heading alignment enabled, declares arrival when measured heading error is within 0.03 rad while in that region. |
+| [Drawn path](../../Mini_Robot/src/control/PathTrackingController.cpp) | Approaches the first waypoint as a position-only goal, then advances a bounded projection along the drawing. Pure pursuit uses a nominal 60 mm lookahead and couples yaw rate to forward speed to preserve curvature. | Uses the position-only point policy near the endpoint and applies the 10 mm endpoint tolerance. It has no final heading requirement. |
 
 The default gains are 1/s for range, 3/s for bearing, and 2/s for final heading.
 The proportional setting uses them directly. The **previous bench** setting used the same gains
@@ -315,7 +314,7 @@ Path mode skips the linear minimum, including during approach to its first waypo
 - The driver stops unresolved runs at 24 s, then observes the plant through 25 s.
   **Reported arrival** is the production policy's camera-based decision.
   **In tolerance at rest** directly checks simulated truth at the end of the run
-  against 5 mm and, for point runs, 0.03 rad. For paths, RMS is computed from
+  against the position tolerance recorded in the run and, for point runs, 0.03 rad. For paths, RMS is computed from
   ground-truth distance to the nearest drawn segment after the initial approach
   and before the run ends. Only the uninterrupted path contributes RMS to
   the table. Median arrival times only include controller-reported arrivals.

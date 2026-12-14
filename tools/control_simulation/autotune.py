@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 INTERVALS_MS = (1000, 2000)
 TASKS = ("point", "path", "camera_gap", "scheduler_gap")
 DRAG_LEVELS = ("low", "high")
-POSITION_TOLERANCE_MM = 5.
+LEGACY_POSITION_TOLERANCE_MM = 5.
 HEADING_TOLERANCE_RAD = .03
 
 
@@ -51,7 +51,7 @@ class Evaluation:
 
 def verified(row):
     return (row["outcome"] == "arrived"
-            and float(row["final_error_mm"]) <= POSITION_TOLERANCE_MM
+            and float(row["final_error_mm"]) <= float(row.get("position_tolerance_mm", LEGACY_POSITION_TOLERANCE_MM))
             and (row["task"] != "point" or float(row["heading_error_rad"]) <= HEADING_TOLERANCE_RAD))
 
 

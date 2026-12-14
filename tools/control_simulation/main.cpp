@@ -544,7 +544,8 @@ void run(const Setting& setting, unsigned seed, std::chrono::milliseconds distur
             << ',' << (m.pathSamples ? m.pathAbsoluteError * 1000. / m.pathSamples : -1.)
             << ',' << robot->pathLengthRatio()
             << ',' << m.activeAtPause << ',' << InterruptAt.count() << ',' << SchedulerResumes.count()
-            << ',' << m.lastPreGapRequestMs + milliseconds(FirmwareValidity + FirmwarePeriod) << '\n';
+            << ',' << m.lastPreGapRequestMs + milliseconds(FirmwareValidity + FirmwarePeriod)
+            << ',' << App.visualControl.positionToleranceMeters * 1000. << '\n';
     }
 }
 
@@ -607,7 +608,7 @@ try {
                "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms,"
                "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s,"
                "disturbance_interval_ms,route_geometry,path_max_mm,path_mean_mm,path_length_ratio,active_at_scheduler_pause,"
-               "scheduler_pause_start_ms,scheduler_resume_ms,scheduler_expiry_deadline_ms\n";
+               "scheduler_pause_start_ms,scheduler_resume_ms,scheduler_expiry_deadline_ms,position_tolerance_mm\n";
     if (!tuning) {
         trace = output(directory / "trace.csv");
         routes = output(directory / "routes.csv");

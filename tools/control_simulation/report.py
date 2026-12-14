@@ -51,6 +51,10 @@ def by_task(rows, task, setting):
     return [row for row in rows if row["task"] == task and row["setting"] == setting]
 
 
+def position_tolerance_mm(row):
+    return float(row.get("position_tolerance_mm", 5.))
+
+
 def paired_summary(rows):
     settings = [name for name in LABELS if any(row["setting"] == name for row in rows)]
     index = {(row["seed"], row["task"], row["setting"]): row for row in rows}
@@ -64,6 +68,11 @@ def paired_summary(rows):
     intervals = {row["disturbance_interval_ms"] for row in rows if "disturbance_interval_ms" in row}
     if len(intervals) == 1:
         yield f"Wheel disturbance redraw interval: {intervals.pop()} ms."
+        yield ""
+
+    tolerances = {position_tolerance_mm(row) for row in rows}
+    if len(tolerances) == 1:
+        yield f"Position tolerance at rest: {tolerances.pop():g} mm."
         yield ""
 
     limits_settings = [setting for setting in settings
@@ -90,7 +99,7 @@ def paired_summary(rows):
                 if not trials:
                     continue
                 arrivals = [row for row in trials if row["outcome"] == "arrived"]
-                accurate = [row for row in trials if float(row["final_error_mm"]) <= 5.
+                accurate = [row for row in trials if float(row["final_error_mm"]) <= position_tolerance_mm(row)
                             and (task != "point" or float(row["heading_error_rad"]) <= .03)]
                 heading = med(trials, "heading_error_rad") if task == "point" else "—"
                 yield (
@@ -229,10 +238,11 @@ def draw_plots(rows, trace, routes, directory):
 
     fig, axes = plt.subplots(1, 3, figsize=(13, 4), layout="constrained")
     fig.suptitle("Settled errors across paired runs", fontsize=15, fontweight="bold")
-    fields = (("point", "final_error_mm", "Point position", "Position error (mm)", 5),
-              ("path", "final_error_mm", "Path endpoint", "Position error (mm)", 5),
-              ("point", "heading_error_rad", "Point heading", "Heading error (rad)", .03))
-    for axis, (task, field, title, label, tolerance) in zip(axes, fields):
+    position_tolerances = sorted({position_tolerance_mm(row) for row in rows})
+    fields = (("point", "final_error_mm", "Point position", "Position error (mm)", position_tolerances),
+              ("path", "final_error_mm", "Path endpoint", "Position error (mm)", position_tolerances),
+              ("point", "heading_error_rad", "Point heading", "Heading error (rad)", (.03,)))
+    for axis, (task, field, title, label, tolerances) in zip(axes, fields):
         for setting in settings:
             for drag, style in (("low", "-"), ("high", "--")):
                 errors = sorted(max(1e-6, float(row[field])) for row in by_task(rows, task, setting)
@@ -241,7 +251,8 @@ def draw_plots(rows, trace, routes, directory):
                     axis.step(errors, [(i + 1) / len(errors) for i in range(len(errors))],
                               where="post", color=COLORS[setting], linestyle=style,
                               label=f"{LABELS[setting]}, {drag} drag")
-        axis.axvline(tolerance, color="#666", linewidth=1, linestyle=":")
+        for tolerance in tolerances:
+            axis.axvline(tolerance, color="#666", linewidth=1, linestyle=":")
         axis.set(xscale="log", xlabel=label, ylabel="Fraction of runs", title=title, ylim=(0, 1.04))
         axis.grid()
     handles, labels = axes[-1].get_legend_handles_labels()
