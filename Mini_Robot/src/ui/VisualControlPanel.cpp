@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace micro_robot {
 namespace {
@@ -68,6 +69,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(fullScreenButton_, &QPushButton::clicked, this, &VisualControlPanel::toggleFullScreen);
     connect(undistorted_, &QCheckBox::toggled, this, [this](bool enabled) {
         finishStroke();
+        requestedUndistortion_ = enabled;
         emit undistortedPreviewRequested(enabled);
         showPreview(view_->preview());
     });
@@ -218,8 +220,8 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
             updatePathButtons();
             return;
         }
-        if (!h->hasAcceptableInput()) return;
-        const double heading = h->text().toDouble();
+        const double heading = h->hasAcceptableInput() ? h->text().toDouble()
+            : std::numeric_limits<double>::quiet_NaN();
         const auto& frame = *preview->frame;
         if (control_.setTargetFromImage(previewSource_, frame.width, frame.height,
             u, v, heading, frame.capturedAt, previewWorkspaceRevision_, imageSpace())) {
@@ -336,11 +338,10 @@ void VisualControlPanel::presentPreview(const QString& source, VisionDebugFrameP
 void VisualControlPanel::showPreview(VisionDebugFramePtr preview)
 {
     const bool available = preview && preview->canUndistort;
-    const bool requested = undistorted_->isChecked();
+    const bool requested = requestedUndistortion_;
     const bool useUndistorted = available && requested && preview->undistorted.has_value();
     if (view_->isUndistorted() != useUndistorted) finishStroke();
     undistorted_->setModeState(available, requested);
-    if (!available && requested) emit undistortedPreviewRequested(false);
     const bool modeChanged = view_->isUndistorted() != useUndistorted;
     view_->present(std::move(preview), useUndistorted);
     updateEmbeddedPreviewHeight();
