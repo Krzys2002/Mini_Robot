@@ -3,6 +3,7 @@
 #include "ui/MainWindow.hpp"
 #include "ManualBackends.hpp"
 #include "../calibration/HomographyFixtures.hpp"
+#include "../calibration/IntrinsicFixtures.hpp"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -88,6 +89,57 @@ struct VisionFixture {
     }
     bool released{};
 };
+TEST(VisionControllerTest, SlowPreviewCorrectionDoesNotBlockMeasurementsOrQueueEveryFrame)
+{
+    class GatedCorrection final : public ICalibrationUndistorter {
+    public:
+        explicit GatedCorrection(std::shared_future<void> ready) : ready_(std::move(ready)) {}
+        UndistortedPreviewOutcome undistort(const Frame& frame, const IntrinsicCalibration&) override
+        {
+            ++calls;
+            ready_.wait();
+            return {std::make_shared<Frame>(frame), {}};
+        }
+        std::atomic<int> calls{};
+    private:
+        std::shared_future<void> ready_;
+    };
+
+    VisionFixture f;
+    std::promise<void> release;
+    auto correction = std::make_unique<GatedCorrection>(release.get_future().share());
+    auto* const observed = correction.get();
+    f.vision->setPreviewUndistorter(std::move(correction));
+    const auto optics = validIntrinsicCalibration();
+    f.vision->setPreviewCalibration(optics);
+    f.vision->setUndistortedPreviewEnabled(true);
+    int matched = 0;
+    QObject::connect(f.vision.get(), &VisionController::matchedFrameAvailable, f.vision.get(),
+                     [&](const QString&, const FramePtr& frame, const MetricObservationBatchPtr&) {
+        if (frame) ++matched;
+    });
+    const auto frame = [&](std::uint64_t sequence) {
+        auto resized = std::make_shared<Frame>(*visionFrame(sequence, optics.width));
+        resized->height = optics.height;
+        resized->pixels = std::make_shared<const std::vector<std::byte>>(optics.width * optics.height);
+        return resized;
+    };
+
+    f.unblock();
+    f.vision->receiveFrame(frame(1));
+    EXPECT_TRUE(visionUntil([&] { return observed->calls == 1 && matched == 1; }));
+    f.vision->receiveFrame(frame(2));
+    EXPECT_TRUE(visionUntil([&] { return matched == 2; }));
+    f.vision->receiveFrame(frame(3));
+    EXPECT_TRUE(visionUntil([&] { return matched == 3; }));
+    EXPECT_TRUE(f.previews.empty());
+    release.set_value();
+    ASSERT_TRUE(visionUntil([&] { return !f.vision->busy(); }));
+    ASSERT_EQ(f.previews.size(), 2U);
+    EXPECT_EQ(f.previews.front()->frame->sequence, 1U);
+    EXPECT_EQ(f.previews.back()->frame->sequence, 3U);
+}
+
 TEST(VisionControllerTest, KeepsOnlyNewestPendingFrameAndGuiProcessesEventsDuringDetection)
 {
     VisionFixture f;

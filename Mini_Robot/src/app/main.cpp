@@ -207,6 +207,9 @@ int main(int argc, char* argv[])
     CameraDiscovery cameraDiscovery;
     WorldModel world;
     const RobotId robotId = config.robot.id;
+    if (benchRobot && *benchRobot != robotId)
+        appLog.warning("Bench visual control is armed only for the opted-in robot. Select that robot before Start.",
+                       *benchRobot);
     RobotManager robots{*transport, world, logger.channel("robots")};
     DesktopController controller{robots, world, robotId, logger.channel("controller"), nullptr, config.manual};
     CameraSelectionController cameraSelection{cameraDiscovery, cameraFactory, controller,

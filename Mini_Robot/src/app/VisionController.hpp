@@ -33,7 +33,7 @@ public:
     void setQualityGates(LocalizationQualityGates gates);
     [[nodiscard]] const LocalizationQualityGates& qualityGates() const { return qualityGates_; }
     void setDebugEnabled(bool enabled);
-    // Install before streaming. Preview correction runs on the vision worker.
+    // Install before streaming. Preview correction runs on its own newest-only worker.
     void setPreviewUndistorter(std::unique_ptr<ICalibrationUndistorter> undistorter);
     // Supplied by the camera calibration service for the current input. The
     // profile may use the persistent camera identity rather than the source ID.
@@ -48,8 +48,8 @@ public:
     [[nodiscard]] LocalizationReport localizationReport(Timestamp now) const { return metrics_.report(now); }
     bool recordPublication(const MetricObservationBatch&, const std::vector<RobotId>& accepted, const std::vector<RobotId>& rejected, Timestamp, Timestamp);
     [[nodiscard]] std::uint64_t inputGeneration() const noexcept { return generation_; }
-    [[nodiscard]] bool busy() const noexcept { return busy_; }
-    [[nodiscard]] bool isStopped() const { return worker_.isFinished(); }
+    [[nodiscard]] bool busy() const noexcept { return busy_ || previewBusy_; }
+    [[nodiscard]] bool isStopped() const { return worker_.isFinished() && previewWorker_.isFinished(); }
     [[nodiscard]] const QString& description() const noexcept { return description_; }
 public slots:
     void shutdown();
@@ -73,6 +73,13 @@ private:
     void invalidate();
     void dispatch();
     void describe(const QString& text);
+    struct PreviewJob {
+        std::shared_ptr<VisionDebugFrame> preview;
+        std::shared_ptr<const IntrinsicCalibration> optics;
+        std::uint64_t generation{};
+    };
+    void dispatchPreview();
+    void invalidatePreviewJobs();
     LogChannel log_;
     RobotMarkerMap markerMap_;
     VisionOutputRate outputRate_;
@@ -98,6 +105,12 @@ private:
     QTimer referenceWatchdog_;
     bool referenceExpired_{};
     QThread worker_;
+    QThread previewWorker_;
+    QObject* previewContext_{};
+    std::optional<PreviewJob> pendingPreview_;
+    std::uint64_t previewGeneration_{};
+    bool previewBusy_{};
+    bool stoppedEmitted_{};
     QObject* workerContext_{}; // Deleted on worker completion.
     FramePtr pending_;
     QString sourceId_;

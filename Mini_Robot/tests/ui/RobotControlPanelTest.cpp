@@ -119,6 +119,22 @@ TEST(RobotControlPanelTest, ReconnectRestoresOperatorSpeedClampedByFallback)
     EXPECT_DOUBLE_EQ(angular->value(), 2.0);
 }
 
+TEST(RobotControlPanelTest, InvalidAdvertisedLimitsDisableMotionAndLeaveStopAvailable)
+{
+    Fixture f{{}, RobotMotionLimits{.1, 0., 200ms}};
+    ASSERT_NO_THROW(f.connected());
+    EXPECT_FALSE(f.button("manualForward")->isEnabled());
+    EXPECT_FALSE(f.controller.externalControlPermitted());
+    EXPECT_TRUE(f.button("manualStop")->isEnabled());
+    f.controller.beginManualDrive(.1, 0.);
+    EXPECT_TRUE(f.transport.commands.empty());
+    const auto at = MonotonicClock::now();
+    EXPECT_EQ(f.robots.sendCommand(one, {VelocityCommand{.1, 0.}, at, 100ms}),
+              CommandSubmission::SafetyFault);
+    f.button("manualStop")->click();
+    f.expectStop();
+}
+
 TEST(RobotControlPanelTest, ConfiguredLimitsAreLoweredToTheRobotButNeverRaised)
 {
     ManualControlConfig above;
