@@ -13,6 +13,7 @@
 
 namespace micro_robot {
 class ControlTraceWriter;
+enum class VisualImageSpace { Raw, Undistorted };
 struct LiveVisualSettings {
     static constexpr auto period = std::chrono::milliseconds{50};
     bool motionEnabled{}; // Unrestricted robot selection for simulation.
@@ -52,6 +53,7 @@ public:
     [[nodiscard]] ControlOperationalState operationalState() const;
     [[nodiscard]] bool canAcknowledgeControllerFault() const;
     [[nodiscard]] QString description() const { return description_; }
+    [[nodiscard]] QString commandDescription() const;
     [[nodiscard]] std::optional<ControlCycle> lastCycle() const;
     [[nodiscard]] QString workspaceCalibrationRevision() const;
     [[nodiscard]] QString imageSource() const { return source_; }
@@ -67,14 +69,15 @@ public:
     // gates. They never set a target or issue motion.
     [[nodiscard]] std::optional<WorldPoint2D> mapImagePointToWorld(
         const QString& source, std::uint32_t width, std::uint32_t height, double u, double v,
-        Timestamp capturedAt, const QString& workspaceRevision) const;
-    [[nodiscard]] std::optional<ImageCorner> mapWorldPointToRawImage(WorldPoint2D point) const;
+        Timestamp capturedAt, const QString& workspaceRevision,
+        VisualImageSpace space = VisualImageSpace::Raw) const;
+    [[nodiscard]] std::optional<ImageCorner> mapWorldPointToImage(WorldPoint2D point, VisualImageSpace space) const;
     [[nodiscard]] std::optional<Pose2D> targetPose() const { return target_; }
-public slots:
-    bool setTarget(double xMeters, double yMeters, double headingRadians);
     bool setTargetFromImage(const QString& source, std::uint32_t width, std::uint32_t height,
                             double u, double v, double headingRadians, Timestamp capturedAt,
-                            const QString& workspaceRevision);
+                            const QString& workspaceRevision, VisualImageSpace space = VisualImageSpace::Raw);
+public slots:
+    bool setTarget(double xMeters, double yMeters, double headingRadians);
     bool start();
     void pause();
     void cancel();
