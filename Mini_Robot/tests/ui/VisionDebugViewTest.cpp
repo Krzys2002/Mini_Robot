@@ -11,6 +11,8 @@
 #include <QImage>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSignalSpy>
+#include <QTest>
 #include <gtest/gtest.h>
 #include <functional>
 #include <algorithm>
@@ -84,6 +86,35 @@ TEST(VisionDebugViewTest, ClearsInvalidPairsAndReleasesOldFrameStorage)
     ++changed->frameSequence; invalid->detections = changed;
     view.present(invalid);
     EXPECT_FALSE(view.preview());
+}
+TEST(VisionDebugViewTest, MarkerToggleLeavesTheRawFramePathAndPicksInTheSameViewport)
+{
+    QWidget parent;
+    VisionOverlay view(&parent);
+    view.resize(640, 400);
+    auto* imageTools = view.createControls(&parent, false);
+    auto* markers = view.createMarkerToggle(&parent);
+    auto* zoom = imageTools->findChild<QPushButton*>("workspaceImageZoomIn");
+    ASSERT_NE(zoom, nullptr);
+    view.present(debugPreview());
+    view.setPathOverlay({{120, 110}, {185, 110}});
+    zoom->click();
+    const auto marker = view.imageToView({70, 70}).toPoint();
+    const auto path = view.imageToView({150, 110}).toPoint();
+    const auto magenta = [](QColor c) { return c.red() > 200 && c.green() < 100 && c.blue() > 150; };
+    EXPECT_TRUE(nearColor(view.grab().toImage(), marker, cyan));
+    markers->click();
+    const auto withoutMarkers = view.grab().toImage();
+    EXPECT_FALSE(nearColor(withoutMarkers, marker, cyan));
+    EXPECT_TRUE(nearColor(withoutMarkers, path, magenta));
+    QSignalSpy picked(&view, &VisionOverlay::imagePicked);
+    QTest::mouseClick(&view, Qt::LeftButton, {}, path);
+    ASSERT_EQ(picked.count(), 1);
+    const auto point = picked.takeFirst();
+    EXPECT_NEAR(point.at(0).toDouble(), 150, 0.5);
+    EXPECT_NEAR(point.at(1).toDouble(), 110, 0.5);
+    view.setPathOverlayVisible(false);
+    EXPECT_FALSE(nearColor(view.grab().toImage(), path, magenta));
 }
 class NoMarkers final : public IMarkerDetector {
 public:

@@ -1,6 +1,7 @@
 #include "ElevatedFixtures.hpp"
 #include "calibration/OpenCvExtrinsicsSolver.hpp"
 #include "vision/OpenCvMetricObservation.hpp"
+#include <algorithm>
 #include <gtest/gtest.h>
 using namespace micro_robot;
 using namespace micro_robot::test;
@@ -20,6 +21,26 @@ TEST(OpenCvExtrinsicsTest, RejectsBadHeldOutChecksAndCollinearOrUnknownSurvey) {
     input.survey=truth.survey; input.survey.measurementMethod.clear(); EXPECT_FALSE(solver.solve(p,input).calibration);
     input.survey=truth.survey; for(auto& point:input.survey.references) point.world.y=Meters{0};
     EXPECT_FALSE(solver.solve(p,input).calibration);
+}
+TEST(OpenCvExtrinsicsTest, EstimatesCameraPositionFromFourFitPointsBeforeSurveyValidation) {
+    auto profile = elevatedProfile();
+    const auto truth = *profile.localization;
+    profile.localization.reset();
+    auto survey = truth.survey;
+    std::erase_if(survey.references, [](const auto& point) { return point.check; });
+    OpenCvExtrinsicsSolver solver;
+    const auto preview = solver.estimateCameraPosition(profile, survey);
+    ASSERT_TRUE(preview.estimate) << preview.error;
+    EXPECT_NEAR(preview.estimate->positionMeters[0], 0, 1e-10);
+    EXPECT_NEAR(preview.estimate->positionMeters[1], -.45, 1e-10);
+    EXPECT_NEAR(preview.estimate->positionMeters[2], .75, 1e-10);
+    EXPECT_NEAR(preview.estimate->fitRmsPixels, 0, 1e-8);
+    EXPECT_FALSE(solver.solve(profile, {survey, truth.mounts, "new-r2"}).calibration);
+
+    survey.references.pop_back();
+    const auto insufficient = solver.estimateCameraPosition(profile, survey);
+    EXPECT_FALSE(insufficient.estimate);
+    EXPECT_NE(insufficient.error.find("four measured Fit points"), std::string::npos);
 }
 TEST(OpenCvExtrinsicsTest, NativeCornersAreUndistortedExactlyOnceAndEachRobotUsesItsOwnHeight) {
     auto p=elevatedProfile();

@@ -1,5 +1,6 @@
 #include "ElevatedFixtures.hpp"
 #include <gtest/gtest.h>
+#include <numbers>
 #include <limits>
 using namespace micro_robot;
 using namespace micro_robot::test;
@@ -76,4 +77,43 @@ TEST(ElevatedLocalizationTest, TabletopCorrespondenceValidationAcceptsUnchangedV
     EXPECT_EQ(serializeWorkspaceProfile(input.profile),before);
     input.profile.intrinsics.cameraMatrix[0]=0;
     EXPECT_FALSE(validateWorkspaceHomographyInput(input).empty());
+}
+
+TEST(RobotCornerGeometryTest, UsesRightwardYAndConvertsIntoRotatedTagAxes)
+{
+    RobotMount mount{RobotId{1}, 0.05, 0, 0, 0, "mount", "callipers"};
+    RobotCornerGeometry geometry{0.12, 0.08, {}, 0.045, 0.05, 0.025, std::numbers::pi / 2};
+    ASSERT_TRUE(applyRobotCornerGeometry(mount, geometry));
+    EXPECT_NEAR(mount.bodyForwardMeters, -0.020, 1e-12);
+    EXPECT_NEAR(mount.bodyLeftMeters, -0.010, 1e-12);
+    EXPECT_EQ(mount.bodyHeadingOffsetRadians, -std::numbers::pi / 2);
+    EXPECT_EQ(mount.tagHeightMeters, 0.05);
+    EXPECT_TRUE(validateRobotMounts({mount}).empty());
+    auto inconsistent = mount;
+    inconsistent.bodyLeftMeters += 0.01;
+    EXPECT_FALSE(validateRobotMounts({inconsistent}).empty());
+
+    geometry.centerYMeters = 0.081;
+    EXPECT_FALSE(applyRobotCornerGeometry(mount, geometry));
+    EXPECT_NEAR(mount.bodyLeftMeters, -0.010, 1e-12);
+}
+
+TEST(RobotCornerGeometryTest, DefaultsToMidpointsAndRoundTripsAlongsideLegacyMounts)
+{
+    auto profile = elevatedProfile();
+    auto& mounts = profile.localization->mounts;
+    RobotMount measured{RobotId{1}, 0.04, 0, 0, 0, "new dimensions", "callipers"};
+    RobotCornerGeometry geometry{0.12, 0.08, {}, {}, {}, {}, 0};
+    ASSERT_TRUE(applyRobotCornerGeometry(measured, geometry));
+    EXPECT_DOUBLE_EQ(measured.bodyForwardMeters, 0);
+    EXPECT_DOUBLE_EQ(measured.bodyLeftMeters, 0);
+    mounts.push_back(measured);
+    const auto text = serializeWorkspaceProfile(profile);
+    const auto loaded = parseWorkspaceProfile(text);
+    ASSERT_TRUE(loaded.profile) << loaded.error;
+    ASSERT_TRUE(loaded.profile->localization);
+    ASSERT_EQ(loaded.profile->localization->mounts.size(), 2U);
+    EXPECT_FALSE(loaded.profile->localization->mounts.front().cornerGeometry);
+    EXPECT_EQ(loaded.profile->localization->mounts.back().cornerGeometry, geometry);
+    EXPECT_EQ(serializeWorkspaceProfile(*loaded.profile), text);
 }
