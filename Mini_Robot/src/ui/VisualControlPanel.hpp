@@ -67,6 +67,7 @@ private:
     ObstacleEditorController* obstacles_{};
     VisionOverlay* view_{};
     CameraFrameModeControl* undistorted_{};
+    bool requestedUndistortion_{};
     QVBoxLayout* previewLayout_{};
     QWidget* previewPanel_{};
     QPointer<QDialog> fullScreen_;

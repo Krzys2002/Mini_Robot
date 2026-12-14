@@ -191,7 +191,8 @@ bool LiveVisualController::canAcknowledgeControllerFault() const
 std::optional<ControlCycle> LiveVisualController::lastCycle() const { return loop_ ? loop_->lastCycle() : std::nullopt; }
 QString LiveVisualController::commandDescription() const
 {
-    const auto cycle = lastCycle();
+    const auto cycle = classifySessionOperationalState(robots_.session(selected_)) == ControlOperationalState::Ready
+        ? lastCycle() : std::nullopt;
     const auto speed = [](const std::optional<VelocityCommand>& command) {
         return command && std::isfinite(command->linearMetersPerSecond) && std::isfinite(command->angularRadiansPerSecond)
             ? QStringLiteral("%1 m/s · %2 rad/s").arg(command->linearMetersPerSecond, 0, 'f', 3)
@@ -263,7 +264,12 @@ bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32
 {
     if (running()) return false;
     if (!std::isfinite(heading)) {
-        status_ = QStringLiteral("Image target rejected — stale frame or camera, resolution, or calibration changed");
+        status_ = QStringLiteral("Image target rejected — enter a valid target heading");
+        publish();
+        return false;
+    }
+    if (!desktop_.workspaceCalibrationProfile() || !desktop_.workspaceCalibrationProfile()->homography) {
+        status_ = QStringLiteral("Image target requires an active tabletop calibration");
         publish();
         return false;
     }
