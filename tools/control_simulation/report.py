@@ -100,6 +100,24 @@ def paired_summary(rows):
                 )
 
     yield ""
+    if any("path_max_mm" in row for row in rows):
+        yield "| Task | Route | Drag | Setting | Trials with pursuit | Median arrival (s) | Median RMS (mm) | Median mean error (mm) | Maximum error (mm) | Median path-length ratio on arrival |"
+        yield "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for task in ("path", "scheduler_gap"):
+            for geometry in ("straight", "curve", "s_turn", "mixed"):
+                for drag in ("low", "high"):
+                    for setting in settings:
+                        trials = [row for row in by_task(rows, task, setting)
+                                  if row["drag"] == drag and row["route_geometry"] == geometry]
+                        if trials:
+                            errors = [value for value in values(trials, "path_max_mm") if value >= 0.]
+                            maximum = f"{max(errors):.2f}" if errors else "—"
+                            arrivals = [row for row in trials if row["outcome"] == "arrived"]
+                            yield (f"| {TASKS[task]} | {geometry} | {drag} | {LABELS[setting]} | "
+                                   f"{len(errors)}/{len(trials)} | {med(arrivals, 'arrival_ms', 1000.)} | "
+                                   f"{med(trials, 'path_rms_mm')} | {med(trials, 'path_mean_mm')} | "
+                                   f"{maximum} | {med(arrivals, 'path_length_ratio')} |")
+        yield ""
     yield "| Path setting | High-drag first-waypoint handoffs | High-drag endpoint arrivals |"
     yield "| --- | ---: | ---: |"
     for setting in settings:
@@ -164,6 +182,9 @@ def paired_summary(rows):
 
 
 def draw_plots(rows, trace, routes, directory):
+    seed = trace[0]["seed"]
+    trace = [row for row in trace if row["seed"] == seed]
+    routes = [row for row in routes if row.get("seed", seed) == seed]
     import matplotlib
 
     matplotlib.use("Agg")

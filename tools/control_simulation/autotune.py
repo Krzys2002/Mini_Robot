@@ -55,6 +55,18 @@ def verified(row):
             and (row["task"] != "point" or float(row["heading_error_rad"]) <= HEADING_TOLERANCE_RAD))
 
 
+def scheduler_pause_verified(row):
+    start = int(row["scheduler_pause_start_ms"])
+    resume = int(row["scheduler_resume_ms"])
+    expiry = int(row["expiry_ms"])
+    zero = int(row["duty_zero_ms"])
+    if not (start <= zero < resume <= int(row["first_post_gap_ms"]) and int(row["skipped"]) > 0):
+        return False
+    if row["active_at_scheduler_pause"] == "1":
+        return start <= expiry <= min(zero, int(row["scheduler_expiry_deadline_ms"]))
+    return row["active_at_scheduler_pause"] == "0"
+
+
 def evaluate(binary, tuning, first_seed, count, directory):
     groups = {}
     false_arrivals = 0
@@ -73,14 +85,13 @@ def evaluate(binary, tuning, first_seed, count, directory):
                 or {(int(row["seed"]), row["task"]) for row in rows} != expected
                 or any(int(row["disturbance_interval_ms"]) != interval for row in rows)):
             raise ValueError(f"Incomplete or mismatched simulator output for {interval} ms")
-        for task in TASKS:
-            for drag in DRAG_LEVELS:
-                groups[interval, task, drag] = 0
         for row in rows:
-            task, drag = row["task"], row["drag"]
+            task, drag, geometry = row["task"], row["drag"], row["route_geometry"]
+            key = interval, task, drag, geometry
+            groups.setdefault(key, 0)
             complete = verified(row)
             if complete:
-                groups[interval, task, drag] += 1
+                groups[key] += 1
                 if task == "point":
                     point_times.append(int(row["arrival_ms"]))
                 if task == "path" and drag == "high":
@@ -96,16 +107,11 @@ def evaluate(binary, tuning, first_seed, count, directory):
                 failed |= (row["outcome"] != "tracking_inhibited" or int(row["first_post_gap_ms"]) >= 0
                            or int(row["inhibit_ms"]) < 0 or int(row["duty_zero_ms"]) < int(row["inhibit_ms"]))
             if task == "scheduler_gap":
-                # A profile can already be commanding zero at the pause boundary.
-                # If an active command expires, check that its modeled duty reaches zero.
-                expiry = int(row["expiry_ms"])
-                failed |= (int(row["first_post_gap_ms"]) < 0 or int(row["skipped"]) <= 0
-                           or (expiry >= 0 and int(row["duty_zero_ms"]) < expiry))
+                failed |= not scheduler_pause_verified(row)
             intervention_failures += failed
 
     def counts(tasks):
-        return tuple(groups[interval, task, drag] for interval in INTERVALS_MS
-                     for task in tasks for drag in DRAG_LEVELS)
+        return tuple(count for key, count in sorted(groups.items()) if key[1] in tasks)
 
     return Evaluation(counts(("point",)), counts(("path", "scheduler_gap")), false_arrivals,
                       median(point_times) if point_times else 24000.,

@@ -5,6 +5,30 @@ the robot was still turning, and the path controller stalled before its first wa
 under high drag. The follow-up retests both fixes using the same seeds and includes a
 third setting with faster turn requests.
 
+## Representative route benchmark
+
+The simulator repeats straight, curved, S-turn, and mixed routes across seeds.
+Each consecutive low- and high-drag seed pair uses the same geometry. The
+CSV records per-run cross-track RMS, mean and maximum error from the first
+waypoint handoff through path execution. It also records completion time and
+the modeled distance traveled during pursuit divided by the drawing length.
+The report groups these measurements by route, drag, and controller setting.
+
+The benchmark writes desired waypoints and physical-model pose samples for a
+representative seed of each geometry at the requested trace seed's drag level.
+The pose trace includes cross-track error during pursuit. Vision samples use
+simulated capture delay and pose noise. The controller parameters and wheel
+disturbance settings are described below. The earlier tables report the
+original single-geometry experiments.
+
+During the scheduler pause the simulator records whether a nonzero command was
+still active at the boundary. The tuner requires any active command to expire
+within its validity and firmware-tick bound. It also requires modeled motor
+duty to reach and stay at zero before the scheduler resumes. An idle command
+at the boundary needs zero duty during the pause. These checks cover the
+simulated transport and drive model. Physical watchdog timing and stopping
+remain open.
+
 ## Offline controller auto-tuning
 
 `autotune.py` runs the actual controller in the standalone simulator and

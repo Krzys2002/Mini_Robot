@@ -133,6 +133,7 @@ struct Metrics {
     int inhibitMs{-1};
     int expiryMs{-1};
     int dutyZeroMs{-1};
+    bool activeAtPause{};
     int firstAfterGapMs{-1};
     int lastPreGapMotionMs{-1};
     int lastPreGapRequestMs{-1};
@@ -149,6 +150,10 @@ struct Metrics {
     double measuredHeadingErrorAtArrival{-1.};
     double trueHeadingErrorAtArrival{-1.};
     double pathSqError{};
+    double pathAbsoluteError{};
+    double pathTravelMeters{};
+    double currentPathError{-1.};
+    double pathMaxError{};
     unsigned pathSamples{};
     double minimumEdgeClearance{std::numeric_limits<double>::infinity()};
     double minimumRobotClearance{std::numeric_limits<double>::infinity()};
@@ -194,6 +199,29 @@ public:
                 Radians{-.28 + uniform(random, -.1, .1)}};
         route = {{{Meters{.23}, Meters{lane}}, {Meters{.43}, Meters{lane + .065}},
                   {Meters{.59}, Meters{lane - .05}}, {Meters{.78}, Meters{lane + .02}}}};
+        // Pair low and high drag on each geometry without changing wheel draws.
+        if (usesPath()) {
+            switch ((seed / 2) % 4) {
+            case 0:
+                geometry = "straight";
+                route[1].y = route[2].y = route[3].y = Meters{lane};
+                break;
+            case 1:
+                geometry = "curve";
+                route[1].y = Meters{lane + .065};
+                route[2].y = Meters{lane + .07};
+                break;
+            case 2:
+                geometry = "s_turn";
+                break;
+            case 3:
+                geometry = "mixed";
+                route[1] = {Meters{.41}, Meters{lane}};
+                route[2] = {Meters{.54}, Meters{lane + .08}};
+                route[3] = {Meters{.78}, Meters{lane + .08}};
+                break;
+            }
+        }
         target = {route.back().x, route.back().y, Radians{1.25}};
         if (usesPath()) {
             check(path.setPath(route, Board), "Invalid fixture path");
@@ -211,6 +239,11 @@ public:
     }
 
     bool usesPath() const { return kind != Task::Point; }
+    double pathLengthRatio() const
+    {
+        return metrics.pathSamples ? metrics.pathTravelMeters / path.lengthMeters() : -1.;
+    }
+
     double headingError(const Pose2D& actual) const
     {
         return std::abs(normalizeAngle(Radians{target.heading.value - actual.heading.value}).value);
@@ -310,6 +343,12 @@ public:
         }
     }
 
+    void beginSchedulerPause(const SimulationTransport& transport)
+    {
+        if (kind == Task::SchedulerGap)
+            metrics.activeAtPause = transport.robotStatus(id)->state == SimulationRobotState::Moving;
+    }
+
     void updateDrive(const RobotManager& manager, const SimulationTransport& transport, Duration elapsed)
     {
         const auto status = *transport.robotStatus(id);
@@ -322,10 +361,17 @@ public:
         } else {
             check(drive.rampToStop(instant) != codecell::runtime::StopRampStep::Refused, "Firmware stop failed");
         }
-        if (kind == Task::SchedulerGap && elapsed >= InterruptAt && elapsed < SchedulerResumes
-            && status.commandExpired && metrics.expiryMs < 0)
-            metrics.expiryMs = milliseconds(elapsed);
-        if (metrics.dutyZeroMs < 0 && (metrics.inhibitMs >= 0 || metrics.expiryMs >= 0) && motors.duty == MotorDuty{})
+        if (kind == Task::SchedulerGap && elapsed >= InterruptAt && elapsed < SchedulerResumes) {
+            if (metrics.activeAtPause && status.commandExpired && metrics.expiryMs < 0)
+                metrics.expiryMs = milliseconds(elapsed);
+            if (motors.duty != MotorDuty{}) {
+                metrics.dutyZeroMs = -1;
+            } else if (metrics.dutyZeroMs < 0 && (!metrics.activeAtPause || metrics.expiryMs >= 0)) {
+                metrics.dutyZeroMs = milliseconds(elapsed);
+            }
+        }
+        if (kind == Task::CameraGap && metrics.dutyZeroMs < 0
+            && metrics.inhibitMs >= 0 && motors.duty == MotorDuty{})
             metrics.dutyZeroMs = milliseconds(elapsed);
     }
 
@@ -334,9 +380,13 @@ public:
         const auto [x, y, h] = pose;
         metrics.minimumEdgeClearance = std::min(metrics.minimumEdgeClearance,
             std::min({x.value, y.value, Board.width().value - x.value, Board.height().value - y.value}) - FootprintRadius);
-        if (kind == Task::Path && !path.approachingStart() && loop.state() == ControlLoopState::Running) {
+        metrics.currentPathError = -1.;
+        if (usesPath() && !path.approachingStart() && loop.state() == ControlLoopState::Running) {
             const double error = distanceToRoute(pose, route);
+            metrics.currentPathError = error;
+            metrics.pathAbsoluteError += error;
             metrics.pathSqError += error * error;
+            metrics.pathMaxError = std::max(metrics.pathMaxError, error);
             ++metrics.pathSamples;
         }
     }
@@ -360,6 +410,7 @@ public:
         right.advance(rightOutput / scale, step, profile.maxWheelSpeedMetresPerSecond);
         const double linear = (left.velocity + right.velocity) / 2.;
         metrics.peakActualLinear = std::max(metrics.peakActualLinear, linear);
+        if (metrics.currentPathError >= 0.) metrics.pathTravelMeters += std::abs(linear) * step;
         const double turn = (right.velocity - left.velocity) / profile.trackWidthMetres * step;
         const double middle = pose.heading.value + turn / 2.;
         pose.x.value += linear * step * std::cos(middle);
@@ -368,6 +419,7 @@ public:
     }
 
     Task kind;
+    std::string_view geometry{"s_turn"};
     RobotId id;
     Pose2D pose, target;
     std::array<WorldPoint2D,4> route;
@@ -417,9 +469,9 @@ void run(const Setting& setting, unsigned seed, std::chrono::milliseconds distur
         if (routes) {
             if (robot.usesPath()) {
                 for (const auto& point : robot.route)
-                    *routes << name(robot.kind) << ',' << point.x.value << ',' << point.y.value << '\n';
+                    *routes << name(robot.kind) << ',' << seed << ',' << robot.geometry << ',' << point.x.value << ',' << point.y.value << '\n';
             } else {
-                *routes << name(robot.kind) << ',' << robot.target.x.value << ',' << robot.target.y.value << '\n';
+                *routes << name(robot.kind) << ',' << seed << ",point," << robot.target.x.value << ',' << robot.target.y.value << '\n';
             }
         }
     }
@@ -428,6 +480,7 @@ void run(const Setting& setting, unsigned seed, std::chrono::milliseconds distur
         now = Timestamp{1s + elapsed};
         const bool redrawDisturbance = elapsed % disturbancePeriod == 0ms;
         for (auto& robot : agents) {
+            if (elapsed == InterruptAt) robot->beginSchedulerPause(transport);
             if (redrawDisturbance) robot->drawDisturbance();
             if (elapsed >= nextCapture) robot->capture(now, elapsed);
             robot->deliver(tracker, now);
@@ -455,7 +508,8 @@ void run(const Setting& setting, unsigned seed, std::chrono::milliseconds distur
                     << robot.setpoint.angularRadiansPerSecond << ','
                     << robot.left.drift << ',' << robot.right.drift << ','
                     << disturbancePeriod.count() << ',' << robot.left.disturbance << ','
-                    << robot.right.disturbance << '\n';
+                    << robot.right.disturbance << ',' << (robot.usesPath() ? robot.geometry : "point")
+                    << ',' << robot.metrics.currentPathError * 1000. << '\n';
         }
         if (elapsed < EndAt)
             for (auto& robot : agents) robot->advance();
@@ -480,7 +534,12 @@ void run(const Setting& setting, unsigned seed, std::chrono::milliseconds distur
             << ',' << m.peakInPlaceTurn << ',' << m.atForwardMinimum << ',' << m.atTurnMinimum
             << ',' << m.lastPreGapRequestMs << ',' << m.peakCommandLinear << ',' << m.peakCommandAngular
             << ',' << m.peakActualLinear << ',' << m.aboveBaselineLinearCap << ',' << m.aboveBaselineAngularCap
-            << ',' << disturbancePeriod.count() << '\n';
+            << ',' << disturbancePeriod.count() << ',' << (robot->usesPath() ? robot->geometry : "point")
+            << ',' << (m.pathSamples ? m.pathMaxError * 1000. : -1.)
+            << ',' << (m.pathSamples ? m.pathAbsoluteError * 1000. / m.pathSamples : -1.)
+            << ',' << robot->pathLengthRatio()
+            << ',' << m.activeAtPause << ',' << InterruptAt.count() << ',' << SchedulerResumes.count()
+            << ',' << m.lastPreGapRequestMs + milliseconds(FirmwareValidity + FirmwarePeriod) << '\n';
     }
 }
 
@@ -542,18 +601,24 @@ try {
                "inhibit_ms,expiry_ms,duty_zero_ms,first_post_gap_ms,last_pre_gap_motion_ms,stop_submitted,"
                "pulse_commands,peak_in_place_turn_rad_s,at_forward_minimum,at_turn_minimum,last_pre_gap_request_ms,"
                "peak_command_mps,peak_command_rad_s,peak_actual_mps,commands_above_0_10_mps,commands_above_5_rad_s,"
-               "disturbance_interval_ms\n";
+               "disturbance_interval_ms,route_geometry,path_max_mm,path_mean_mm,path_length_ratio,active_at_scheduler_pause,"
+               "scheduler_pause_start_ms,scheduler_resume_ms,scheduler_expiry_deadline_ms\n";
     if (!tuning) {
         trace = output(directory / "trace.csv");
         routes = output(directory / "routes.csv");
         trace << "setting,seed,task,t_ms,x_m,y_m,yaw_rad,left_mps,right_mps,m2_duty,m1_duty,command_mps,command_rad_s,"
                  "left_drift_fraction,right_drift_fraction,disturbance_interval_ms,left_disturbance_fraction,"
-                 "right_disturbance_fraction\n";
-        routes << "task,x_m,y_m\n";
+                 "right_disturbance_fraction,route_geometry,cross_track_mm\n";
+        routes << "task,seed,route_geometry,x_m,y_m\n";
     }
     for (const auto& setting : profiles)
-        for (unsigned seed = firstSeed; seed < firstSeed + count; ++seed) {
-            const bool captureTrace = !tuning && seed == traceSeed;
+        for (unsigned index = 0; index < count; ++index) {
+            const unsigned seed = tuning ? firstSeed + index
+                : index == 0 ? traceSeed : index <= traceSeed ? index - 1 : index;
+            // Record the selected trial first, then one representative seed per
+            // other geometry with the same drag parity.
+            const bool captureTrace = !tuning && (seed == traceSeed
+                || (seed < 8 && seed % 2 == traceSeed % 2 && seed / 2 != (traceSeed / 2) % 4));
             run(setting, seed, disturbancePeriod, results, captureTrace ? &trace : nullptr,
                 captureTrace && &setting == &profiles.front() ? &routes : nullptr);
         }
