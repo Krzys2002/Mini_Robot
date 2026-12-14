@@ -115,6 +115,32 @@ TEST(PathTrackingControllerTest, CoincidentLookaheadPursuesAnEarlierPointInTheLo
     EXPECT_DOUBLE_EQ(path.aimPoint()->x.value, .03);
 }
 
+TEST(PathTrackingControllerTest, BenchEndpointDoesNotPulseOnInToleranceJitter)
+{
+    auto bench = config;
+    bench.bench = {.10, 1.};
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.4, .4), point(.5, .4)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.4}, Meters{.4}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    ASSERT_TRUE(path.calculate(input));
+    // The local projection window advances no more than one lookahead each cycle.
+    const auto sample = [&](std::chrono::milliseconds at, double error) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose->x = Meters{.5 - error};
+        return path.calculate(input).value();
+    };
+    (void)sample(1050ms, .05);
+    (void)sample(1100ms, .03);
+    EXPECT_DOUBLE_EQ(sample(1150ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1470ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_FALSE(path.arrived());
+    EXPECT_DOUBLE_EQ(sample(1520ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_TRUE(path.arrived());
+    EXPECT_FALSE(path.commandIsPulse());
+}
+
 TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTransport)
 {
     const RobotId id{1};

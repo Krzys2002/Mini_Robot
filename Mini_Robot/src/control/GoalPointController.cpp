@@ -112,8 +112,17 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
 {
     if (!input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
     const bool bench = config_.bench.forwardMinimumMetersPerSecond > 0. || config_.bench.turnMinimumRadiansPerSecond > 0.;
-    const auto result = evaluateWithPreviousState(*input.robot.pose, input.target, state_, bench);
+    const bool confirmingPosition = !config_.alignFinalHeading && precisionPhase_ == PrecisionPhase::Arrival;
+    const auto previous = confirmingPosition ? std::optional{GoalControlState::Arrived} : state_;
+    const auto result = evaluateWithPreviousState(*input.robot.pose, input.target, previous, bench);
     if (!result) return std::nullopt;
+    // Keep the command at zero through jitter inside the exit radius. Only
+    // captures inside the position tolerance count toward confirmation.
+    if (confirmingPosition && result->error.distanceMeters > config_.positionTolerance.value
+        && result->error.distanceMeters <= config_.positionExitTolerance.value) {
+        arrivalObservedAt_.reset();
+        return VelocityCommand{};
+    }
     state_ = result->state;
     return bench ? benchCommand(input, *result) : result->command;
 }

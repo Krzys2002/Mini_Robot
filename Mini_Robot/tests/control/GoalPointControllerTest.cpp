@@ -51,6 +51,43 @@ TEST(GoalPointControllerTest, BenchHeadingPulseWaitsForNewSettledObservationsBef
     EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
 }
 
+TEST(GoalPointControllerTest, PositionOnlyConfirmationHoldsThroughJitterAndRequiresTwoValidCaptures)
+{
+    auto bench = config;
+    bench.alignFinalHeading = false;
+    bench.bench = {.10, 1.};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(0., .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, 0.), Timestamp{1s}};
+    const auto sample = [&](std::chrono::milliseconds at, double error) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose = pose(.2 - error, .2, 0.);
+        return controller.calculate(input).value();
+    };
+
+    EXPECT_DOUBLE_EQ(sample(1000ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1320ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1370ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
+
+    controller.reset();
+    EXPECT_DOUBLE_EQ(sample(2000ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(2320ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(2370ms, .006).linearMetersPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+    EXPECT_DOUBLE_EQ(sample(2420ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+    EXPECT_DOUBLE_EQ(sample(2470ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
+
+    controller.reset();
+    EXPECT_DOUBLE_EQ(sample(3000ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(3320ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_GT(sample(3370ms, .012).linearMetersPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+}
+
 TEST(GoalPointControllerTest, WorldAndRobotErrorsUseMetersAndShortestSignedRadians)
 {
     GoalPointController controller{config};
