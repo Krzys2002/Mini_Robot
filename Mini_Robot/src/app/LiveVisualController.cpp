@@ -360,6 +360,10 @@ bool LiveVisualController::start()
             : QStringLiteral("Live visual control disabled for this transport — use explicit bench opt-in after physical validation");
         publish(); return false;
     }
+    if (loop_ && loop_->hasLatchedControllerFault()) {
+        status_ = QStringLiteral("Acknowledge the controller fault before starting");
+        publish(); return false;
+    }
     if (!ready()) { status_ = QStringLiteral("%1 — explicit Start requires target, fresh measurement and safe session").arg(operationalStateLabel(operationalState())); publish(); return false; }
     desktop_.cancelManualDrive();
     scheduler_.reset();
