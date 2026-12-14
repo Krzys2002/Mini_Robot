@@ -46,9 +46,11 @@ bool PathTrackingController::setPath(std::span<const WorldPoint2D> points, const
         if (length >= MinimumSegmentMeters && distance > previous.distance)
             path.push_back({point, distance});
     }
-    if (path.size() < 2) return false;
+    if (path.size() < 2 || path.back().distance <= pointController_.config().positionTolerance.value) return false;
     path_ = std::move(path);
     progress_ = 0.0;
+    lastProgressAt_.reset();
+    stalled_ = false;
     approachingStart_ = true;
     arrived_ = false;
     aimPoint_ = path_.front().point;
@@ -61,7 +63,6 @@ Pose2D PathTrackingController::destination() const noexcept
 }
 double PathTrackingController::lookaheadMeters() const noexcept
 {
-    constexpr double ShortPathLookaheadFraction = 0.25;
     return std::min(lookahead_.value, lengthMeters() * ShortPathLookaheadFraction);
 }
 
@@ -110,22 +111,38 @@ void PathTrackingController::updateProgress(WorldPoint2D position, double lookah
     progress_ = bestProgress;
 }
 
+bool PathTrackingController::checkProgress(double remaining, Timestamp now)
+{
+    if (!lastProgressAt_ || bestRemaining_ - remaining >= MinimumSegmentMeters) {
+        bestRemaining_ = remaining;
+        lastProgressAt_ = now;
+    }
+    stalled_ = now >= *lastProgressAt_ && now - *lastProgressAt_ >= NoProgressTimeout;
+    return !stalled_;
+}
+
 std::optional<VelocityCommand> PathTrackingController::calculate(const ControlInput& input)
 {
     if (path_.empty() || !input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
-    if (arrived_) return VelocityCommand{};
+    if (arrived_ || stalled_) return VelocityCommand{};
     const auto& pose = *input.robot.pose;
     if (approachingStart_) {
         const auto approach = pointController_.evaluate(pose, asPointGoal(path_.front().point));
         if (!approach) return {};
-        if (approach->state != GoalControlState::Arrived) return approach->command;
+        if (approach->state != GoalControlState::Arrived)
+            return checkProgress(approach->error.distanceMeters, input.cycleAt) ? approach->command : VelocityCommand{};
         approachingStart_ = false;
+        lastProgressAt_.reset();
     }
 
     const auto& config = pointController_.config();
     const double lookahead = lookaheadMeters();
     updateProgress({pose.x, pose.y}, lookahead);
     const double remaining = lengthMeters() - progress_;
+    const auto& end = path_.back().point;
+    const double endpointDistance = std::hypot(pose.x.value - end.x.value, pose.y.value - end.y.value);
+    const double distanceToGo = remaining > lookahead ? remaining : std::min(lookahead, endpointDistance);
+    if (!checkProgress(distanceToGo, input.cycleAt)) return VelocityCommand{};
     aimPoint_ = pointAt(std::min(progress_ + lookahead, lengthMeters()));
     auto approach = pointController_.evaluate(pose, asPointGoal(*aimPoint_));
     if (!approach) return {};
@@ -139,7 +156,6 @@ std::optional<VelocityCommand> PathTrackingController::calculate(const ControlIn
     // A loop may put the lookahead point back at the measured position. Aim at
     // an earlier point in the same pursuit window instead of faulting or
     // skipping the loop. Avoid dividing by a near-zero pursuit chord.
-    constexpr double MinimumPursuitChordMeters = 1e-6;
     auto knot = std::ranges::lower_bound(path_, progress_ + lookahead, {}, &Knot::distance);
     while (approach && approach->error.distanceMeters < MinimumPursuitChordMeters && knot != path_.begin()) {
         --knot;

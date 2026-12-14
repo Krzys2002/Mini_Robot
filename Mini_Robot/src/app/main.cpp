@@ -96,11 +96,11 @@ int main(int argc, char* argv[])
         QStringLiteral("Permit supervised visual control for one physically validated BLE robot."),
         QStringLiteral("robot-id")};
     arguments.addOption(bleVisualControlOption);
-    const QCommandLineOption bleVisualLinearMinimumOption{QStringLiteral("ble-visual-linear-step"),
+    const QCommandLineOption bleVisualLinearMinimumOption{QStringList{QStringLiteral("ble-visual-linear-minimum"), QStringLiteral("ble-visual-linear-step")},
         QStringLiteral("In a BLE visual bench session, raise linear requests above %1 m/s in magnitude to at least %2 m/s before final limits.")
             .arg(benchLinearVelocityMinimum.thresholdMetersPerSecond).arg(benchLinearVelocityMinimum.minimumMetersPerSecond)};
     arguments.addOption(bleVisualLinearMinimumOption);
-    const QCommandLineOption bleVisualAngularMinimumOption{QStringLiteral("ble-visual-angular-step"),
+    const QCommandLineOption bleVisualAngularMinimumOption{QStringList{QStringLiteral("ble-visual-angular-minimum"), QStringLiteral("ble-visual-angular-step")},
         QStringLiteral("In a BLE visual bench session, use a minimum magnitude of %1 rad/s for in-place turns before final limits.")
             .arg(benchInPlaceAngularMinimumRadiansPerSecond)};
     arguments.addOption(bleVisualAngularMinimumOption);
