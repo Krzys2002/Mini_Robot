@@ -155,6 +155,9 @@ TEST(PathTrackingControllerTest, BenchEndpointDoesNotPulseOnInToleranceJitter)
     EXPECT_DOUBLE_EQ(sample(1470ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_FALSE(path.arrived());
     EXPECT_DOUBLE_EQ(sample(1520ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_FALSE(path.arrived());
+    EXPECT_DOUBLE_EQ(sample(1570ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(1620ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_TRUE(path.arrived());
     EXPECT_FALSE(path.commandIsPulse());
 }

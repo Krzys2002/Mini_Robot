@@ -83,7 +83,7 @@ std::optional<GoalPointEvaluation> GoalPointController::evaluateWithPreviousStat
     if (!std::isfinite(error.forwardMeters) || !std::isfinite(error.leftMeters)) return {};
     const bool holdingGoalRegion = previousState == GoalControlState::AligningHeading
         || previousState == GoalControlState::Arrived;
-    const double positionEntry = config_.positionTolerance.value * (useInnerTolerance ? .8 : 1.);
+    const double positionEntry = config_.positionTolerance.value * (useInnerTolerance ? BenchPositionEntryFraction : 1.);
     const double positionLimit = holdingGoalRegion
         ? config_.positionExitTolerance.value : positionEntry;
     if (distance <= positionLimit) {
@@ -112,17 +112,20 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
 {
     if (!input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
     const bool bench = config_.bench.forwardMinimumMetersPerSecond > 0. || config_.bench.turnMinimumRadiansPerSecond > 0.;
-    const bool confirmingPosition = !config_.alignFinalHeading && precisionPhase_ == PrecisionPhase::Arrival;
-    const auto previous = confirmingPosition ? std::optional{GoalControlState::Arrived} : state_;
-    const auto result = evaluateWithPreviousState(*input.robot.pose, input.target, previous, bench);
+    const auto result = evaluateWithPreviousState(*input.robot.pose, input.target, state_, bench);
     if (!result) return std::nullopt;
-    // Keep the command at zero through jitter inside the exit radius. Only
-    // captures inside the position tolerance count toward confirmation.
-    if (confirmingPosition && result->error.distanceMeters > config_.positionTolerance.value
+    const bool confirmingPosition = !config_.alignFinalHeading && precisionPhase_ == PrecisionPhase::Arrival;
+    if (confirmingPosition && result->error.distanceMeters > config_.positionTolerance.value * BenchPositionEntryFraction
         && result->error.distanceMeters <= config_.positionExitTolerance.value) {
+        // Keep still through a brief excursion. A sustained displacement can
+        // resume approach, but only in-band observations can confirm arrival.
         arrivalObservedAt_.reset();
-        return VelocityCommand{};
+        if (!outsideArrivalBandAt_) outsideArrivalBandAt_ = input.robot.poseUpdatedAt;
+        if (!outsideArrivalBandAt_ || !input.robot.poseUpdatedAt
+            || *input.robot.poseUpdatedAt - *outsideArrivalBandAt_ < ArrivalSettleDuration)
+            return VelocityCommand{};
     }
+    outsideArrivalBandAt_.reset();
     state_ = result->state;
     return bench ? benchCommand(input, *result) : result->command;
 }
@@ -138,6 +141,7 @@ void GoalPointController::clearPrecision() noexcept
     precisionPhase_ = PrecisionPhase::None;
     zeroSince_.reset();
     arrivalObservedAt_.reset();
+    outsideArrivalBandAt_.reset();
     headingBeforePulse_.reset();
     headingPulseSpeed_ = InitialHeadingPulse;
     pulseSent_ = false;

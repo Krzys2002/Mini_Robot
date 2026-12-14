@@ -69,6 +69,9 @@ TEST(GoalPointControllerTest, PositionOnlyConfirmationHoldsThroughJitterAndRequi
     EXPECT_DOUBLE_EQ(sample(1000ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_DOUBLE_EQ(sample(1320ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_DOUBLE_EQ(sample(1370ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
+    EXPECT_DOUBLE_EQ(sample(1420ms, .0039).linearMetersPerSecond, 0.);
+    EXPECT_EQ(sample(1470ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
 
     controller.reset();
@@ -76,10 +79,10 @@ TEST(GoalPointControllerTest, PositionOnlyConfirmationHoldsThroughJitterAndRequi
     EXPECT_DOUBLE_EQ(sample(2320ms, .0039).linearMetersPerSecond, 0.);
     EXPECT_DOUBLE_EQ(sample(2370ms, .006).linearMetersPerSecond, 0.);
     EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
-    EXPECT_DOUBLE_EQ(sample(2420ms, .0042).linearMetersPerSecond, 0.);
+    EXPECT_DOUBLE_EQ(sample(2420ms, .006).linearMetersPerSecond, 0.);
     EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
-    EXPECT_DOUBLE_EQ(sample(2470ms, .0042).linearMetersPerSecond, 0.);
-    EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
+    EXPECT_GT(sample(2690ms, .006).linearMetersPerSecond, 0.);
+    EXPECT_NE(controller.controlState(), GoalControlState::Arrived);
 
     controller.reset();
     EXPECT_DOUBLE_EQ(sample(3000ms, .0039).linearMetersPerSecond, 0.);

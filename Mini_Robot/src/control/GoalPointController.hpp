@@ -77,7 +77,9 @@ private:
     void clearPrecision() noexcept;
     PrecisionPhase precisionPhase_{PrecisionPhase::None};
     std::optional<Timestamp> zeroSince_;
+    static constexpr double BenchPositionEntryFraction = .8;
     std::optional<Timestamp> arrivalObservedAt_;
+    std::optional<Timestamp> outsideArrivalBandAt_;
     std::optional<double> headingBeforePulse_;
     double headingPulseSpeed_{};
     bool pulseSent_{};
