@@ -88,7 +88,9 @@ since boot, bound 2 ms). After reprovisioning to 200 ms: **72 passed, 1 failed**
     disconnected unexpectedly during this run. It was an operator error, not a firmware fault.
   - Reruns on the #310 and #314 images (2026-12-09) did not stall, but failed C13 on this
     host: the host received frames up to 0.650 s apart while the robot published on time.
-    See [firmware-telemetry.md](../overview/firmware-telemetry.md) (C13 finding).
+  - On a native Linux host (2026-12-15, PR #338 image) C13 passed under the whole-pause
+    rule, and the run passed 74/74. See
+    [firmware-telemetry.md](../overview/firmware-telemetry.md) (C13 finding).
 
 **Desktop app over BLE** (`micro_robot_desktop --ble`, Qt 6.10.2, BlueZ 5.85, VirtualBox
 guest with a passed-through USB adapter). Discovery found `MR-7`. The first connect timed out

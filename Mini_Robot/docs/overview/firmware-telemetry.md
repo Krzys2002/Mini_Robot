@@ -384,8 +384,8 @@ did. Every later run kept the console alive throughout, including after 30 s wit
 **C13 finding ([#315](https://github.com/Krzys2002/Mini_Robot/issues/315)).** The 47.75 s
 stall was an operator error, not a firmware fault: according to the operator, Bluetooth in the
 VirtualBox guest disconnected unexpectedly during that run. No image has stalled since. C13
-still fails on this VirtualBox host, because the host delivers some frames late (see the
-2026-12-09 reruns):
+fails on the VirtualBox host, because that host delivers some frames late (see the 2026-12-09
+reruns). It passes under the whole-pause rule on a native Linux host (2026-12-15):
 
 | Date | Image (build ID) | C13 outcome |
 | --- | --- | --- |
@@ -395,6 +395,7 @@ still fails on this VirtualBox host, because the host delivers some frames late 
 | 2026-12-05 | `445660c5aed12fab` (this change) | PASS: 30.09 s pause; 301 frames; largest host-side gap 0.189 s; robot uptime advanced 100 ms across it; 261 host writes, slowest 7 ms; robot-retained worst gap since boot 100.4 ms; worst host tick latency 120 µs (VirtualBox guest, BlueZ, robot 9, 20 cycles; 73/74, see below) |
 | 2026-12-09 | `5fea787d54f26670` (#310 merge `9da4a7d`, rebuilt) | FAIL on this host, no stall: 30.10 s pause; 301 frames; largest host-side gap 0.446 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 219 host writes, slowest 14 ms. Run 70/73; C12 also failed (below) |
 | 2026-12-09 | `03bbd47c7f22c673` (#314 merge `a07322a`, rebuilt) | FAIL on this host, no stall: 30.11 s pause; 301 frames; largest host-side gap 0.650 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 233 host writes, slowest 19 ms. Run 71/73; C5 also failed (below) |
+| 2026-12-15 | `ee394f2f71d98c4d` (PR #338 head `8fab34e`) | PASS under the whole-pause rule: native Ubuntu host, BlueZ, no VM; 30.09 s pause; 301 frames; start gap 0.003 s, end gap 0.082 s, largest gap 0.123 s with robot uptime advancing 100 ms across it (`no_stall`); 297 host writes, none failed, slowest 6 ms; robot-retained worst gap since boot 100.5 ms; worst host tick latency 83 µs. Run 74/74 (robot 9, 20 cycles) |
 
 - **What the 47.75 s means.** The gap is longer than the pause, and the script then sent a
   fixed 300 writes at 0.1 s spacing and measured only frames received before the loop ended.
@@ -446,9 +447,13 @@ still fails on this VirtualBox host, because the host delivers some frames late 
   - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry
     `session=1` arrived with bytes missing; the robot's BLE line showed `state=ready`, and
     T1 to T5 passed.
-  - Open: no run has passed C13 under the whole-pause rule yet. A C13 run on a stable host,
-    for example native Linux, is needed; it would also show whether this late delivery comes
-    from VirtualBox USB passthrough or from BlueZ.
+- **Native Linux run on 2026-12-15 (PR #338 image and script).** The same board, attached
+  directly to an Ubuntu host with BlueZ and no VM, passed all 74 checks. C13 passed under the
+  whole-pause rule with the full write load, and C12 received all 500 flood Results in 2.6 s,
+  against 494 in 28 s on the VirtualBox host. The late delivery seen on 2026-12-09 therefore
+  comes from the VirtualBox setup, not from BlueZ or the robot. The robot's
+  `serial_stall_worst_ms` was already 57739 in the first report of the run, so it covers the
+  time after the upload before the script opened the port, not the C13 pause.
 - **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
   that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
   lost bytes in the middle, including the RESOURCES line read after C13. The robot dropped
