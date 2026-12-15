@@ -363,8 +363,49 @@ def pause_gaps(times, start, end):
 
 
 def c13_silence_ok(times, start, end):
-    """C13 passes only if no part of the pause, edges included, is silent for the threshold."""
+    """No part of the pause, edges included, is silent for the threshold."""
     return max(gap for gap, _ in pause_gaps(times, start, end)) < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0
+
+
+def serial_pause_load(write, pause_s, log, clock=time.monotonic, sleep=time.sleep):
+    """C13: keep the radio side busy for `pause_s` on the host clock, one write per interval.
+
+    `write(i)` sends write `i`. Every write is timed, so a host write that blocks shows up as
+    host time rather than as a robot gap (#315). After the first failed write no more are sent
+    and the pause still runs to its end. Returns (start, writes, write_max_s, write_error)."""
+    start = clock()
+    end = start + pause_s
+    writes, write_max_s, write_error, i = 0, 0.0, None, 0
+    while clock() < end:
+        started = clock()
+        if write_error is None:
+            try:
+                write(i)
+                writes += 1
+            except Exception as error:  # Recorded; the pause still runs to its end.
+                write_error = f"{type(error).__name__}: {error}"
+                log.write("host", f"C13 write {i} failed after {clock() - started:.3f} s: {write_error}")
+        took = clock() - started
+        write_max_s = max(write_max_s, took)
+        if took >= SLOW_WRITE_S:
+            log.write("host", f"C13 write {i} took {took:.3f} s")
+        i += 1
+        sleep(max(0.0, PAUSE_WRITE_INTERVAL_S - took))
+    return start, writes, write_max_s, write_error
+
+
+def c13_verdict(times, start, end, writes, write_error):
+    """C13 passes only if the write load ran for the whole pause and telemetry never fell silent.
+
+    A failed or absent write load means the stress was not applied, so steady telemetry alone
+    does not pass C13 (#315 review). Returns (passed, reason)."""
+    if write_error is not None:
+        return False, f"write load incomplete after {writes} writes: {write_error}"
+    if writes == 0:
+        return False, "write load incomplete: no write sent"
+    if not c13_silence_ok(times, start, end):
+        return False, "telemetry silent for the threshold"
+    return True, "ok"
 
 
 def periodic_deltas(frames):
@@ -641,26 +682,9 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     watch.paused.set()
     log.write("host", f"serial reading paused for {args.serial_pause_s} s")
     before_telemetry = len(telemetry)
-    # #315: the pause is bounded by the host clock, not by a write count, and every write is
-    # timed, so a host write that blocks shows up as host time rather than as a robot gap.
-    pause_start = time.monotonic()
-    pause_end = pause_start + args.serial_pause_s
-    writes, write_max_s, write_error, i = 0, 0.0, None, 0
-    while time.monotonic() < pause_end:  # Keep the radio side busy meanwhile.
-        started = time.monotonic()
-        if write_error is None:
-            try:
-                central.write(COMMAND, header(STOP, 6000 + i), request=False)
-                writes += 1
-            except Exception as error:  # Recorded; the pause still runs to its end.
-                write_error = f"{type(error).__name__}: {error}"
-                log.write("host", f"C13 write {i} failed after {time.monotonic() - started:.3f} s: {write_error}")
-        took = time.monotonic() - started
-        write_max_s = max(write_max_s, took)
-        if took >= SLOW_WRITE_S:
-            log.write("host", f"C13 write {i} took {took:.3f} s")
-        i += 1
-        time.sleep(max(0.0, PAUSE_WRITE_INTERVAL_S - took))
+    # #315: the pause is bounded by the host clock, not by a write count.
+    pause_start, writes, write_max_s, write_error = serial_pause_load(
+        lambda i: central.write(COMMAND, header(STOP, 6000 + i), request=False), args.serial_pause_s, log)
     watch.paused.clear()
     pause_stop = time.monotonic()
     paused_s = pause_stop - pause_start
@@ -670,10 +694,14 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     paused_frames = [parse_telemetry(d) for d in telemetry[before_telemetry:len(paused_times) + before_telemetry]]
     log.write("host", f"C13 frames={len(paused_times)} largest_gap={explain_largest_gap(paused_times, paused_frames)}")
     # #315 review: the silence before the first and after the last frame of the pause counts too.
-    worst_gap, worst_at = max(pause_gaps(paused_times, pause_start, pause_stop), key=lambda g: g[0])
-    checks.check("C13 telemetry unaffected while the serial host does not read",
-                 c13_silence_ok(paused_times, pause_start, pause_stop),
-                 f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
+    gaps = pause_gaps(paused_times, pause_start, pause_stop)
+    worst_gap, worst_at = max(gaps, key=lambda g: g[0])
+    # The edge gaps are logged so that a capture can be judged again by the whole-pause rule.
+    log.write("host", f"C13 start_gap_s={gaps[0][0]:.3f} end_gap_s={gaps[-1][0]:.3f} "
+                      f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
+    passed, reason = c13_verdict(paused_times, pause_start, pause_stop, writes, write_error)
+    checks.check("C13 telemetry unaffected while the serial host does not read", passed,
+                 f"{reason} max_host_gap_s={worst_gap:.3f} at={worst_at} writes={writes}")
 
     # The next report round after both stresses (one every 5 s).
     since = time.monotonic()

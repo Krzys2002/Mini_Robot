@@ -416,8 +416,12 @@ still fails on this VirtualBox host, because the host delivers some frames late 
     start to the first frame and from the last frame to the pause end, and a pause with no
     frame fails. Before, only gaps between frames counted, so frames in the first 0.15 s
     followed by 30 s of silence passed. The PASS results above were judged by that older
-    condition. The 301 frames of the 2026-12-05 run make a long edge silence unlikely, but
-    the edges were not measured. The predicate has host-only tests in
+    condition. The 2026-12-05 log cannot be judged again: it records the largest gap between
+    frames but not the receive time of each frame, so the edge silences are unknown. The
+    script now logs the start and end gaps of every pause.
+  - C13 also fails when the write load does not run for the whole pause. The script stops
+    writing after the first failed write, so before this change steady telemetry with no
+    successful write passed. The predicate and the write loop have host-only tests in
     `.github/scripts/tests/test_gatt_conformance_c13.py`.
 - **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
   not reproduce. The robot published every frame on time throughout the pause, and the BLE
@@ -442,7 +446,8 @@ still fails on this VirtualBox host, because the host delivers some frames late 
   - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry
     `session=1` arrived with bytes missing; the robot's BLE line showed `state=ready`, and
     T1 to T5 passed.
-  - Open: a C13 run on a native Linux host would show whether this late delivery comes
+  - Open: no run has passed C13 under the whole-pause rule yet. A C13 run on a stable host,
+    for example native Linux, is needed; it would also show whether this late delivery comes
     from VirtualBox USB passthrough or from BlueZ.
 - **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
   that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
