@@ -13,8 +13,15 @@ Start the selected camera and open **Vision debug…** in the main window. The
 independent, resizable dialog shows the newest completed detection image. Closing
 it does not stop the camera or detection worker; closing the main window also
 closes the debug dialog and uses the existing worker-draining shutdown path.
-The hidden dialog stops its age timer and defers diagnostic text formatting until
-it is shown, when it rechecks retained preview age before display. It retains at
+In visible Vision Debug and Control previews, the image and its markers advance together as
+frames arrive. On a brief miss of a previously displayed assigned tag, the
+preview holds the last matched image and overlay for up to 100 ms. A recovery
+shows its new matched frame immediately. A longer gap shows the latest image
+with its current detections, and a detector error or input reset takes effect
+immediately. Detection and localization continue through the hold. Top View displays a rectified camera image without marker overlays and retains its last good image on rectification failure until the normal frame timeout.
+The diagnostic text refreshes every 200 ms, when preview
+availability changes, and when copying a snapshot. The hidden dialog stops
+the timer and rechecks retained preview age when shown. It retains at
 most one matched snapshot. Detection and worker-side overlay preparation continue
 for service subscribers regardless of dialog visibility. `VisionController` accepts
 an injected immutable `RobotMarkerMap`, so composition can share the same identity

@@ -1,5 +1,6 @@
 #include "camera/V4l2CameraSource.hpp"
 #include "camera/V4l2Device.hpp"
+#include "camera/V4l2Exposure.hpp"
 #include "camera/V4l2Identity.hpp"
 
 #include <QLoggingCategory>
@@ -59,6 +60,9 @@ public:
             }
             if (!checkIdentity()) return;
             if (settings_.resolution) requestResolution(capture, *settings_.resolution);
+            exposure_ = std::make_unique<V4l2Exposure>(path_);
+            if (!checkIdentity()) return;
+            postExposure(exposure_->state());
             qCInfo(captureLog) << "event=camera_capture_opened" << "backend=v4l2"
                                << "id=" << QString::fromStdString(path_)
                                << "width=" << capture.get(cv::CAP_PROP_FRAME_WIDTH)
@@ -82,6 +86,14 @@ public:
         active_ = false;
         releaseCapture();
         postState(CameraState::Stopped);
+    }
+
+    void setManualExposure(std::uint64_t generation, bool enabled)
+    {
+        if (generation != generation_ || !active_ || lastState_ != CameraState::Streaming || !exposure_) return;
+        if (const auto error = exposure_->setManual(enabled); !error.empty())
+            reportError(CameraErrorCode::BackendFailure, error);
+        postExposure(exposure_->state());
     }
 
 private:
@@ -258,6 +270,13 @@ private:
         }, Qt::QueuedConnection);
     }
 
+    void postExposure(CameraExposureState state)
+    {
+        QMetaObject::invokeMethod(&owner_, [owner = &owner_, generation = generation_, state] {
+            owner->receiveExposure(generation, state);
+        }, Qt::QueuedConnection);
+    }
+
     // Releases the device before the terminal state is acknowledged to the owner.
     void fail(CameraErrorCode code, const std::string& message, CameraState terminal)
     {
@@ -275,6 +294,12 @@ private:
     void releaseCapture()
     {
         streams_.clear();
+        if (exposure_) {
+            if (const auto error = exposure_->restore(); !error.empty())
+                reportError(CameraErrorCode::BackendFailure, error);
+            exposure_.reset();
+            postExposure(CameraExposureState::Unsupported);
+        }
         mailbox_.reset();
     }
 
@@ -283,6 +308,7 @@ private:
     const CameraCaptureSettings settings_;
     // waitAny() takes a list of captures; this adapter always has zero or one.
     std::vector<cv::VideoCapture> streams_;
+    std::unique_ptr<V4l2Exposure> exposure_;
     std::shared_ptr<Mailbox> mailbox_;
     std::optional<CameraState> lastState_;
     Timestamp lastProgress_{};
@@ -357,6 +383,22 @@ void V4l2CameraSource::receiveError(std::uint64_t generation, const CameraError&
 {
     if (generation != generation_) return;
     if (auto sink = sink_.lock()) sink->onCameraError(error);
+}
+
+void V4l2CameraSource::setManualExposure(bool enabled)
+{
+    if (exposureState_ == CameraExposureState::Unsupported || state_ != CameraState::Streaming || stopRequested_)
+        return;
+    QMetaObject::invokeMethod(backend_, [backend = backend_, generation = generation_, enabled] {
+        backend->setManualExposure(generation, enabled);
+    }, Qt::QueuedConnection);
+}
+
+void V4l2CameraSource::receiveExposure(std::uint64_t generation, CameraExposureState state)
+{
+    if (generation != generation_) return;
+    exposureState_ = state;
+    if (auto sink = sink_.lock()) sink->onCameraExposureChanged();
 }
 
 V4l2CameraSourceFactory::V4l2CameraSourceFactory(CameraCaptureSettings settings)

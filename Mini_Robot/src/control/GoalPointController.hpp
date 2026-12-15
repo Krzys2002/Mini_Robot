@@ -4,6 +4,16 @@
 
 namespace micro_robot {
 
+struct BenchMotionTuning {
+    // Zero disables that axis. These are cruise/breakaway settings, not
+    // minimum magnitudes for individual near-goal corrections.
+    double forwardMinimumMetersPerSecond{};
+    double turnMinimumRadiansPerSecond{};
+    // Path waypoints need a bearing for the next forward move, without
+    // precision alignment to a final heading.
+    bool continuousBearingCorrection{};
+};
+
 struct GoalPointControllerConfig {
     double positionGainPerSecond{};
     double bearingGainPerSecond{};
@@ -19,6 +29,7 @@ struct GoalPointControllerConfig {
     // Zero selects twice the entry tolerance. A larger exit radius keeps
     // measurement jitter from switching heading alignment back to approach.
     Meters positionExitTolerance{};
+    BenchMotionTuning bench{};
 };
 
 enum class GoalControlState { TurningToPoint, Approaching, AligningHeading, Arrived };
@@ -43,18 +54,35 @@ public:
     // Throws invalid_argument for invalid configuration. Bearing gain must exceed
     // position gain; turn-in-place threshold is in (0, pi/2]. No physical defaults.
     explicit GoalPointController(GoalPointControllerConfig config);
+    // Stateless proportional evaluation. calculate() adds bench sequencing
+    // when enabled and owns the state for a run.
     [[nodiscard]] std::optional<GoalPointEvaluation> evaluate(const Pose2D& measured,
                                                              const Pose2D& target) const noexcept;
     [[nodiscard]] std::optional<VelocityCommand> calculate(const ControlInput& input) override;
+    [[nodiscard]] bool commandIsPulse() const noexcept override { return pulseSent_; }
     [[nodiscard]] const GoalPointControllerConfig& config() const noexcept { return config_; }
     [[nodiscard]] std::optional<GoalControlState> controlState() const noexcept { return state_; }
-    void reset() noexcept { state_.reset(); }
+    void reset() noexcept;
 private:
+    enum class PrecisionPhase { None, Position, Bearing, Heading, Arrival };
     [[nodiscard]] std::optional<GoalPointEvaluation> evaluateWithPreviousState(
         const Pose2D& measured, const Pose2D& target,
-        std::optional<GoalControlState> previousState) const noexcept;
+        std::optional<GoalControlState> previousState, bool useInnerTolerance = false) const noexcept;
     GoalPointControllerConfig config_;
     std::optional<GoalControlState> state_;
+    [[nodiscard]] VelocityCommand benchCommand(const ControlInput& input, const GoalPointEvaluation& result);
+    [[nodiscard]] VelocityCommand turnPulse(const ControlInput& input, PrecisionPhase phase,
+                                            double error, double proportionalTurn);
+    [[nodiscard]] bool settled(const ControlInput& input, PrecisionPhase phase);
+    void clearPrecision() noexcept;
+    PrecisionPhase precisionPhase_{PrecisionPhase::None};
+    std::optional<Timestamp> zeroSince_;
+    static constexpr double BenchPositionEntryFraction = .8;
+    std::optional<Timestamp> arrivalObservedAt_;
+    std::optional<Timestamp> outsideArrivalBandAt_;
+    std::optional<double> headingBeforePulse_;
+    double headingPulseSpeed_{};
+    bool pulseSent_{};
 };
 
 } // namespace micro_robot

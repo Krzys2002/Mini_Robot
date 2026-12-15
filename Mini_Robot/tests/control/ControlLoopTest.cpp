@@ -3,6 +3,7 @@
 #include "tracking/RobotTracker.hpp"
 
 #include <gtest/gtest.h>
+#include <array>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -15,6 +16,7 @@ const ControlLoopConfig config{20ms, 100ms, 80ms, .2, 1.0};
 const Pose2D target{Meters{1}, Meters{2}, Radians{-3.13}};
 struct Policy final : IController {
     std::optional<VelocityCommand> output{VelocityCommand{.1, .5}};
+    bool pulse{};
     std::function<void()> during;
     std::vector<ControlInput> inputs;
     std::optional<VelocityCommand> calculate(const ControlInput& input) override
@@ -23,6 +25,7 @@ struct Policy final : IController {
         if (during) during();
         return output;
     }
+    bool commandIsPulse() const noexcept override { return pulse; }
 };
 struct ControlLoopTest : testing::Test {
     Timestamp now{1s};
@@ -97,6 +100,82 @@ TEST_F(ControlLoopTest, PhaseSchedulingSkipsMissedCyclesAndNeverCatchesUpInABurs
     EXPECT_TRUE(loop.poll());
     EXPECT_EQ(loop.lastCycle()->scheduledAt, Timestamp{1080ms});
 }
+
+TEST_F(ControlLoopTest, LinearBenchMinimumOnlyRaisesEligibleRequests)
+{
+    for (const double cap : {.2, .04}) {
+        auto benchConfig = config;
+        benchConfig.maximumLinearMetersPerSecond = cap;
+        benchConfig.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
+        ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+        ASSERT_TRUE(bench.setTarget(target));
+        now += config.period;
+        ASSERT_TRUE(bench.start());
+        const double floor = std::min(cap, .06);
+        const std::array cases{
+            std::pair{.0, .0}, std::pair{.005, .005}, std::pair{.01, .01},
+            std::pair{.022, floor}, std::pair{.06, floor}, std::pair{.12, std::min(cap, .12)},
+            std::pair{-.01, -.01}, std::pair{-.022, -floor}, std::pair{-.09, -std::min(cap, .09)}};
+        for (const auto& [requested, expected] : cases) {
+            policy.output = VelocityCommand{requested, 0.0};
+            observe();
+            ASSERT_TRUE(bench.poll());
+            transport.advanceTo(now);
+            ASSERT_EQ(bench.lastCycle()->submission, CommandSubmission::Submitted);
+            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->linearMetersPerSecond, requested);
+            const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
+            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, expected);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, 0.0);
+            now += config.period;
+        }
+        bench.stop();
+        transport.advanceTo(now);
+        EXPECT_TRUE(std::holds_alternative<StopCommand>(transport.lastSentCommand(id)->payload));
+        now += config.period;
+    }
+}
+TEST_F(ControlLoopTest, AngularBenchMinimumOnlyRaisesInPlaceTurns)
+{
+    for (const auto [shaping, cap] : {std::pair{VelocityShaping::ConfiguredBenchMinimums, 5.0},
+             std::pair{VelocityShaping::InPlaceBenchMinimumOnly, 1.5}}) {
+        auto benchConfig = config;
+        benchConfig.maximumAngularRadiansPerSecond = cap;
+        benchConfig.inPlaceAngularMinimumRadiansPerSecond = 2.5;
+        benchConfig.linearVelocityMinimum = LinearVelocityMinimum{.01, .06};
+        ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+        ASSERT_TRUE(bench.setTarget(target, shaping));
+        now += config.period;
+        ASSERT_TRUE(bench.start());
+        const double movingSpeed = shaping == VelocityShaping::ConfiguredBenchMinimums ? .06 : .022;
+        const double turnFloor = std::min(cap, 2.5);
+        const double fastTurn = std::min(cap, 3.5);
+        const std::array cases{
+            std::pair{VelocityCommand{0.0, 0.0}, VelocityCommand{0.0, 0.0}},
+            std::pair{VelocityCommand{0.0, .03}, VelocityCommand{0.0, turnFloor}},
+            std::pair{VelocityCommand{-0.0, -.03}, VelocityCommand{0.0, -turnFloor}},
+            std::pair{VelocityCommand{0.0, 3.5}, VelocityCommand{0.0, fastTurn}},
+            std::pair{VelocityCommand{0.0, -3.5}, VelocityCommand{0.0, -fastTurn}},
+            std::pair{VelocityCommand{.022, .03}, VelocityCommand{movingSpeed, .03}},
+            std::pair{VelocityCommand{-.022, -.03}, VelocityCommand{-movingSpeed, -.03}},
+            std::pair{VelocityCommand{.005, -.03}, VelocityCommand{.005, -.03}}};
+        for (const auto& [requested, expected] : cases) {
+            policy.output = requested;
+            observe();
+            ASSERT_TRUE(bench.poll());
+            transport.advanceTo(now);
+            ASSERT_EQ(bench.lastCycle()->submission, CommandSubmission::Submitted);
+            EXPECT_DOUBLE_EQ(bench.lastCycle()->requested->angularRadiansPerSecond, requested.angularRadiansPerSecond);
+            const auto sent = std::get<VelocityCommand>(transport.lastSentCommand(id)->payload);
+            EXPECT_DOUBLE_EQ(sent.linearMetersPerSecond, expected.linearMetersPerSecond);
+            EXPECT_DOUBLE_EQ(sent.angularRadiansPerSecond, expected.angularRadiansPerSecond);
+            now += config.period;
+        }
+        bench.stop();
+        transport.advanceTo(now);
+        EXPECT_TRUE(std::holds_alternative<StopCommand>(transport.lastSentCommand(id)->payload));
+        now += config.period;
+    }
+}
 TEST_F(ControlLoopTest, AgeLimitInhibitsWithStopAndNeverRestartsOnFreshMeasurementsAlone)
 {
     run();
@@ -121,6 +200,30 @@ TEST_F(ControlLoopTest, ObservationAgeMustBeStrictlyBelowConfiguredMaximum)
     EXPECT_TRUE(loop.start());
     EXPECT_TRUE(loop.poll());
     EXPECT_EQ(loop.operationalState(), ControlOperationalState::Running);
+}
+
+TEST_F(ControlLoopTest, PolicyManagedPulseKeepsItsTurnRateAndExpiresBeforeTheNormalCommand)
+{
+    policy.output = VelocityCommand{0., .45};
+    policy.pulse = true;
+    auto benchConfig = config;
+    benchConfig.inPlaceAngularMinimumRadiansPerSecond = 1.;
+    ControlLoop bench{id, world, robots, policy, benchConfig, [this] { return now; }};
+    ASSERT_TRUE(bench.setTarget(target, VelocityShaping::PolicyManaged));
+    ASSERT_TRUE(bench.start());
+    ASSERT_TRUE(bench.poll());
+    transport.advanceTo(now);
+    const auto command = transport.lastSentCommand(id);
+    ASSERT_TRUE(command);
+    EXPECT_DOUBLE_EQ(std::get<VelocityCommand>(command->payload).angularRadiansPerSecond, .45);
+    EXPECT_EQ(command->validFor, 40ms);
+    transport.advanceTo(now + 39ms);
+    EXPECT_FALSE(transport.robotStatus(id)->commandExpired);
+    transport.advanceTo(now + 40ms);
+    EXPECT_TRUE(transport.robotStatus(id)->commandExpired);
+    now += 40ms;
+    bench.stop();
+    transport.advanceTo(now);
 }
 
 TEST_F(ControlLoopTest, StaleLostInvalidatedAndUnknownTrackingNeverEnterController)

@@ -12,13 +12,15 @@ common types, camera API value types, and logging. It builds and is tested with
 ## Ownership and module access
 
 `ApplicationConfig` is a plain struct of typed sections (`logging`, `robot`,
-`camera`, `manual`, `tracking`, `visualControl`, `simulation`). Member initializers
+`robotFootprint`, `camera`, `manual`, `tracking`, `visualControl`, `simulation`). Member initializers
 are the built-in defaults. The composition
 root ([main.cpp](../../src/app/main.cpp)) loads one instance at startup and
 injects the individual values that each module needs, for example the robot ID
 into `DesktopController`, the capture settings into the live camera factory, the
-frame interval into `FakeCameraConfig`, and the telemetry interval into
-`SimulationTransportConfig`. There
+frame interval into `FakeCameraConfig`, the telemetry interval into
+`SimulationTransportConfig`, and the robot footprint into `PlanningMapController`
+(falling back to the defaults with a warning when it exceeds the planning
+limits). There
 is no global settings object; modules do not read files or know key names, and
 no GUI widget stores settings. All file keys are mapped to typed fields in one
 table in `ConfigLoader.cpp`.
@@ -51,17 +53,36 @@ accepted. Every setting is optional.
 | `logging.file_path` | UTF-8 path; empty selects the [default log location](logging.md#desktop-application) | empty |
 | `logging.control_run_directory` | UTF-8 path; empty selects the per-user `control-runs` directory | empty |
 | `robot.id` | integer 0 to 4294967295 | `1` |
+| `robot_footprint.radius_m` | finite positive distance; the desktop also requires at most 0.5 m | `0.036` (provisional, [clearance](clearance.md#footprint)) |
+| `robot_footprint.safety_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
+| `robot_footprint.height_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional, [robot masking](obstacle-detection.md#robot-masking-and-keep-outs-320)) |
+| `robot_footprint.localization_uncertainty_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.005` (provisional, #224) |
+| `robot_footprint.max_speed_m_per_s` | finite positive speed; the desktop also requires at most 5 m/s and raises it to `manual.maximum_linear_m_per_s` when lower | `0.15` (provisional) |
+| `robot_footprint.keepout_max_growth_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional) |
+| `obstacle_detection.enabled` | boolean | `false` (manual obstacles only; [obstacle detection](obstacle-detection.md)) |
+| `obstacle_detection.period_ms` | integer 1 to 10000 | `200` |
+| `obstacle_detection.luma_threshold` | finite positive 8-bit difference | `40` (provisional) |
+| `obstacle_detection.chroma_threshold` | finite positive 8-bit difference | `16` (provisional) |
+| `obstacle_detection.min_blob_pixels` | integer 1 to 4294967295 | `4` (provisional) |
+| `obstacle_detection.min_pixels_per_cell` | integer 1 to 4294967295 | `6` (provisional) |
+| `obstacle_detection.min_hit_pixels` | integer 1 to 4294967295 | `2` (provisional) |
+| `obstacle_detection.hit_fraction` | finite number in (0,1]; the desktop also requires it above `free_fraction` | `0.2` (provisional) |
+| `obstacle_detection.free_fraction` | finite number in [0,1) | `0.05` (provisional) |
+| `obstacle_detection.robot_mask_margin_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.01` (provisional) |
+| `obstacle_detection.max_mask_pose_skew_ms` | integer 0 to 10000 | `250` (provisional) |
+| `obstacle_detection.max_mask_motion_growth_m` | finite non-negative distance; the desktop also requires at most 0.5 m | `0.05` (provisional) |
+| `obstacle_detection.lost_robot_hold_ms` | integer 0 to 600000 | `3000` (provisional) |
 | `camera.resolution` | `auto` (device default) or `<width>x<height>`, each 1 to 8192 (for example `1280x720`) | `auto` |
 | `simulation.update_interval_ms` | integer 1 to 10000 | `100` |
 | `simulation.camera_frame_interval_ms` | integer 1 to 10000 | `33` |
 | `simulation.telemetry_interval_ms` | integer 0 to 10000; `0` reports on every update | `0` |
-| `manual.maximum_linear_m_per_s` | finite positive speed | `0.1` |
-| `manual.maximum_angular_rad_per_s` | finite positive speed | `1.0` |
+| `manual.maximum_linear_m_per_s` | finite positive speed; lowered to the robot's advertised limit | unset: robot-advertised, else `0.1` |
+| `manual.maximum_angular_rad_per_s` | finite positive speed; lowered to the robot's advertised limit | unset: robot-advertised, else `1.0` |
 | `visual_control.position_gain_per_s` | finite positive gain | `1.0` |
 | `visual_control.bearing_gain_per_s` | finite positive gain above position gain | `3.0` |
 | `visual_control.final_heading_gain_per_s` | finite positive gain | `2.0` |
-| `visual_control.position_tolerance_m` | finite positive distance; exit tolerance must exceed it | `0.005` |
-| `visual_control.position_exit_tolerance_m` | finite distance above position tolerance | `0.01` |
+| `visual_control.position_tolerance_m` | finite positive distance; exit tolerance must exceed it | `0.01` |
+| `visual_control.position_exit_tolerance_m` | finite distance above position tolerance | `0.02` |
 | `visual_control.heading_tolerance_rad` | finite positive angle up to pi | `0.03` |
 | `visual_control.turn_in_place_rad` | finite positive angle up to pi/2 | `1.0471975511965976` |
 | `visual_control.align_final_heading` | boolean | `true` |
@@ -150,7 +171,7 @@ with the `[manual]` speed limits. The policy shapes its output; ControlLoop
 reapplies the same configured limits as the final command bound. These defaults
 are bring-up settings, not physically calibrated values.
 
-Live visual motion is enabled only with the simulation transport. The BLE
-transport remains available for connection and manual-drive work, while live
-visual command submission stays disabled until the physical acceptance gates
-are complete. A configuration file cannot override this activation boundary.
+Simulation enables live visual motion by default. A supervised BLE session
+requires the explicit `--ble --ble-visual-control <robot-id>` launch arguments
+after physical validation. This activation is scoped to the named robot and
+the current process. The INI file controls tuning and speed limits.

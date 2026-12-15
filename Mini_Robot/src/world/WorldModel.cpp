@@ -67,11 +67,9 @@ void WorldModel::clearMeasurements()
         state.tracking.reset();
     }
 }
-TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
+TrackingInfo evaluateTracking(const RobotState& state, Timestamp now)
 {
-    const auto found = robots_.find(id);
-    if (found == robots_.end() || !found->second.tracking || !found->second.poseUpdatedAt) return {};
-    const auto& state = found->second;
+    if (!state.tracking || !state.poseUpdatedAt) return {};
     if (now < *state.poseUpdatedAt) return {TrackingStatus::Lost, {}, {}};
     const auto age = now - *state.poseUpdatedAt;
     const double confidence = state.tracking->measurementQuality.value_or(1.0)
@@ -81,6 +79,13 @@ TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
         return {TrackingStatus::Lost, age, 0.0};
     if (age >= state.tracking->thresholds.staleAfter) return {TrackingStatus::Stale, age, confidence};
     return {TrackingStatus::Fresh, age, confidence};
+}
+
+TrackingInfo WorldModel::tracking(RobotId id, Timestamp now) const
+{
+    const auto found = robots_.find(id);
+    if (found == robots_.end()) return {};
+    return evaluateTracking(found->second, now);
 }
 
 std::optional<RobotState> WorldModel::robot(RobotId id) const
@@ -176,5 +181,26 @@ std::optional<Obstacle> WorldModel::obstacle(ObstacleId id) const
 }
 
 ObstacleSet WorldModel::obstacles() const { return {obstacleFrame(), obstacleRevision_, obstacles_}; }
+
+std::optional<ObstacleMap> WorldModel::obstacleMap() const
+{
+    const auto frame = obstacleFrame();
+    if (!frame) return std::nullopt;
+    return ObstacleMap{frame->frameId, frame->bounds, nextObstacleId_, obstacles_};
+}
+
+ObstacleLoadResult WorldModel::loadObstacles(const ObstacleMap& map)
+{
+    const auto frame = obstacleFrame();
+    if (!frame) return {ObstacleLoadStatus::NoWorkspaceFrame, "No workspace frame is installed."};
+    if (map.frameId != frame->frameId || !(map.bounds == frame->bounds))
+        return {ObstacleLoadStatus::WrongFrame, "Obstacle map belongs to another workspace frame or extent."};
+    if (auto error = validateObstacleMap(map); !error.empty())
+        return {ObstacleLoadStatus::InvalidMap, std::move(error)};
+    obstacles_ = map.obstacles;
+    nextObstacleId_ = std::max(nextObstacleId_, map.nextObstacleId);
+    ++obstacleRevision_;
+    return {ObstacleLoadStatus::Applied, {}};
+}
 
 } // namespace micro_robot

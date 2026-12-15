@@ -13,6 +13,7 @@ public:
     virtual void onFrame(FramePtr frame) = 0;
     // state() already reflects state when this callback runs.
     virtual void onCameraStateChanged(CameraState state, Timestamp changedAt) = 0;
+    virtual void onCameraExposureChanged() {}
     // Borrowed only for this callback; copy to retain. An error is diagnostic,
     // not an implicit state change. Terminal failures also emit a state event.
     virtual void onCameraError(const CameraError& error) = 0;
@@ -50,6 +51,12 @@ public:
     // stop() on a quiescent terminal source may leave that terminal state intact.
     virtual void start() = 0;
     virtual void stop() = 0;
+
+    // Optional live camera control. Manual exposure is fixed at 15.6 ms.
+    // Supported sources apply requests on their worker, acknowledge the result,
+    // and restore automatic exposure when capture ends.
+    [[nodiscard]] virtual CameraExposureState exposureState() const { return CameraExposureState::Unsupported; }
+    virtual void setManualExposure(bool) {}
 
     // Emit only non-null frames passing isValidFrame() while Streaming, after the
     // Streaming state event. Invalid frames report InvalidFrame and are dropped;

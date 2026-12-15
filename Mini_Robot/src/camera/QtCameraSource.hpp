@@ -29,12 +29,15 @@ public:
     [[nodiscard]] CameraState state() const override;
     void start() override;
     void stop() override;
+    [[nodiscard]] CameraExposureState exposureState() const override { return exposureState_; }
+    void setManualExposure(bool enabled) override;
 
 private:
     class Backend;
     void beginStart(std::uint64_t generation);
     void receiveState(std::uint64_t generation, CameraState state);
     void receiveError(std::uint64_t generation, const CameraError& error);
+    void receiveExposure(std::uint64_t generation, CameraExposureState state);
 
     CameraDevice device_;
     CameraCaptureSettings settings_;
@@ -42,6 +45,7 @@ private:
     QThread worker_;
     Backend* backend_{}; // Worker thread deletes it when that thread finishes.
     CameraState state_{CameraState::Stopped};
+    CameraExposureState exposureState_{CameraExposureState::Unsupported};
     std::uint64_t generation_{};
     bool startRequested_{};
     bool stopRequested_{};

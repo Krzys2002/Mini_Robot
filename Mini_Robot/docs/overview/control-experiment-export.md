@@ -37,6 +37,13 @@ run_start contains the required identity and configuration fields:
 | position_tolerance_m, heading_tolerance_rad, turn_in_place_rad | number | Arrival and rotate-first policy thresholds |
 | align_final_heading | boolean | Whether arrival includes final heading alignment |
 
+Bench run headers include the opted-in robot ID where applicable. When forward
+shaping is enabled, `linear_step_speed_m_s` is the requested minimum and
+`linear_step_threshold_m_s` is zero. Positive forward requests can use the
+minimum, subject to settling, turn geometry and the effective caps recorded in
+the same header. Readers must use `bench_velocity_shaping` to distinguish the
+`phase_aware` controller from older `minimum` runs.
+
 Each sample contains type, schema_version, run_id, sample_index, robot_id,
 source, frame_id, operational_state, result, command_type and stop_command.
 Frame identity and operational state are snapshots captured with the control

@@ -28,7 +28,23 @@ reports are scope/history, not evidence that future modules are present.
 | [src/app/ControlTraceWriter.cpp](../../src/app/ControlTraceWriter.cpp) | [Bounded trace logging](live-visual-control.md#per-run-experiment-export) |
 | [src/ui/VisualControlPanel.hpp](../../src/ui/VisualControlPanel.hpp) | [Target/status presentation](live-visual-control.md) |
 | [src/ui/VisualControlPanel.cpp](../../src/ui/VisualControlPanel.cpp) | [Target/status presentation](live-visual-control.md) |
+| [src/app/ObstacleEditorController.hpp](../../src/app/ObstacleEditorController.hpp), [ObstacleEditorController.cpp](../../src/app/ObstacleEditorController.cpp) | [Obstacle draft ownership, frame sync and save/load](world-model.md#operator-editing) |
+| [src/ui/ObstacleEditorPanel.hpp](../../src/ui/ObstacleEditorPanel.hpp), [ObstacleEditorPanel.cpp](../../src/ui/ObstacleEditorPanel.cpp) | [Obstacle tools and top-down world view](world-model.md#operator-editing) |
 | [src/planning/MetricPath.hpp](../../src/planning/MetricPath.hpp), [src/planning/MetricPath.cpp](../../src/planning/MetricPath.cpp) | [Metric-only path geometry and editing](live-visual-control.md#metric-path-editing-81) |
+| [src/control/PathTrackingController.hpp](../../src/control/PathTrackingController.hpp), [src/control/PathTrackingController.cpp](../../src/control/PathTrackingController.cpp) | [Pure pursuit for a finished drawing](live-visual-control.md#follow-a-finished-path) |
+| [src/planning/ClearanceField.hpp](../../src/planning/ClearanceField.hpp), [ClearanceField.cpp](../../src/planning/ClearanceField.cpp) | [Robot footprint, conservative clearance field and inflated grid](clearance.md) |
+| [src/planning/CollisionChecker.hpp](../../src/planning/CollisionChecker.hpp), [CollisionChecker.cpp](../../src/planning/CollisionChecker.cpp) | [Shared point, segment and arc collision rule](clearance.md#collision-checker) |
+| [src/planning/PlanningMap.hpp](../../src/planning/PlanningMap.hpp), [PlanningMap.cpp](../../src/planning/PlanningMap.cpp) | [Immutable planning map and its key](clearance.md#planning-map-publication) |
+| [src/app/PlanningMapController.hpp](../../src/app/PlanningMapController.hpp), [PlanningMapController.cpp](../../src/app/PlanningMapController.cpp) | `micro_robot_desktop_controller`: [coalescing map-build worker](clearance.md#planning-map-publication) |
+| [src/vision/ObstacleDetection.hpp](../../src/vision/ObstacleDetection.hpp), [BackgroundDifferenceDetector.hpp](../../src/vision/BackgroundDifferenceDetector.hpp), [BackgroundDifferenceDetector.cpp](../../src/vision/BackgroundDifferenceDetector.cpp) | [Empty-table background segmentation](obstacle-detection.md#segmentation-94a) |
+| [src/vision/CellLabelMap.hpp](../../src/vision/CellLabelMap.hpp), [CellLabelMap.cpp](../../src/vision/CellLabelMap.cpp), [src/calibration/TabletopProjection.hpp](../../src/calibration/TabletopProjection.hpp), [TabletopProjection.cpp](../../src/calibration/TabletopProjection.cpp) | [Pixel-to-cell projection](obstacle-detection.md#pixel-to-cell-projection-94b) |
+| [src/vision/ObstacleObservation.hpp](../../src/vision/ObstacleObservation.hpp), [CameraCellEvidence.hpp](../../src/vision/CameraCellEvidence.hpp), [CameraCellEvidence.cpp](../../src/vision/CameraCellEvidence.cpp) | [Cell evidence, observations and robot masking](obstacle-detection.md#cell-evidence) |
+| [src/world/ObstacleContours.hpp](../../src/world/ObstacleContours.hpp), [ObstacleContours.cpp](../../src/world/ObstacleContours.cpp) | [Derived world contours](obstacle-detection.md#derived-world-contours-94d) |
+| [src/tracking/ObstacleTracker.hpp](../../src/tracking/ObstacleTracker.hpp), [ObstacleTracker.cpp](../../src/tracking/ObstacleTracker.cpp), [src/world/DetectedOccupancy.hpp](../../src/world/DetectedOccupancy.hpp) | `micro_robot_obstacle_tracking`: [exact temporal obstacle filter](obstacle-detection.md#temporal-persistence-95a) |
+| [src/world/RobotBody.hpp](../../src/world/RobotBody.hpp), [src/tracking/RobotMasking.hpp](../../src/tracking/RobotMasking.hpp), [RobotMasking.cpp](../../src/tracking/RobotMasking.cpp) | `micro_robot_obstacle_tracking`: [matched-frame robot masks](obstacle-detection.md#matched-frame-masks) |
+| [src/planning/RobotKeepOuts.hpp](../../src/planning/RobotKeepOuts.hpp), [RobotKeepOuts.cpp](../../src/planning/RobotKeepOuts.cpp) | `micro_robot_planning`: [robot keep-out discs and their release](obstacle-detection.md#keep-out-discs) |
+| [src/app/RobotKeepOutController.hpp](../../src/app/RobotKeepOutController.hpp), [RobotKeepOutController.cpp](../../src/app/RobotKeepOutController.cpp), [src/ui/RobotKeepOutPanel.hpp](../../src/ui/RobotKeepOutPanel.hpp), [RobotKeepOutPanel.cpp](../../src/ui/RobotKeepOutPanel.cpp) | `micro_robot_desktop_controller`/`micro_robot_ui`: [keep-out service and diagnostics](obstacle-detection.md#diagnostics) |
+| [src/app/ObstacleDetectionController.hpp](../../src/app/ObstacleDetectionController.hpp), [ObstacleDetectionController.cpp](../../src/app/ObstacleDetectionController.cpp), [src/ui/ObstacleDetectionPanel.hpp](../../src/ui/ObstacleDetectionPanel.hpp), [ObstacleDetectionPanel.cpp](../../src/ui/ObstacleDetectionPanel.cpp) | `micro_robot_desktop_controller`/`micro_robot_ui`: [detection worker and diagnostics](obstacle-detection.md#worker-generations-and-diagnostics-94c) |
 | [src/ui/VisionDebugView.hpp](../../src/ui/VisionDebugView.hpp), [src/ui/VisionDebugView.cpp](../../src/ui/VisionDebugView.cpp) | [Shared preview input mode and raw path overlay](live-visual-control.md#metric-path-editing-81) |
 | [src/app/CalibrationController.hpp](../../src/app/CalibrationController.hpp) | [Calibration capture](calibration-capture.md) |
 | [src/app/CalibrationController.cpp](../../src/app/CalibrationController.cpp) | [Calibration capture](calibration-capture.md) |
@@ -105,6 +121,11 @@ reports are scope/history, not evidence that future modules are present.
 | [src/ui/MainWindow.cpp](../../src/ui/MainWindow.cpp) | [ui](desktop-demo.md) |
 | [src/ui/MainWindow.hpp](../../src/ui/MainWindow.hpp) | [ui](desktop-demo.md) |
 | [src/world/Obstacle.hpp](../../src/world/Obstacle.hpp), [Obstacle.cpp](../../src/world/Obstacle.cpp) | [obstacles](world-model.md#obstacles) |
+| [src/world/ObstacleMapFile.hpp](../../src/world/ObstacleMapFile.hpp), [ObstacleMapFile.cpp](../../src/world/ObstacleMapFile.cpp) | [obstacle save/load](world-model.md#save-and-load) |
+| [src/world/QtObstacleMapStore.hpp](../../src/world/QtObstacleMapStore.hpp), [QtObstacleMapStore.cpp](../../src/world/QtObstacleMapStore.cpp) | `micro_robot_obstacle_store`: [atomic obstacle map storage](world-model.md#save-and-load) |
+| [src/world/ObstacleDraft.hpp](../../src/world/ObstacleDraft.hpp), [ObstacleDraft.cpp](../../src/world/ObstacleDraft.cpp) | [obstacle draft tools](world-model.md#operator-editing) |
+| [src/world/OccupancyGrid.hpp](../../src/world/OccupancyGrid.hpp), [OccupancyGrid.cpp](../../src/world/OccupancyGrid.cpp) | [occupancy grid layout](world-model.md#occupancy-grid) |
+| [src/world/OccupancyMap.hpp](../../src/world/OccupancyMap.hpp), [OccupancyMap.cpp](../../src/world/OccupancyMap.cpp) | [manual occupancy map](world-model.md#occupancy-grid) |
 | [src/world/RobotState.hpp](../../src/world/RobotState.hpp) | [world](world-model.md) |
 | [src/world/WorldModel.cpp](../../src/world/WorldModel.cpp) | [world](world-model.md) |
 | [src/world/WorldModel.hpp](../../src/world/WorldModel.hpp) | [world](world-model.md) |
@@ -139,6 +160,7 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_transport_api | micro_robot_common |
 | micro_robot_vision_api | camera API, C++20 only |
 | micro_robot_vision_observation | vision API, C++20 only |
+| micro_robot_obstacle_detection | vision API, vision observation (calibration, world); Qt- and OpenCV-free obstacle segmentation, pixel-to-cell map and cell evidence |
 | micro_robot_vision_opencv | vision API, private OpenCV core/imgproc and aruco (4.2–4.6) or objdetect (4.7+) |
 | micro_robot_ble_contract | transport API, C++20 only |
 | micro_robot_ble_lifecycle (opt-in) | BLE contract, logging, Qt6::Core |
@@ -150,11 +172,12 @@ reports are scope/history, not evidence that future modules are present.
 | micro_robot_camera_v4l2 | camera API, Qt6::Core, private OpenCV core/imgproc/videoio; Linux only, when `MICRO_ROBOT_CAMERA_BACKEND=V4L2` |
 | micro_robot_camera_replay | camera API, private OpenCV core/imgproc/videoio |
 | micro_robot_world | micro_robot_common |
-| micro_robot_planning | micro_robot_world; Qt-free metric path geometry only |
+| micro_robot_obstacle_store | world, Qt6::Core; desktop builds only |
+| micro_robot_planning | micro_robot_world; Qt-free metric path geometry, clearance field, collision checker and planning maps |
 | micro_robot_logging | micro_robot_common |
 | micro_robot_configuration | micro_robot_common, camera API (value types), micro_robot_logging |
 | micro_robot_simulation | camera and transport API targets, logging |
-| micro_robot_desktop_controller | camera API, camera selection, transport API, world, logging, calibration, vision API, Qt6::Core |
+| micro_robot_desktop_controller | camera API, camera selection, transport API, world, planning, obstacle detection, logging, calibration, vision API, Qt6::Core |
 | micro_robot_ui | controller, Qt6::Widgets |
 | micro_robot_desktop | UI, simulation, live camera adapter (camera V4L2 or camera discovery), calibration detector, vision detector, logging, configuration |
 

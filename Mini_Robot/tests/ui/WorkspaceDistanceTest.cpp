@@ -3,6 +3,7 @@
 #include "app/WorkspaceCalibrationController.hpp"
 #include "app/WorkspaceDiagnosticsController.hpp"
 #include "app/WorkspaceDistanceController.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/WorkspaceCalibrationDialog.hpp"
 #include "ui/WorkspaceDistanceDialog.hpp"
 #include <QApplication>
@@ -254,14 +255,15 @@ TEST(WorkspaceDistanceUiTest, DialogPicksEditsSwitchesViewsAndClearsWithExplicit
     freeze->click();
     ASSERT_TRUE(QTest::qWaitFor([&] { return !f.source.busy(); }));
     QApplication::processEvents();
-    auto* view = dialog.findChild<QWidget*>("distanceView");
-    ASSERT_NE(view, nullptr);
-    auto vp = workspaceCameraViewport(1000, 800, view->width(), view->height());
-    ASSERT_TRUE(vp);
+    auto* view = dialog.findChild<CameraImageView*>("distanceView");
+    ASSERT_TRUE(view && view->hasImage());
+    const auto fit = view->imageRect();
+    auto* zoom = dialog.findChild<QPushButton*>("workspaceImageZoomIn");
+    ASSERT_TRUE(zoom && zoom->isEnabled());
+    zoom->click();
+    EXPECT_GT(view->imageRect().width(), fit.width());
     for (auto p : {ImageCorner{380, 450}, ImageCorner{620, 300}}) {
-        auto at = workspaceCameraDisplay(*vp, p);
-        ASSERT_TRUE(at);
-        clickAt(view, {at->u, at->v});
+        clickAt(view, view->imageToView(p));
     }
     auto* value = dialog.findChild<QLabel*>("distanceValue");
     ASSERT_NE(value, nullptr);
@@ -283,12 +285,14 @@ TEST(WorkspaceDistanceUiTest, DialogPicksEditsSwitchesViewsAndClearsWithExplicit
     auto* mode = dialog.findChild<QComboBox*>("distanceViewMode");
     mode->setCurrentIndex(1);
     QApplication::processEvents();
+    EXPECT_FALSE(zoom->isVisible());
     EXPECT_EQ(value->text(), distance);
     EXPECT_EQ(uncertainty->text(), bound);
     if (const auto* screenshot = std::getenv("MICRO_ROBOT_DISTANCE_SCREENSHOT"))
         EXPECT_TRUE(dialog.grab().save(QString::fromLocal8Bit(screenshot)));
     mode->setCurrentIndex(0);
     QApplication::processEvents();
+    EXPECT_TRUE(zoom->isVisible());
     EXPECT_EQ(value->text(), distance);
     if (const auto* screenshot = std::getenv("MICRO_ROBOT_DISTANCE_SCREENSHOT"))
         EXPECT_TRUE(dialog.grab().save(QString::fromLocal8Bit(screenshot) + ".camera.png"));
