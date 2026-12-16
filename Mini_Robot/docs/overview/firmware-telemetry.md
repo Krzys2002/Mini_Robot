@@ -224,7 +224,7 @@ RESOURCES heap_free=330572 heap_min_free=329012 heap_largest=311284 log_lines=11
 | `BLE` | Link state, CCCDs, MTU, link-parameter request and negotiated values, last disconnect and time since the last write, connection/result/E-stop/foreign/advertising counters |
 | `TELEMETRY` | Frames by reason, notify and encode failures, coalesced ticks, gap extremes and the largest periodic deviation of the window (#156 I11); the worst gap since boot and the uptime it ended at (`gap_worst_us`, `gap_worst_at_ms`); host tick latency for the window and since boot (`host_tick_max_us`, `host_tick_worst_us`, #315); battery quality and availability, `velocity=unknown` |
 | `TASK` | For `mr_safety`, `mr_control` and `mr_telemetry`: steps, overruns, wake lateness against the tick grid (I6) and step wall time (window maximum and worst since boot). For every task including `nimble_host` and `loopTask`: least free stack (B16) |
-| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water; serial drain passes that found lines waiting and wrote none, the longest such stall and the longest single drain call (`serial_blocked_passes`, `serial_stall_worst_ms`, `serial_drain_worst_us`, #315) |
+| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water; serial drain passes that found lines waiting and wrote none because serial took nothing (the log rate limit alone does not count), the longest such stall and the longest single drain call (`serial_blocked_passes`, `serial_stall_worst_ms`, `serial_drain_worst_us`, #315) |
 
 Counters are 32-bit and wrap. Window maxima reset at each report. Step times are wall time,
 including preemption by higher-priority tasks.
@@ -422,7 +422,9 @@ reruns). It passes under the whole-pause rule on a native Linux host (2026-12-15
     script now logs the start and end gaps of every pause.
   - C13 also fails when the write load does not run for the whole pause. The script stops
     writing after the first failed write, so before this change steady telemetry with no
-    successful write passed. The predicate and the write loop have host-only tests in
+    successful write passed. It also fails when a write takes 0.3 s or more, or when fewer
+    than half of one write per 0.1 s are sent (150 in a 30 s pause), so one blocked write
+    cannot pass as a load. The 2026-12-15 run meets both (297 writes, slowest 6 ms). The predicate and the write loop have host-only tests in
     `.github/scripts/tests/test_gatt_conformance_c13.py`.
 - **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
   not reproduce. The robot published every frame on time throughout the pause, and the BLE
