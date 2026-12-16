@@ -18,7 +18,9 @@
 // PlatformIO image (CODECELL_PROVISIONAL_BATTERY) uses it; the default image reports unknown
 // and never reads the ADC (src/main.cpp). These values are therefore bench
 // bring-up bounds, NOT the multimeter-verified evidence that BatteryMonitor.hpp describes;
-// the paired API-versus-meter samples of the hardware record (#154/#238) are still open.
+// the paired API-versus-meter samples of the hardware record (#154/#238) are still open. The
+// operator reports a matching multimeter check (2026-12-16, values not recorded; see
+// docs/testing/firmware-functions-309-record.md), and the production build ships this image.
 // - Low thresholds: CodeCell 2.0.4 `MIN_BATTERY_VOLTAGE` (3350 mV) to enter, with 100 mV
 //   of hysteresis to leave. The flag is informational: neither the firmware nor the desktop
 //   takes a protective action on it.

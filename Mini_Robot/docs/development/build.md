@@ -100,13 +100,15 @@ but are not blocked.
 ### CMake presets
 
 [CMakePresets.json](../../CMakePresets.json) provides Debug presets, each building
-into `build/<preset>`. Tests are enabled except in the GUI-only `desktop` preset.
+into `build/<preset>`. Tests are enabled except in the GUI-only `desktop` and
+`production` presets. `production` is the one Release preset for every host.
 Platform presets are filtered by
 host, so `cmake --list-presets` shows only those for the current OS and `core`.
 
 | Preset | Host | Compiler | Targets |
 | --- | --- | --- | --- |
 | `desktop` | any | Native default toolchain | Explicit desktop/replay ON, tests OFF; build preset selects only `micro_robot_desktop` |
+| `production` | any | Native default toolchain | Release; desktop, BLE, replay, vision, calibration and marker tools ON; tests and firmware targets OFF; build preset selects `micro_robot_desktop` and `micro_robot_print_markers`. `tools/build-production.sh` also builds the C6 `battery-bench` firmware image (production runtime with battery telemetry) |
 | `macos` | macOS | `clang++` (Apple Clang) | Default options (desktop and replay ON) |
 | `linux-gcc` | Linux | `g++` | Default options |
 | `linux-clang` | Linux | `clang++` | Default options |

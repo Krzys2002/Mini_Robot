@@ -201,8 +201,11 @@ outside the drive's profile gate and may deep-sleep or restart the board. The im
 
 The operator approved publishing these on the bench (2026-11-20). They are **not** the
 reference-meter evidence the [hardware record](../testing/codecell-c6-hardware-154.md) asks
-for: the conversion has not been compared with a multimeter at the battery leads (#238), the
-and the pack's protection is unresolved.
+for. The operator reports that the published voltage matched a multimeter at the battery
+leads (2026-12-16, [#309 record](../testing/firmware-functions-309-record.md)), but the paired
+values and meter uncertainty were not recorded; the `batteryLow` transition is not checked
+and the pack's protection is unresolved. The production build (`tools/build-production.sh`)
+ships this image.
 `batteryLow` is informational: neither the firmware nor the desktop acts on it, and the
 firmware has no low-battery protection. With USB connected the battery node reads the USB
 rail (about 4.42 V on the bench), above the plausible range, so the image reports `unknown`

@@ -61,6 +61,8 @@ endif()
 # concrete backend.
 micro_robot_check_platform_boundaries("${PROJECT_SOURCE_DIR}/src")
 
+# No CDash server: keep BUILD_TESTING but skip the Continuous/Nightly/Experimental targets.
+set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
 include(CTest)
 if(BUILD_TESTING)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MicroRobotGoogleTest.cmake")

@@ -135,7 +135,14 @@ sampling after the wake with one ADC warm-up conversion in `setup()`, and an ADC
   C13 paused-reader case (C13 stall tracked separately in #315);
 - the BLE-only `--battery-present` pass on the `battery-bench` image (LiPo only, USB
   unplugged): plausible voltage in every frame, consistent `batteryLow`, B10 periodic spacing;
-- a meter comparison of the conversion and the `batteryLow` transition (#238).
+- a recorded meter comparison of the `batteryLow` transition (#238).
+
+**Meter comparison (operator-reported, 2026-12-16).** The operator compared the app's battery
+voltage with a multimeter at the battery leads (LiPo only) and reports that they matched. The
+paired readings, meter model and uncertainty were not recorded here, so this is an
+operator attestation rather than retained evidence. On the strength of it the production
+build (`tools/build-production.sh`) ships the `battery-bench` image. The evidence constants
+stay named provisional until paired values are recorded.
 
 ## Operator steps for the physical rows
 
