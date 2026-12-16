@@ -3,6 +3,7 @@
 #include "app/RobotManager.hpp"
 #include "calibration/WorkspaceCalibration.hpp"
 #include "camera/ICameraSource.hpp"
+#include "control/VelocityLimits.hpp"
 #include "infrastructure/configuration/ApplicationConfig.hpp"
 #include "infrastructure/logging/Logger.hpp"
 #include "transport/IRobotDiscovery.hpp"
@@ -49,6 +50,8 @@ public:
     void initialize(Timestamp now);
     [[nodiscard]] PoseUpdateResult applyPose(RobotId id, const Pose2D& pose, Timestamp at);
     void refreshWorld();
+    [[nodiscard]] WorldSnapshot worldSnapshot() const { return world_.snapshot(); }
+    [[nodiscard]] TrackingInfo worldTracking(RobotId id, Timestamp now) const { return world_.tracking(id, now); }
     // Measured table dimensions only; this never implies a calibrated camera.
     void setWorkspaceBounds(std::optional<WorkspaceBounds> bounds);
     // Presentation/metric-bounds activation from the workspace calibration service.
@@ -72,6 +75,9 @@ public:
     void setRobotScanState(bool scanning);
     [[nodiscard]] RobotId selectedRobot() const noexcept { return robotId_; }
     [[nodiscard]] ManualControlConfig manualControlConfig() const noexcept { return manualConfig_; }
+    // Effective velocity ceilings for the selected robot's current session (#336): the
+    // configured limits bounded by the robot's advertised Robot Info limits.
+    [[nodiscard]] ResolvedVelocityLimits velocityLimits() const;
     [[nodiscard]] bool externalControlPermitted() const;
     void setExternalControlActive(bool active);
 
@@ -85,6 +91,7 @@ public slots:
     void clearEmergencyStop();
     void startCamera();
     void stopCamera();
+    void setManualCameraExposure(bool enabled);
     void connectRobot();
     void disconnectRobot();
     // Composition code must drain backend stop/disconnect events before destruction.
@@ -98,12 +105,15 @@ signals:
     void robotActionsChanged(bool canConnect, bool canDisconnect, bool canDrive,
                              bool canStop, bool canEmergencyStop);
     void manualStatusChanged(const QString& description);
+    // Effective manual ceilings changed with the selected robot's session (#336).
+    void velocityLimitsChanged(double maximumLinearMetersPerSecond, double maximumAngularRadiansPerSecond);
     void emergencyClearAvailable(bool available);
     void applicationStatusChanged(const QString& status);
     // Present is false when no source is selected; description names the source.
     void activeCameraChanged(const QString& description, bool present);
     // Availability includes pending requests, source replacement, and shutdown.
     void cameraActionsChanged(bool canStart, bool canStop);
+    void cameraExposureChanged(CameraExposureState state, bool canChange);
     void cameraStatusChanged(const QString& status, bool active);
     // Same-owner-thread consumers may retain immutable frames. No work queues here.
     void frameAvailable(FramePtr frame);
@@ -117,6 +127,8 @@ signals:
     void telemetryDescriptionChanged(const QString& description);
     void worldDescriptionChanged(const QString& description);
     void workspaceDescriptionChanged(const QString& description);
+    // After every workspace bounds/frame change, once WorldModel holds the final state.
+    void workspaceFrameChanged();
     void robotSessionsStopped(); // All managed sessions drained during shutdown.
     void errorOccurred(const QString& message);
 
@@ -130,11 +142,13 @@ private:
     [[nodiscard]] bool selectedAmbiguous() const;
     void publishActiveCamera();
     void publishCameraActions();
+    void publishCameraExposure();
     void requestCameraStop();
     void applyCameraReplacement();
     void receiveFrame(FramePtr frame);
     void receiveCameraState(CameraState state);
     void receiveConnectionState(RobotId id, ConnectionState state);
+    void publishVelocityLimits(RobotId id, ConnectionState state);
     void receiveTelemetry(const RobotTelemetry& telemetry);
     [[nodiscard]] double elapsedSeconds(Timestamp at) const;
 

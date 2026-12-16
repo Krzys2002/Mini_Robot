@@ -123,6 +123,56 @@ TEST(LogRingTest, ACongestedOrAbsentHostNeverBlocksAndOnlyDropsCountedLines)
     EXPECT_EQ(drainLog(ring, budget, sink, 200s), 64U);
 }
 
+TEST(SerialDrainMonitorTest, MeasuresTheLongestRunWithoutProgressAndTheLongestCall)
+{
+    // #315: the host stops reading for 30 s while lines keep waiting, then reads again.
+    SerialDrainMonitor monitor;
+    monitor.record(0ms, 1ms, false);  // Nothing waiting, or bytes written: not blocked.
+    monitor.record(100ms, 101ms, false);
+    for (int i = 0; i < 300; ++i) {
+        const Instant start{1s + std::chrono::milliseconds{100 * i}};
+        monitor.record(start, start + 200us, true);
+    }
+    monitor.record(31s, 31s + 3ms, false);  // Progress ends the stall; the longest call so far.
+    monitor.record(32s, 32s + 100us, true);  // A new, short stall does not replace the worst.
+    const auto& stats = monitor.stats();
+    EXPECT_EQ(stats.blockedPasses, 301U);
+    EXPECT_EQ(stats.stallWorstMs, 29'900U);  // From the first blocked pass to the end of the last.
+    EXPECT_EQ(stats.drainWorstUs, 3'000U);
+}
+
+TEST(LogRingTest, ReportsABlockedSinkButNotASpentBudget)
+{
+    // #315: only a sink that takes nothing may count as a serial stall.
+    LogRing ring;
+    ByteBudget budget{2048, 2048};
+    FakeSink sink;
+    bool blocked = true;
+
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // Nothing waiting.
+    EXPECT_FALSE(blocked);
+
+    ASSERT_TRUE(ring.push("RUNTIME state=Idle"));
+    budget.spend(budget.available(1s));
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // Rate limit only.
+    EXPECT_FALSE(blocked);
+
+    sink.room = 0;
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // No room, budget also spent.
+    EXPECT_TRUE(blocked);
+    EXPECT_EQ(drainLog(ring, budget, sink, 2s, &blocked), 0U);  // No room.
+    EXPECT_TRUE(blocked);
+
+    sink.room = 64;
+    sink.takeAtMost = 0;  // Room offered, nothing taken.
+    EXPECT_EQ(drainLog(ring, budget, sink, 3s, &blocked), 0U);
+    EXPECT_TRUE(blocked);
+
+    sink.takeAtMost = 4;  // A partial write is progress.
+    EXPECT_EQ(drainLog(ring, budget, sink, 4s, &blocked), 4U);
+    EXPECT_FALSE(blocked);
+}
+
 TEST(LogRingTest, DrainedAverageStaysWithinTheB13Budget)
 {
     LogRing ring;
@@ -229,13 +279,17 @@ TEST(StatusReportTest, EveryLineFitsWithWorstCaseValuesAndCarriesOnlyItsKeys)
     telemetry.ticksCoalesced = kMax32;
     telemetry.counters.counts.fill(kMax32);
     telemetry.window = {kMax32, kMax32, kMax32};
+    telemetry.worstGap = {kMax32, kMax32};
+    telemetry.hostTickMaxUs = kMax32;
+    telemetry.hostTickWorstUs = kMax32;
     telemetry.battery = {telemetry::BatteryQuality::NotValidated, 65534, true};
     telemetry.batteryRawMillivolts = 65535;
     telemetry.batteryReadFailures = kMax32;
     const std::set<std::string> telemetryKeys{
         "session",  "period_ms",          "task",          "ticks",           "not_ready",      "coalesced",
         "sent",     "session_start",      "state_change",  "periodic",        "notify_failures", "encode_failures",
-        "gap_min_us", "gap_max_us",       "periodic_dev_max_us", "battery_mv", "battery_quality", "battery_low",
+        "gap_min_us", "gap_max_us",       "periodic_dev_max_us", "gap_worst_us", "gap_worst_at_ms",
+        "host_tick_max_us", "host_tick_worst_us", "battery_mv", "battery_quality", "battery_low",
         "battery_sensor", "battery_raw_mv", "battery_read_failures", "velocity"};
     expectBoundedWithKeys(telemetryLine(telemetry), "TELEMETRY", telemetryKeys);
     expectBoundedWithKeys(telemetryLine(TelemetryReport{}), "TELEMETRY", telemetryKeys);
@@ -248,9 +302,11 @@ TEST(StatusReportTest, EveryLineFitsWithWorstCaseValuesAndCarriesOnlyItsKeys)
     expectBoundedWithKeys(taskLine(TaskReport{}), "TASK", taskKeys);
 
     LogStats log{kMax32, kMax32, kMax32, kMax32, LogRing::kCapacity};
-    expectBoundedWithKeys(resourcesLine({0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU}, log), "RESOURCES",
+    expectBoundedWithKeys(resourcesLine({0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU}, log, {kMax32, kMax32, kMax32}),
+                          "RESOURCES",
                           {"heap_free", "heap_min_free", "heap_largest", "log_lines", "log_dropped_lines",
-                           "log_dropped_bytes", "log_written", "log_high_water", "log_capacity"});
+                           "log_dropped_bytes", "log_written", "log_high_water", "log_capacity",
+                           "serial_blocked_passes", "serial_stall_worst_ms", "serial_drain_worst_us"});
 
     const auto identity = identityLine({kMax32, {255, 255, 255}, "0123456789abcdef", "power_glitch", kMax32, kMax32});
     expectBoundedWithKeys(identity, "IDENTITY", {"robot_id", "firmware", "build", "profile", "reset", "session", "uptime_ms"});
@@ -262,7 +318,8 @@ TEST(StatusReportTest, UnknownValuesAreSpelledOutNotInvented)
 {
     const auto t = telemetryLine(TelemetryReport{});
     for (const char* field : {"battery_mv=unknown", "battery_quality=not_validated", "battery_low=0", "battery_sensor=none",
-                              "battery_raw_mv=none", "velocity=unknown", "gap_max_us=none", "task=stopped"})
+                              "battery_raw_mv=none", "velocity=unknown", "gap_max_us=none", "gap_worst_us=none",
+                              "host_tick_max_us=none", "host_tick_worst_us=none", "task=stopped"})
         EXPECT_NE(t.view().find(field), std::string::npos) << field;
     EXPECT_NE(identityLine({}).view().find("robot_id=none"), std::string::npos);
     EXPECT_NE(runtimeLine({}).view().find("robot_id=none"), std::string::npos);

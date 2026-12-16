@@ -9,19 +9,48 @@ owns target and control decisions.
 ## Operation and motion ownership
 
 Select/connect the robot with the existing selector and start calibrated camera
-tracking. Apply target X/Y in metres and heading in radians, then explicitly
-Start visual control. A click on the matched calibrated preview sets metric X/Y
-and uses the heading field. Targets must be finite and inside the active metric
+tracking. Apply target X/Y in metres and heading in radians, then select **Start
+visual control**. Each target field takes a number and shows its unit alongside
+the field. The editor normalizes the number when you leave the field or apply
+the target. A click on the matched calibrated preview sets metric X/Y and uses
+the heading field. Targets must be finite and inside the active metric
 workspace with a frame identity. The panel shows actual filtered pose, target,
 position error, heading error, tracking state/age and operational state. Target
 edits are disabled while running. Launch, target editing, fresh data, reconnect
 and E-stop clear all require an explicit Start before motion can resume.
 
-Live visual command submission is enabled for simulation only. In BLE mode the
-target panel remains visible but Start is disabled until physical acceptance
-gates are complete; this boundary is enforced in the controller and cannot be
-overridden by application tuning. Manual BLE control retains its separate
-limits and acceptance requirements.
+The command readout shows the latest control cycle's linear and angular output,
+bounded velocity request, and velocity and Stop submission results.
+Request numbers are desktop command
+sequences. A submitted request still has unconfirmed delivery. Pause records a new cycle with the Stop result, so the velocity request ID from the previous cycle disappears.
+
+Simulation enables live visual command submission by default. After physical
+validation for a particular robot, launch a supervised BLE session with
+`micro_robot_desktop --ble --ble-visual-control <robot-id>`. The opt-in lasts
+for that process. Start requires the named robot and its advertised Robot Info
+velocity limits in addition to the normal readiness checks. A plain `--ble`
+launch disables visual motion. Manual BLE control retains its separate limits
+and acceptance requirements.
+
+Add `--ble-visual-linear-minimum` to enable a 0.06 m/s forward minimum in
+point and path runs. Near a goal, short forward moves alternate with zero
+velocity and a new camera observation. While following a curve, the policy
+scales forward and turn requests together within the configured velocity caps.
+
+Add `--ble-visual-angular-minimum` to enable a 2.5 rad/s minimum for coarse
+in-place turns. Precise bearing and final-heading corrections can request
+smaller turns and wait for a new pose captured while settling. At bench path
+waypoints the robot instead keeps turning in place until its bearing is close
+enough for the next forward move, then waits for a settled pose before moving
+forward. Bench arrival
+requires distinct observations after the settling interval. Precision moves
+use a shorter command validity, limited to 70 ms at the usual 50 ms loop period.
+The run export records the active minimums, the policy requests and the
+bounded speeds submitted by the control loop.
+
+CLion's **Micro Robot Desktop (Robot 9 Bench)** run configuration uses both
+minimums with the [bench settings](../../config/robot-9-visual-bench.ini). Enable
+BLE in the Debug CMake profile with `-DMICRO_ROBOT_BUILD_BLE=ON`.
 
 Start requires fresh accepted measurement provenance matching the authoritative
 robot timestamp/frame and current source, plus normal ready session gates.
@@ -44,10 +73,17 @@ an explicit restart. Cancel clears the target and submits a Stop attempt if a
 run is active. You can cancel a paused target. The always-visible robot panel
 provides the global E-stop action.
 
+Select **Undistorted preview** when compatible camera intrinsics are available.
+Lens correction uses the original camera matrix and resolution, with a remap
+reused across frames with the same lens geometry. Marker overlays
+and the yellow **Target** marker follow the displayed image. The target marker
+represents the applied goal and stays in position when zooming or switching
+preview modes. The detector and tracker keep using their existing inputs.
+
 The preview and click handling share the aspect-fit viewport and pixel-centre
-convention. The injected `OpenCvCalibrationUndistorter` uses the active
-intrinsics to undistort the selected pixel before the workspace homography
-projects it into metres. Clicks in the letterbox margins are ignored. A click
+convention. The workspace homography uses undistorted pixels. Raw image picks
+are corrected first, and picks on the undistorted preview go directly to the
+homography. Clicks in the letterbox margins and unmapped border are ignored. A click
 requires a current preview with the active camera, resolution and calibration
 revision, a matching WorldModel frame and a point-undistortion adapter. The
 preview must meet the control freshness limit and be at least as recent as any
@@ -64,9 +100,16 @@ only for a fresh preview matching the active camera, resolution, calibration
 revision and workspace, with a registered selected robot and both image mapping
 adapters installed. Each accepted click then uses the same guards as goal
 mapping and stores only a `WorldPoint2D` in metres in the Qt-free `MetricPath`
-model. Points outside the calibrated travel bounds are rejected. Aspect-fit
-resizes and widget scaling change only the view, never the stored path. The
-preview instruction explains waypoint clicks while path editing is active.
+model. Points outside the calibrated travel bounds are rejected. Drag with the
+left mouse button to sketch a continuous stroke. On release the editor smooths
+the interior samples, keeps the endpoints and drops interior waypoints that are
+less than 2 cm from the previous waypoint or the endpoint. Leaving the valid
+preview or travel bounds ends the stroke at its last valid sample.
+
+The embedded preview fills the available width. Its height follows the current
+frame's aspect ratio as the window is resized or the camera format changes.
+Select **Full screen** to enlarge the same preview and path controls, then press
+**Esc** or select **Exit full screen** to return. The path coordinates stay in metres.
 
 When editing an existing path in the same scope, **Draw path** starts from a copy
 of the finished path. **Undo waypoint** removes the last draft point. **Clear
@@ -74,15 +117,37 @@ path** clears the draft during editing or removes the finished path while idle.
 **Finish path** captures the draft as the finished metric path, and **Cancel
 drawing** discards only the draft, preserving the finished path. Robot selection,
 camera source, resolution, workspace frame or calibration revision changes
-discard both paths. The derived raw-pixel overlay is recomputed only after path
-edits or scope changes and is hidden while preview metadata is invalid or stale.
+discard both paths. The pixel overlay is recomputed after path edits, preview
+mode changes or scope changes. It is hidden while preview metadata is invalid or stale.
 It uses the inverse workspace homography and injected OpenCV lens-distortion
-adapter. This feature edits and displays geometry only: it does not smooth,
-execute, persist across application restarts or issue motion commands.
+adapter. The drawing is kept for the current session.
+
+### Follow a finished path
+
+Select **Follow path** after finishing a drawing with at least two distinct
+waypoints. The robot approaches the first waypoint, then follows the path in
+drawing order using camera-based pose feedback and pure pursuit. The panel
+shows distance along the path and marks the current lookahead point in the
+preview. The controller aims up to 6 cm ahead by default and shortens its lookahead on
+short drawings. At the final waypoint it stops within the configured position
+tolerance. The separate point-goal heading field applies to point control.
+
+Path following preserves the ratio of forward and turn speed while moving.
+With the forward bench minimum enabled, the first waypoint hands off to
+pursuit within a capture radius bounded by 12 mm, a quarter of the lookahead,
+and a quarter of the first segment. The configured and advertised velocity
+caps and the usual tracking, session and Stop checks apply. **Pause** and **Cancel path** stop the active run and retain the drawing. Selecting **Follow path** again starts at the first waypoint. The
+simulation and supervised BLE launch rules above apply to both modes.
+
+The earlier `--ble-visual-linear-step` and `--ble-visual-angular-step` flags
+are aliases. The desktop forward minimum is 0.06 m/s when enabled. The offline
+tuner's reference configuration uses a 0.10 m/s minimum. A drawing at or below
+position tolerance is rejected. Eight seconds without measurable path progress
+ends the run with zero and Stop. Start again explicitly after resolving the stall.
 
 The panel retains its original constructor and `presentPreview` entry point.
 Automation can identify controls by `pathEditorBegin`, `pathEditorUndo`,
-`pathEditorClear`, `pathEditorFinish` and `pathEditorCancel`.
+`pathEditorClear`, `pathEditorFinish`, `pathEditorCancel` and `followVisualPath`.
 
 The core loop rechecks age/session/E-stop/fault/frame gates before calculation
 and submission. Timer and measurement-driven polls share its phase/deadline.
@@ -99,12 +164,32 @@ Manager safety faults and E-stop remain controlled by their existing manager
 recovery path. When the selected robot changes, the old loop is stopped and
 discarded so its paused/fault state cannot label the new robot.
 
+## Tune the controller
+
+Open **Controller tuning** in the visual control panel. Pause the run before
+editing. Use **Apply tuning** to set the values for the next explicit Start or
+Follow path. The current drawing and target stay available. **Restore startup
+values** restores the values loaded for this process.
+
+| Setting | Effect |
+| --- | --- |
+| Forward gain | Forward speed response to distance error |
+| Bearing gain | Turn response to bearing error during point approaches and in-place path turns |
+| Final heading gain | Turn response during final heading alignment for a point goal |
+| Turn-in-place angle | Bearing error in degrees above which the robot rotates with zero forward speed |
+| Path lookahead | Distance ahead on the sketch used to steer |
+| Forward and turn speed caps | Additional visual-control limits bounded by the launch and advertised limits. Blank uses those limits. |
+| Bench minimums | Available when enabled at launch. Enter zero to disable the selected minimum for the next run. |
+
+Tuning is kept for the current desktop session. Run exports record the gains,
+effective velocity caps, applicable bench minimums and effective path lookahead.
+
 ## Composition, settings and teardown
 
 `main.cpp` constructs the [goal policy](goal-point-controller.md),
 [scheduler](supervisory-control.md), accepted-measurement bridge and panel.
-Simulation and `--ble` use the same RobotManager path, but only simulation enables
-live visual command submission. The post-ingestion
+Simulation and supervised BLE visual runs use the same RobotManager path.
+The post-ingestion
 connection uses visual control as its QObject context, preventing late vision
 shutdown callbacks from accessing a destroyed consumer.
 

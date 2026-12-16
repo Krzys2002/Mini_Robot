@@ -1,5 +1,7 @@
 #include "ui/CalibrationWizard.hpp"
-#include "ui/WorkspaceCalibrationDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
+#include "ui/CalibrationForm.hpp"
+#include "ui/ProfileFileDialog.hpp"
 #include "app/CalibrationController.hpp"
 
 #include <QComboBox>
@@ -8,7 +10,6 @@
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QToolButton>
-#include <QImage>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
@@ -17,61 +18,47 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <memory>
 #include <numbers>
 
 namespace micro_robot {
-class CalibrationPreview final : public QWidget {
+class CalibrationPreview final : public CameraImageView {
 public:
-    using QWidget::QWidget;
-    void present(FramePtr frame, std::vector<ImageCorner> corners, bool accepted, bool approximate)
+    explicit CalibrationPreview(QWidget* parent) : CameraImageView(parent)
     {
-        frame_ = std::move(frame);
-        corners_ = std::move(corners);
+        setObjectName(QStringLiteral("calibrationPreview"));
+        setMinimumSize(400, 260);
+        setEmptyMessage(QStringLiteral("Waiting for camera frames"));
+    }
+
+    void present(FramePtr frame, const std::vector<ImageCorner>& corners, bool accepted, bool approximate)
+    {
+        corners_ = corners;
         accepted_ = accepted;
         approximate_ = approximate;
-        // QWidget coalesces updates. It holds one newest preview, never a frame queue.
+        setFrame(std::move(frame));
         update();
     }
+
 protected:
-    void paintEvent(QPaintEvent*) override
+    void paintImageOverlay(QPainter& painter) override
     {
-        QPainter painter(this);
-        painter.fillRect(rect(), Qt::black);
-        if (!frame_) {
-            painter.setPen(Qt::white);
-            painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("Waiting for camera frames"));
-            return;
-        }
-        QImage::Format format = QImage::Format_Grayscale8;
-        if (frame_->pixelFormat == PixelFormat::Rgb8) format = QImage::Format_RGB888;
-        if (frame_->pixelFormat == PixelFormat::Rgba8) format = QImage::Format_RGBA8888;
-        const QImage image(reinterpret_cast<const uchar*>(frame_->pixels->data()),
-            static_cast<int>(frame_->width), static_cast<int>(frame_->height),
-            static_cast<qsizetype>(frame_->strideBytes), format);
-        const QSize fitted = image.size().scaled(size(), Qt::KeepAspectRatio);
-        const QRect bounds{QPoint{(width() - fitted.width()) / 2, (height() - fitted.height()) / 2}, fitted};
-        painter.drawImage(bounds, image);
         painter.setPen(QPen(approximate_ ? Qt::cyan : accepted_ ? Qt::green : Qt::red, 2));
-        const auto map = [&](const ImageCorner& p) {
-            return QPointF{bounds.x() + (p.u + 0.5) * bounds.width() / frame_->width,
-                           bounds.y() + (p.v + 0.5) * bounds.height() / frame_->height};
-        };
-        for (const auto& p : corners_) painter.drawEllipse(map(p), 3, 3);
+        for (const auto& point : corners_) paintCameraPoint(painter, imageToView(point), 3);
         if (!corners_.empty()) {
             painter.setPen(QPen(Qt::yellow, 2));
-            painter.drawEllipse(map(corners_.front()), 6, 6);
-            painter.drawText(map(corners_.front()) + QPointF{8, -8}, QStringLiteral("first corner"));
+            paintCameraPoint(painter, imageToView(corners_.front()), 6, QStringLiteral("first corner"), {8, -8});
         }
     }
+
 private:
-    FramePtr frame_;
     std::vector<ImageCorner> corners_;
     bool accepted_{};
     bool approximate_{};
 };
 
-CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget* parent)
-    : QDialog(parent), controller_(controller)
+CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget* parent, bool previewOnly)
+    : QDialog(parent), previewOnly_(previewOnly), controller_(controller)
 {
     setWindowTitle(QStringLiteral("Intrinsic camera calibration"));
     resize(900, 740);
@@ -143,9 +130,14 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     guidance_->setWordWrap(true);
     guidance_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(guidance_);
-    preview_ = new CalibrationPreview(this);
-    preview_->setObjectName(QStringLiteral("calibrationPreview"));
-    preview_->setMinimumSize(400, 260);
+    preview_ = new CalibrationPreview(content);
+    auto* imageTools = new QHBoxLayout;
+    imageTools->addWidget(preview_->createControls(content), 1);
+    undistorted_ = new CameraFrameModeControl(content);
+    undistorted_->setObjectName(QStringLiteral("calibrationUndistorted"));
+    undistorted_->setToolTip(QStringLiteral("For preview. Capture uses original pixels. Black borders are expected. Corner overlays follow the displayed image."));
+    imageTools->addWidget(undistorted_);
+    layout->addLayout(imageTools);
     layout->addWidget(preview_, 1);
     message_ = new QLabel(this);
     message_->setObjectName(QStringLiteral("calibrationMessage"));
@@ -175,19 +167,40 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     profileStatus_->setTextFormat(Qt::PlainText);
     layout->addWidget(profileStatus_);
     auto* profiles = new QGridLayout;
-    saveProfile_ = new QPushButton(QStringLiteral("Save profile"), this);
+    saveProfile_ = new QPushButton(QStringLiteral("Save to app library"), this);
     saveProfile_->setObjectName(QStringLiteral("calibrationSaveProfile"));
     profiles->addWidget(saveProfile_, 0, 0);
-    reloadProfile_ = new QPushButton(QStringLiteral("Reload saved profile"), this);
+    reloadProfile_ = new QPushButton(QStringLiteral("Load from app library"), this);
     reloadProfile_->setObjectName(QStringLiteral("calibrationReloadProfile"));
     profiles->addWidget(reloadProfile_, 0, 1);
-    undistorted_ = new QCheckBox(QStringLiteral("Undistorted preview"), this);
-    undistorted_->setObjectName(QStringLiteral("calibrationUndistorted"));
-    undistorted_->setToolTip(QStringLiteral("Verification only; captures use original pixels. Black borders are expected. Corner overlays follow the selected pixel mode."));
-    profiles->addWidget(undistorted_, 1, 0, 1, 2);
+    saveFile_ = new QPushButton(QStringLiteral("Save profile as…"), this);
+    saveFile_->setObjectName(QStringLiteral("calibrationSaveFile"));
+    profiles->addWidget(saveFile_, 1, 0);
+    loadFile_ = new QPushButton(QStringLiteral("Load profile from file…"), this);
+    loadFile_->setObjectName(QStringLiteral("calibrationLoadFile"));
+    profiles->addWidget(loadFile_, 1, 1);
     layout->addLayout(profiles);
-    connect(saveProfile_, &QPushButton::clicked, &controller_, &CalibrationController::saveProfile);
-    connect(reloadProfile_, &QPushButton::clicked, &controller_, &CalibrationController::reloadProfile);
+    connect(saveProfile_, &QPushButton::clicked, this, [this] {
+        if (confirmCalibrationLoss(this, "Save camera profile", "Saving may replace the profile stored for this camera and resolution."))
+            controller_.saveProfile();
+    });
+    connect(reloadProfile_, &QPushButton::clicked, this, [this] {
+        if (controller_.profile() && !confirmCalibrationLoss(this, "Reload camera profile",
+                "Reloading replaces the accepted camera profile if a valid saved copy exists. A different optical model clears dependent calibrations.")) return;
+        controller_.reloadProfile();
+    });
+    connect(saveFile_, &QPushButton::clicked, this, [this] {
+        const auto file = chooseProfileFile(this, ProfileFileKind::Camera, QFileDialog::AcceptSave);
+        if (!file.isEmpty() && !controller_.pendingResult()) controller_.saveProfile(file);
+    });
+    connect(loadFile_, &QPushButton::clicked, this, [this] {
+        const auto file = chooseProfileFile(this, ProfileFileKind::Camera, QFileDialog::AcceptOpen);
+        if (file.isEmpty() || controller_.pendingResult()) return;
+        if ((controller_.profile() || !controller_.session().views().empty()) &&
+            !confirmCalibrationLoss(this, "Load camera profile",
+                "A compatible profile from this file replaces the current calibration and capture review. A different optical model clears dependent calibrations.")) return;
+        controller_.reloadProfile(file);
+    });
     connect(undistorted_, &QCheckBox::toggled, &controller_, &CalibrationController::setUndistortedPreview);
     auto* overlayOptions = new QVBoxLayout;
     overlayOptions->addWidget(new QLabel(QStringLiteral("Live preview:"), this));
@@ -214,9 +227,9 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     review->addWidget(remove_, 1, 1);
     layout->addLayout(review);
     auto* actions = new QGridLayout;
-    auto* restart = new QPushButton(QStringLiteral("Start / restart capture"), this);
-    restart->setObjectName(QStringLiteral("calibrationRestart"));
-    actions->addWidget(restart, 0, 0);
+    restart_ = new QPushButton(QStringLiteral("Start / restart capture"), this);
+    restart_->setObjectName(QStringLiteral("calibrationRestart"));
+    actions->addWidget(restart_, 0, 0);
     capture_ = new QPushButton(QStringLiteral("Capture view"), this);
     capture_->setObjectName(QStringLiteral("calibrationCapture"));
     actions->addWidget(capture_, 0, 1);
@@ -225,12 +238,40 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     actions->addWidget(finish_, 1, 0);
     auto* close = new QPushButton(QStringLiteral("Cancel / close"), this);
     actions->addWidget(close, 1, 1);
+    next_ = new QPushButton(QStringLiteral("Accept and next"), this);
+    next_->setObjectName(QStringLiteral("cameraCalibrationNext"));
+    next_->hide();
+    actions->addWidget(next_, 2, 0, 1, 2);
     outer->addLayout(actions);
-    connect(restart, &QPushButton::clicked, &controller_, &CalibrationController::restart);
+    connect(next_, &QPushButton::clicked, this, [this] {
+        if (controller_.pendingResult()) {
+            if (controller_.profile() && !confirmCalibrationLoss(this, "Replace camera calibration",
+                    "Accepting this result replaces the current camera profile and may clear dependent calibration work.")) return;
+            controller_.acceptResult();
+        }
+        if (controller_.profile() && !controller_.pendingResult()) accept();
+    });
+    connect(restart_, &QPushButton::clicked, this, [this] {
+        if ((controller_.busy() || !controller_.session().views().empty()) &&
+            !confirmCalibrationLoss(this, "Restart capture", "Restarting discards captured views and the review result.")) return;
+        controller_.restart();
+    });
     connect(capture_, &QPushButton::clicked, &controller_, &CalibrationController::capture);
     connect(finish_, &QPushButton::clicked, &controller_, &CalibrationController::finish);
     connect(live, &QPushButton::clicked, &controller_, &CalibrationController::showLive);
-    connect(remove_, &QPushButton::clicked, this, [this] { controller_.removeView(views_->currentIndex()); });
+    connect(remove_, &QPushButton::clicked, this, [this] {
+        const auto row = static_cast<std::size_t>(views_->currentIndex());
+        const auto& session = controller_.session();
+        if (row >= session.views().size()) return;
+        const std::weak_ptr<const Frame> frame = session.views()[row].frame;
+        auto warning = QStringLiteral("This removes 1 captured view and clears its calculated review result.");
+        if (controller_.profile())
+            warning += QStringLiteral(" It also clears the current camera calibration and its dependent calibrations.");
+        if (!confirmCalibrationLoss(this, "Remove capture", warning)) return;
+        const auto selected = frame.lock();
+        if (selected && row < session.views().size() && session.views()[row].frame == selected)
+            controller_.removeView(static_cast<int>(row));
+    });
     connect(views_, &QComboBox::activated, &controller_, &CalibrationController::reviewView);
     connect(close, &QPushButton::clicked, this, &CalibrationWizard::reject);
     connect(&controller_, &CalibrationController::changed, this, &CalibrationWizard::refresh);
@@ -238,6 +279,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
         [this](FramePtr frame, const std::vector<ImageCorner>& corners, bool accepted, bool approximate) {
             preview_->present(std::move(frame), corners, accepted, approximate);
         });
+    for (auto* action : findChildren<QPushButton*>()) action->setAutoDefault(false);
     refresh();
 }
 void CalibrationWizard::refresh()
@@ -275,7 +317,9 @@ void CalibrationWizard::refresh()
     case CalibrationSuggestion::ReplaceView:
         next = QStringLiteral("View limit reached before diversity minimums. Remove a similar view, then capture a different position, size or in-plane angle."); break;
     }
-    guidance_->setText(QStringLiteral("Next capture: ") + next);
+    guidance_->setText(controller_.isStreaming() ? QStringLiteral("Next capture: ") + next
+        : QStringLiteral("Start the camera in the main window to begin calibration."));
+    restart_->setEnabled(controller_.isStreaming());
     const QSignalBlocker overlayBlocker(overlayMode_);
     overlayMode_->setCurrentIndex(static_cast<int>(controller_.livePreviewMode()));
     overlayMode_->setEnabled(!controller_.busy());
@@ -288,11 +332,14 @@ void CalibrationWizard::refresh()
             .arg(profile->rmsPixels, 0, 'f', 4);
     }
     profileStatus_->setText(profileText);
-    saveProfile_->setEnabled(controller_.canSaveProfile() && !controller_.busy());
-    reloadProfile_->setEnabled(controller_.canReloadProfile() && !controller_.busy());
-    undistorted_->setEnabled(controller_.canUndistort());
-    const QSignalBlocker previewBlocker(undistorted_);
-    undistorted_->setChecked(controller_.undistortedPreview());
+    saveProfile_->setEnabled(controller_.canSaveProfile() && !controller_.busy() && !controller_.pendingResult());
+    reloadProfile_->setEnabled(controller_.canReloadProfile() && !controller_.busy() && !controller_.pendingResult());
+    saveFile_->setEnabled(saveProfile_->isEnabled());
+    loadFile_->setEnabled(reloadProfile_->isEnabled());
+    next_->setEnabled(!controller_.busy() && !controller_.profileBusy()
+        && (controller_.profile() || controller_.pendingResult())
+        && (controller_.session().views().empty() || controller_.result()));
+    undistorted_->setModeState(controller_.canUndistort(), controller_.undistortedPreview());
     progress_->setText(QStringLiteral(
         "Views %1 / %2 minimum (%3 maximum) · Image regions %4 / %5\n"
         "Scale spread %6 / %7 · In-plane rotation %8° / %9°%10\n"
@@ -345,34 +392,44 @@ void CalibrationWizard::refresh()
         }
     }
 }
-void CalibrationWizard::bindWorkspaceCalibration(WorkspaceCalibrationController& controller)
+void CalibrationWizard::enableGuidedMode()
 {
-    auto* action = new QPushButton(QStringLiteral("Tabletop / workspace calibration…"), this);
-    action->setObjectName(QStringLiteral("openWorkspaceCalibration"));
-    qobject_cast<QVBoxLayout*>(layout())->insertWidget(1, action);
-    workspace_ = new WorkspaceCalibrationDialog(controller, this);
-    workspace_->setAttribute(Qt::WA_QuitOnClose, false);
-    connect(action, &QPushButton::clicked, workspace_, [dialog = workspace_] { dialog->show(); dialog->raise(); });
+    guided_ = true;
+    setWindowTitle(QStringLiteral("Camera calibration"));
+    if (!previewOnly_) controller_.requireResultAcceptance();
+    next_->show();
+    refresh();
 }
 CalibrationWizard::~CalibrationWizard()
 {
-    controller_.setLivePreviewActive(false);
+    if (!previewOnly_) controller_.setLivePreviewActive(false);
 }
 void CalibrationWizard::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
-    controller_.setLivePreviewActive(true);
+    if (!previewOnly_) controller_.setLivePreviewActive(true);
 }
 void CalibrationWizard::hideEvent(QHideEvent* event)
 {
-    controller_.setLivePreviewActive(false);
+    if (!previewOnly_) controller_.setLivePreviewActive(false);
     QDialog::hideEvent(event);
 }
 void CalibrationWizard::reject()
 {
-    if (workspace_) workspace_->close();
+    if (previewOnly_) {
+        QDialog::reject();
+        return;
+    }
+    const bool hasDraft = controller_.pendingResult() || controller_.busy()
+        || (!controller_.result() && !controller_.session().views().empty());
+    if (hasDraft && !confirmCalibrationLoss(this, "Discard camera capture",
+            "Closing discards the unfinished camera capture and review result.")) return;
     controller_.setUndistortedPreview(false);
-    if (controller_.session().state() != CalibrationCaptureState::Complete) controller_.cancel();
+    if (guided_) {
+        if (hasDraft || !controller_.result()) controller_.discardCapture();
+    } else if (controller_.session().state() != CalibrationCaptureState::Complete) {
+        controller_.cancel();
+    }
     QDialog::reject();
 }
 } // namespace micro_robot

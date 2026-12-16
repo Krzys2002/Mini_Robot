@@ -1,14 +1,17 @@
 #include "camera/V4l2CameraDeviceDiscovery.hpp"
 #include "camera/V4l2CameraSource.hpp"
+#include "camera/V4l2Exposure.hpp"
 
 #include <QEventLoop>
 #include <QThread>
 #include <QTimer>
 #include <gtest/gtest.h>
 
+#include <linux/videodev2.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +26,129 @@
 namespace {
 using namespace micro_robot;
 namespace fs = std::filesystem;
+
+class FakeExposureControls {
+public:
+    V4l2Exposure::Ioctl ioctl()
+    {
+        return [this](unsigned long request, void* argument) {
+            switch (request) {
+            case VIDIOC_QUERYCTRL: {
+                auto& control = *static_cast<v4l2_queryctrl*>(argument);
+                if (control.id == V4L2_CID_EXPOSURE_AUTO) {
+                    control.type = V4L2_CTRL_TYPE_MENU;
+                    control.default_value = V4L2_EXPOSURE_APERTURE_PRIORITY;
+                    return 0;
+                }
+                if (control.id == V4L2_CID_EXPOSURE_ABSOLUTE) {
+                    control.type = V4L2_CTRL_TYPE_INTEGER;
+                    control.minimum = 1;
+                    control.maximum = 1000;
+                    control.step = step;
+                    control.flags = V4L2_CTRL_FLAG_INACTIVE;
+                    return 0;
+                }
+                break;
+            }
+            case VIDIOC_QUERYMENU: {
+                const auto& item = *static_cast<const v4l2_querymenu*>(argument);
+                if (item.id == V4L2_CID_EXPOSURE_AUTO &&
+                    (item.index == V4L2_EXPOSURE_MANUAL ||
+                     (offersAutomatic && (item.index == V4L2_EXPOSURE_AUTO ||
+                                          item.index == V4L2_EXPOSURE_APERTURE_PRIORITY)))) return 0;
+                break;
+            }
+            case VIDIOC_G_CTRL: {
+                auto& control = *static_cast<v4l2_control*>(argument);
+                if (control.id == V4L2_CID_EXPOSURE_AUTO) {
+                    control.value = mode;
+                    return 0;
+                }
+                if (control.id == V4L2_CID_EXPOSURE_ABSOLUTE) {
+                    control.value = exposure;
+                    return 0;
+                }
+                break;
+            }
+            case VIDIOC_S_CTRL: {
+                const auto& control = *static_cast<const v4l2_control*>(argument);
+                if (control.id == V4L2_CID_EXPOSURE_AUTO &&
+                    (control.value == V4L2_EXPOSURE_MANUAL || !rejectAutomatic)) {
+                    mode = control.value;
+                    return 0;
+                }
+                if (control.id == V4L2_CID_EXPOSURE_ABSOLUTE && mode == V4L2_EXPOSURE_MANUAL) {
+                    exposure = control.value + (clampExposure ? 1 : 0);
+                    return 0;
+                }
+                break;
+            }
+            }
+            errno = EINVAL;
+            return -1;
+        };
+    }
+
+    int mode{V4L2_EXPOSURE_APERTURE_PRIORITY};
+    int exposure{200};
+    int step{1};
+    bool offersAutomatic{true};
+    bool rejectAutomatic{};
+    bool clampExposure{};
+};
+
+TEST(V4l2ExposureTest, AppliesExactShutterAndRestoresOriginalAutomaticMode)
+{
+    for (const int mode : {V4L2_EXPOSURE_AUTO, V4L2_EXPOSURE_APERTURE_PRIORITY}) {
+        FakeExposureControls controls;
+        controls.mode = mode;
+        V4l2Exposure exposure(controls.ioctl());
+        ASSERT_EQ(exposure.state(), CameraExposureState::Automatic);
+        EXPECT_TRUE(exposure.setManual(true).empty());
+        EXPECT_EQ(controls.mode, V4L2_EXPOSURE_MANUAL);
+        EXPECT_EQ(controls.exposure, 156);
+        EXPECT_EQ(exposure.state(), CameraExposureState::Manual);
+        EXPECT_TRUE(exposure.setManual(false).empty());
+        EXPECT_EQ(controls.mode, mode);
+        EXPECT_EQ(exposure.state(), CameraExposureState::Automatic);
+    }
+}
+
+TEST(V4l2ExposureTest, RequiresExactShutterAndAnAutomaticMode)
+{
+    FakeExposureControls controls;
+    controls.step = 2;
+    EXPECT_EQ(V4l2Exposure(controls.ioctl()).state(), CameraExposureState::Unsupported);
+    controls.step = 1;
+    controls.offersAutomatic = false;
+    EXPECT_EQ(V4l2Exposure(controls.ioctl()).state(), CameraExposureState::Unsupported);
+    EXPECT_EQ(controls.mode, V4L2_EXPOSURE_APERTURE_PRIORITY);
+}
+
+TEST(V4l2ExposureTest, RestoresAutomaticIfReadbackDiffers)
+{
+    FakeExposureControls controls;
+    controls.clampExposure = true;
+    V4l2Exposure exposure(controls.ioctl());
+    EXPECT_FALSE(exposure.setManual(true).empty());
+    EXPECT_EQ(exposure.state(), CameraExposureState::Automatic);
+    EXPECT_EQ(controls.mode, V4L2_EXPOSURE_APERTURE_PRIORITY);
+}
+
+TEST(V4l2ExposureTest, RetriesFailedRestoreWhenReleased)
+{
+    FakeExposureControls controls;
+    {
+        V4l2Exposure exposure(controls.ioctl());
+        ASSERT_TRUE(exposure.setManual(true).empty());
+        controls.rejectAutomatic = true;
+        EXPECT_FALSE(exposure.setManual(false).empty());
+        EXPECT_EQ(exposure.state(), CameraExposureState::Unknown);
+        EXPECT_EQ(controls.mode, V4L2_EXPOSURE_MANUAL);
+        controls.rejectAutomatic = false;
+    }
+    EXPECT_EQ(controls.mode, V4L2_EXPOSURE_APERTURE_PRIORITY);
+}
 
 // Runs the Qt event loop until the predicate holds or the deadline expires.
 bool waitUntil(const std::function<bool()>& done, std::chrono::milliseconds limit = std::chrono::seconds{5})

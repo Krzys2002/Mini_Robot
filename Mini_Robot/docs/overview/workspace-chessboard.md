@@ -13,13 +13,13 @@ physical orientation from the image.
 1. Select compatible intrinsics, configure the signed workspace and complete the
    [four-corner/origin review](workspace.md). The workspace corners C1–C4 are
    distinct from the chessboard's logical inner-corner indices 0–53.
-2. Expand **Flat tabletop chessboard acquisition**. Use **Freeze next board frame**
+2. Open **Tabletop → Chessboard capture**. Use **Freeze board frame**
    to freeze a fresh undistorted image **while retaining the dataset**. Keep the
    camera, table, resolution and optics fixed; move only the board between
    placements. **Freeze / reset references** starts the original corner/recheck
    session and clears its displayed dataset, so use the placement-specific action
    for repeated board acquisition.
-3. Press **Detect exact frozen frame**. Only a complete detector result for that
+3. Press **Detect board**. Only a complete detector result for the
    exact immutable native-K image is reviewed. Held/live-tracked preview corners
    are never calibration observations. No frame history/raster is retained per
    placement; original pixel measurements and source sequence/steady-clock ticks
@@ -30,12 +30,13 @@ physical orientation from the image.
    rows is +90° or −90° from increasing columns. One point and spacing alone do not
    determine orientation. Confirm physical labels against the board, not screen
    positions.
-5. Alternatively, select an existing reference row, press **Use selected
-   reference**, enable **Measured offset from reference**, and enter measured
+5. Alternatively, select an existing point in **Tabletop transform**. Return
+   to **Chessboard capture**, press **Use selected reference**, enable
+   **Measured offset from reference**, and enter measured
    offsets in world X/Y. The record retains reference ID, its original coordinate
    snapshot, entered offset and resolved anchor. Correcting/removing that reference
    later does not silently move an already imported placement.
-6. Press **Review measured geometry**. The labelled board zoom is a presentation
+6. Press **Review geometry**. The labelled board zoom is a presentation
    crop only: coordinates remain full-resolution native undistorted pixels.
    Its red arrow indicates +columns, yellow +rows and magenta circle the anchor.
    Click a labelled corner or change the index to choose another anchor, then
@@ -52,12 +53,13 @@ physical orientation from the image.
    Imports exceeding a role/count limit are rejected atomically, never truncated.
 8. Repeat with another measured placement and a new placement freeze/detection.
    The stored placement anchor/orientation is not inferred from an earlier image.
-   Imported image/world values and roles remain editable in the reference table;
-   hover their provenance for original measurements and placement metadata.
-   Removing a reference updates its placement mask while retaining the original
-   detection. Corrections do not overwrite the original detector points or measured
-   placement parameters. Placement controls configure the next reviewed import;
-   existing imported rows are corrected directly in the table.
+   In **Tabletop transform**, each board detection has one group in **Reference
+   points**. Expand a group to edit image/world coordinates and roles. Hover
+   over a point for its original measurements and placement metadata.
+   Select one or more points, or select a detection to include all its points.
+   **Remove selected points** shows the total before you confirm. A point selected
+   both individually and as part of a group counts once. Removal updates the inclusion mask and preserves the recorded
+   detection, anchor and orientation. The accepted workspace corners are protected.
 9. **Calculate**, review fit/held-out residuals and explicitly **Activate**.
    **Verify checks** validates Check edits without refitting H. Batch validation,
    detection, solving and verification run on the serialized worker. Geometry

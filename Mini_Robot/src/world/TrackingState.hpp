@@ -6,6 +6,16 @@
 
 namespace micro_robot {
 enum class TrackingStatus { Unknown, Fresh, Stale, Lost };
+[[nodiscard]] constexpr const char* trackingStatusName(TrackingStatus status) noexcept
+{
+    switch (status) {
+    case TrackingStatus::Unknown: return "untracked";
+    case TrackingStatus::Fresh: return "fresh";
+    case TrackingStatus::Stale: return "stale";
+    case TrackingStatus::Lost: return "lost";
+    }
+    return "unknown tracking status";
+}
 // Fresh below staleAfter, stale from staleAfter until lostAfter, then lost.
 struct TrackingThresholds {
     Duration staleAfter;

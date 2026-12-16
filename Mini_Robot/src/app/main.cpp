@@ -7,6 +7,12 @@
 #include "app/WorkspaceCalibrationController.hpp"
 #include "calibration/OpenCvWorkspaceHomographySolver.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
+#include "app/ObstacleEditorController.hpp"
+#include "app/PlanningMapController.hpp"
+#include "app/ObstacleDetectionController.hpp"
+#include "app/RobotKeepOutController.hpp"
+#include "calibration/OpenCvCalibrationUndistorter.hpp"
+#include "world/QtObstacleMapStore.hpp"
 #include "app/VisionController.hpp"
 #include "tracking/MetricTracking.hpp"
 #include "vision/OpenCvMetricObservation.hpp"
@@ -43,9 +49,13 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace {
+
+constexpr micro_robot::LinearVelocityMinimum benchLinearVelocityMinimum{0.01, 0.06};
+constexpr double benchInPlaceAngularMinimumRadiansPerSecond = 2.5;
 
 std::filesystem::path toPath(const QString& path)
 {
@@ -82,6 +92,18 @@ int main(int argc, char* argv[])
     const QCommandLineOption bleOption{QStringLiteral("ble"),
         QStringLiteral("Use the BLE transport instead of simulation (requires BLE build).")};
     arguments.addOption(bleOption);
+    const QCommandLineOption bleVisualControlOption{QStringLiteral("ble-visual-control"),
+        QStringLiteral("Permit supervised visual control for one physically validated BLE robot."),
+        QStringLiteral("robot-id")};
+    arguments.addOption(bleVisualControlOption);
+    const QCommandLineOption bleVisualLinearMinimumOption{QStringList{QStringLiteral("ble-visual-linear-minimum"), QStringLiteral("ble-visual-linear-step")},
+        QStringLiteral("In a BLE visual bench session, use a %1 m/s forward minimum and short moves near goals.")
+            .arg(benchLinearVelocityMinimum.minimumMetersPerSecond)};
+    arguments.addOption(bleVisualLinearMinimumOption);
+    const QCommandLineOption bleVisualAngularMinimumOption{QStringList{QStringLiteral("ble-visual-angular-minimum"), QStringLiteral("ble-visual-angular-step")},
+        QStringLiteral("In a BLE visual bench session, use a %1 rad/s in-place turn minimum with slower precision corrections.")
+            .arg(benchInPlaceAngularMinimumRadiansPerSecond)};
+    arguments.addOption(bleVisualAngularMinimumOption);
     const QCommandLineOption exitAfterStartupOption{QStringLiteral("exit-after-startup"),
         QStringLiteral("Close the window once startup completes and exit through the normal "
                        "shutdown path (automated startup checks).")};
@@ -89,6 +111,23 @@ int main(int argc, char* argv[])
     arguments.process(application);
 
     using namespace micro_robot;
+    std::optional<RobotId> benchRobot;
+    if (arguments.isSet(bleVisualControlOption)) {
+        bool validRobotId = false;
+        const auto robotId = arguments.value(bleVisualControlOption).toUInt(&validRobotId);
+        if (!arguments.isSet(bleOption) || !validRobotId) {
+            std::cerr << "--ble-visual-control requires --ble and a valid robot ID.\n";
+            return 2;
+        }
+        benchRobot = RobotId{robotId};
+    }
+    const bool useBenchLinearMinimum = arguments.isSet(bleVisualLinearMinimumOption);
+    const bool useBenchAngularMinimum = arguments.isSet(bleVisualAngularMinimumOption);
+    if ((useBenchLinearMinimum || useBenchAngularMinimum) && !benchRobot) {
+        std::cerr << "BLE visual velocity minimums require --ble-visual-control <robot-id>.\n";
+        return 2;
+    }
+
     // Configuration is loaded once, before anything else, and its values are injected
     // below. Diagnostics are logged after the logger has been configured from it.
     const bool configRequested = arguments.isSet(configOption);
@@ -168,6 +207,9 @@ int main(int argc, char* argv[])
     CameraDiscovery cameraDiscovery;
     WorldModel world;
     const RobotId robotId = config.robot.id;
+    if (benchRobot && *benchRobot != robotId)
+        appLog.warning("Bench visual control is armed only for the opted-in robot. Select that robot before Start.",
+                       *benchRobot);
     RobotManager robots{*transport, world, logger.channel("robots")};
     DesktopController controller{robots, world, robotId, logger.channel("controller"), nullptr, config.manual};
     CameraSelectionController cameraSelection{cameraDiscovery, cameraFactory, controller,
@@ -198,6 +240,10 @@ int main(int argc, char* argv[])
     QObject::connect(&controller, &DesktopController::frameAvailable, &workspace, &WorkspaceCalibrationController::receiveFrame);
     VisionController vision{std::make_unique<OpenCvAprilTagDetector>(), logger.channel("vision")};
     vision.setMetricConverter(std::make_unique<OpenCvMetricObservationConverter>());
+    vision.setPreviewUndistorter(std::make_unique<OpenCvCalibrationUndistorter>());
+    QObject::connect(&calibration, &CalibrationController::changed, &vision, [&] {
+        vision.setPreviewCalibration(calibration.profile());
+    });
     QObject::connect(&workspace, &WorkspaceCalibrationController::profileChanged, &vision, [&] {
         vision.setWorkspaceCalibration(workspace.profile());
     });
@@ -210,8 +256,19 @@ int main(int argc, char* argv[])
     ControlTraceWriter controlTrace{logger.channel("visual-control"), controlRunDirectory};
     auto visualSettings = LiveVisualSettings::fromApplication(config);
     visualSettings.motionEnabled = simulation != nullptr;
-    if (!visualSettings.motionEnabled)
-        appLog.warning("Live visual motion is disabled for BLE until physical acceptance gates pass");
+    visualSettings.benchRobot = benchRobot;
+    if (useBenchLinearMinimum) {
+        visualSettings.loop.linearVelocityMinimum = benchLinearVelocityMinimum;
+        appLog.info("Operator enabled the bench linear velocity minimum", *benchRobot);
+    }
+    if (useBenchAngularMinimum) {
+        visualSettings.loop.inPlaceAngularMinimumRadiansPerSecond = benchInPlaceAngularMinimumRadiansPerSecond;
+        appLog.info("Operator enabled the bench angular velocity minimum for in-place turns", *benchRobot);
+    }
+    if (benchRobot)
+        appLog.info("Operator enabled supervised BLE visual control", *benchRobot);
+    else if (!visualSettings.motionEnabled)
+        appLog.warning("Live visual motion is disabled for BLE without explicit bench opt-in");
     LiveVisualController visualControl{controller, world, robots, visualSettings,
         {}, MonotonicClock::now, nullptr, &controlTrace};
     visualControl.setImagePointUndistorter(OpenCvCalibrationUndistorter::undistortPoint);
@@ -220,6 +277,8 @@ int main(int argc, char* argv[])
         MonotonicClock::now, [&visualControl](const MetricObservationBatchPtr& batch) { visualControl.receiveMeasurements(batch); });
     QObject::connect(&controller, &DesktopController::cameraInputChanged,
                      &vision, &VisionController::setInput);
+    QObject::connect(&controller, &DesktopController::calibrationInputChanged, &vision,
+        [&vision](const QString& identity, bool, bool) { vision.setCalibrationIdentity(identity); });
     QObject::connect(&controller, &DesktopController::frameAvailable,
                      &vision, &VisionController::receiveFrame);
     QObject::connect(&workspace,&WorkspaceCalibrationController::changed,&vision,[&] {
@@ -251,9 +310,74 @@ int main(int argc, char* argv[])
                 controller.setRobotScanState(false);
             });
     }
+    ObstacleEditorController obstacles{world, std::make_unique<QtObstacleMapStore>(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).filePath(QStringLiteral("obstacles")))};
+    QObject::connect(&controller, &DesktopController::workspaceFrameChanged,
+                     &obstacles, &ObstacleEditorController::syncWithWorld);
+    // Immutable planning maps (#91) follow the obstacles WorldModel holds; the
+    // editor reports every frame sync and applied edit through changed().
+    RobotFootprint footprint{Meters{config.robotFootprint.radiusMeters},
+                             Meters{config.robotFootprint.safetyMarginMeters}};
+    if (validateRobotFootprint(footprint)) {
+        appLog.warning("Configured robot footprint exceeds the planning limits; using the provisional defaults");
+        footprint = {Meters{kDefaultRobotRadiusMeters}, Meters{kDefaultRobotSafetyMarginMeters}};
+    }
+    PlanningMapController planningMaps{GridSpec{}, footprint};
+    QObject::connect(&obstacles, &ObstacleEditorController::changed, &planningMaps,
+                     [&planningMaps, &world] { planningMaps.update(world.obstacles()); });
+    planningMaps.update(world.obstacles());
+    // One robot body for masks and keep-outs (#320); its speed bound covers the
+    // manual limit.
+    bool speedRaised = false;
+    auto robotBody = robotBodyModel(config, &speedRaised);
+    if (speedRaised)
+        appLog.warning("robot_footprint.max_speed_m_per_s is below the manual linear limit; using the manual limit");
+    if (const auto error = validateRobotBodyModel(robotBody); !error.empty()) {
+        appLog.warning("Robot body settings rejected (" + error + "); using the provisional defaults");
+        robotBody = robotBodyModel(ApplicationConfig{});
+    }
+    auto keepOutSettings = robotKeepOutSettings(config, robotBody);
+    if (const auto error = validateRobotKeepOutSettings(keepOutSettings); !error.empty()) {
+        appLog.warning("Robot keep-out settings rejected (" + error + "); using the provisional defaults");
+        keepOutSettings = robotKeepOutSettings(ApplicationConfig{}, robotBody);
+    }
+    // Keep-out discs of other robots, derived from WorldModel on the owner thread.
+    // Diagnostics only until planning (#92) and the motion guard consume them.
+    RobotKeepOutController keepOuts{keepOutSettings, robotId};
+    // Classical camera obstacle detection (#94), off unless configured. It
+    // publishes metric cell evidence only; nothing feeds WorldModel or the
+    // planning maps yet (#95), so manual-obstacle planning is unchanged.
+    auto detectionSettings = obstacleDetectionSettings(config.obstacleDetection, robotBody, planningMaps.spec());
+    auto segmentationSettings = backgroundDifferenceSettings(config.obstacleDetection);
+    if (const auto error = validateObstacleDetectionSettings(detectionSettings); !error.empty()) {
+        appLog.warning("Obstacle detection settings rejected (" + error + "); using the provisional defaults");
+        detectionSettings = obstacleDetectionSettings(ObstacleDetectionConfig{}, robotBody, planningMaps.spec());
+        detectionSettings.enabled = config.obstacleDetection.enabled;
+    }
+    if (const auto error = validateBackgroundDifferenceSettings(segmentationSettings); !error.empty()) {
+        appLog.warning("Obstacle segmentation settings rejected (" + error + "); using the provisional defaults");
+        segmentationSettings = backgroundDifferenceSettings(ObstacleDetectionConfig{});
+    }
+    ObstacleDetectionController obstacleDetection{
+        std::make_unique<BackgroundDifferenceDetector>(segmentationSettings),
+        std::make_shared<const OpenCvCalibrationUndistorter>(), detectionSettings};
+    obstacleDetection.setCalibration(workspace.profile());
+    QObject::connect(&workspace, &WorkspaceCalibrationController::profileChanged, &obstacleDetection, [&] {
+        obstacleDetection.setCalibration(workspace.profile());
+    });
+    QObject::connect(&controller, &DesktopController::calibrationInputChanged, &obstacleDetection,
+        [&obstacleDetection](const QString& identity, bool, bool) { obstacleDetection.setCalibrationIdentity(identity); });
+    QObject::connect(&vision, &VisionController::matchedFrameAvailable, &obstacleDetection,
+                     &ObstacleDetectionController::receiveMatched);
+    // Missed tags fall back to tracked poses copied on this thread (#320).
+    obstacleDetection.setRobotStateSource([&world] { return world.snapshot().robots; });
     MainWindow window{controller};
-    window.bindVisualControl(visualControl, vision);
+    window.bindTopView(controller, workspace, std::make_unique<OpenCvCalibrationUndistorter>());
+    window.bindVisualControl(visualControl, vision, &obstacles);
+    window.bindPlanningMaps(planningMaps);
     window.bindVision(vision);
+    window.bindObstacleDetection(obstacleDetection);
+    window.bindRobotKeepOuts(keepOuts);
     if (arguments.isSet(bleOption)) window.setWindowTitle(QStringLiteral("Micro Robot — BLE connections"));
     window.bindCalibration(calibration);
     window.bindWorkspaceCalibration(workspace);
@@ -263,6 +387,8 @@ int main(int argc, char* argv[])
     trackingDisplayTimer.setInterval(trackingDisplayInterval);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &controller, &DesktopController::refreshWorld);
     QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &visualControl, &LiveVisualController::refresh);
+    QObject::connect(&trackingDisplayTimer, &QTimer::timeout, &keepOuts,
+                     [&keepOuts, &world] { keepOuts.refresh(world.snapshot(), MonotonicClock::now()); });
     QTimer simulationTimer;
     simulationTimer.setInterval(config.simulation.updateInterval);
 
@@ -271,7 +397,8 @@ int main(int argc, char* argv[])
     bool cameraActive = false;
     bool transportActive = false;
     const auto finishShutdown = [&] {
-        if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()) application.quit();
+        if (closing && !cameraActive && !transportActive && robots.isStopped() && calibration.isStopped() && workspace.isStopped() && vision.isStopped()
+            && obstacles.isStopped() && planningMaps.isStopped() && obstacleDetection.isStopped()) application.quit();
     };
     QObject::connect(&controller, &DesktopController::cameraStatusChanged, &window,
                      [&](const QString&, bool active) {
@@ -289,6 +416,9 @@ int main(int argc, char* argv[])
         vision.shutdown();
         calibration.shutdown();
         workspace.shutdown();
+        obstacles.shutdown();
+        planningMaps.shutdown();
+        obstacleDetection.shutdown();
         controller.shutdown();
         finishShutdown();
     });
@@ -296,6 +426,9 @@ int main(int argc, char* argv[])
     QObject::connect(&calibration, &CalibrationController::stopped, &window, finishShutdown);
     QObject::connect(&workspace, &WorkspaceCalibrationController::stopped, &window, finishShutdown);
     QObject::connect(&vision, &VisionController::stopped, &window, finishShutdown);
+    QObject::connect(&obstacles, &ObstacleEditorController::stopped, &window, finishShutdown);
+    QObject::connect(&planningMaps, &PlanningMapController::stopped, &window, finishShutdown);
+    QObject::connect(&obstacleDetection, &ObstacleDetectionController::stopped, &window, finishShutdown);
     QObject::connect(&simulationTimer, &QTimer::timeout, &window, [&] {
         const auto now = MonotonicClock::now();
         if (simulation) simulation->advanceTo(now);
@@ -306,6 +439,7 @@ int main(int argc, char* argv[])
         simulationTimer.stop();
         trackingDisplayTimer.stop();
         vision.shutdown();
+        obstacleDetection.shutdown();
         calibration.shutdown();
         workspace.shutdown();
         controller.shutdown();

@@ -26,6 +26,14 @@ public:
     CameraState state() const override { return state_; }
     void start() override { ++startRequests; }
     void stop() override { ++stopRequests; }
+    CameraExposureState exposureState() const override { return exposure_; }
+    void setManualExposure(bool enabled) override { exposureRequests.push_back(enabled); }
+
+    void publishExposure(CameraExposureState state)
+    {
+        exposure_ = state;
+        if (auto sink = sink_.lock()) sink->onCameraExposureChanged();
+    }
 
     void publishState(CameraState state, Timestamp at)
     {
@@ -45,12 +53,14 @@ public:
 
     int startRequests{};
     int stopRequests{};
+    std::vector<bool> exposureRequests;
     // Copy before handing ownership away to observe destruction afterwards.
     std::shared_ptr<bool> alive{std::make_shared<bool>(true)};
 
 private:
     CameraInfo info_;
     CameraState state_{CameraState::Stopped};
+    CameraExposureState exposure_{CameraExposureState::Unsupported};
     std::weak_ptr<ICameraEvents> sink_;
 };
 
@@ -83,6 +93,11 @@ public:
     }
     std::optional<TransportSecurityStatus> security;  // Reported for every robot when set.
     std::optional<TransportSecurityStatus> securityStatus(RobotId) const override { return security; }
+    std::optional<RobotMotionLimits> limits;  // Advertised for every Connected robot when set (#336).
+    std::optional<RobotMotionLimits> motionLimits(RobotId id) const override
+    {
+        return connectionState(id) == ConnectionState::Connected ? limits : std::nullopt;
+    }
     void connect(RobotId id) override { connectRequests.push_back(id); }
     void disconnect(RobotId id) override { disconnectRequests.push_back(id); }
     void sendCommand(RobotId id, const RobotCommand& command) override

@@ -49,13 +49,16 @@ selection rather than reporting successful verification with no tests run.
 | `micro_robot_transport_tests` | `core` | Transport domain versions, sequence reservation, metadata defaults and copying |
 | `micro_robot_transport_mock_tests` | `core` | [Robot discovery and the shared transport contract](../overview/robot-communication.md#mock-transport-tests): scans, snapshots, ambiguity, private peer mapping, link loss, and the same `IRobotTransport` checks against simulation and a test-only radio backend |
 | `micro_robot_simulation_tests` | `core` | Deterministic backends, fake camera factory, and substitution |
-| `micro_robot_world_tests` | `core` | World registry, pose update rules, controlled-time tracker lifecycle and measurement invalidation |
+| `micro_robot_world_tests` | `core` | World registry, pose update rules, controlled-time tracker lifecycle and measurement invalidation; [occupancy-grid](../overview/world-model.md#occupancy-grid) indexing, neighbours, segment supercover, conservative polygon raster, boundary cells and manual occupancy maps; [contours from confirmed cells](../overview/obstacle-detection.md#derived-world-contours-94d) |
 | `LiveVisualControlTest.*`, `LiveVisualSimulationTest.*`, `ControlTraceWriterTest.*` in `micro_robot_tests` | `ui` | [Live visual feedback](../overview/live-visual-control.md): accepted metric/filtered-pose bridge, simulation-only activation, controller-fault acknowledgement, BLE inhibition pending physical acceptance, E-stop latch ordering, distinct run-end causes, export failure status, calibrated target clicks, resize and letterbox behavior, pause/cancel, motion arbitration, loss/recovery/arrival, real SimulationTransport, bounded asynchronous trace handoff and JSONL run export |
+| `micro_robot_obstacle_tracking_tests` | `core` | [Temporal obstacle filter](../overview/obstacle-detection.md#temporal-persistence-95a) (#95 95a): exact hysteresis counts from every state, no-evidence kinds, masked cells, tentative expiry, atomic rejection, deterministic noise/obstacle sequences and verified Free runs; [robot masks](../overview/obstacle-detection.md#robot-masking-and-keep-outs-320) (#320): silhouettes, frame checks, missed-tag fallback and lost-tag transitions, masked cells in the filter, keep-out release against the filtered map, and the rendered oblique fixture |
+| `micro_robot_obstacle_detection_tests` | `core` | [Camera obstacle detection](../overview/obstacle-detection.md#tests): background-difference segmentation (formats, stride, chroma, gain, speckle), pixel-to-cell maps (alignment, horizon, perspective, v4/H-only agreement, fold-back), cell evidence thresholds, the two-pixel partial-cell hit and injected suppression masks |
+| `micro_robot_planning_tests` | `core` | [Clearance and collision queries](../overview/clearance.md#tests): exact distance transform against brute force, downward-rounded exact box-distance field, analytic edges, conservativeness against true polygon/edge distance, two-sided inflation within one cell, the review wall fixture, narrow passages and corners, segment/arc/keep-out checks, planning-map composition and keys; [robot keep-outs](../overview/obstacle-detection.md#keep-out-discs) (#320): growth, lost retention and every release rule |
 | `micro_robot_logging_tests` | `core` | [Logging](../overview/logging.md): format, levels, channels, sink failures, file sink including non-ASCII directories |
 | `micro_robot_replay_tests` | `replay` | Generated-video decoding, repeatability, lifecycle, looping, weak sinks, and failure recovery |
 | `micro_robot_configuration_tests` | `core` | [Configuration](../overview/configuration.md): defaults, visual-control tuning and relationship validation, configurable control-run directory, parsing, invalid values, missing/unreadable files, non-ASCII/spaced/relative/symlinked paths, verbatim log paths, example file |
 | `micro_robot_marker_tests` (opt-in) | `markers` | [AprilTag print tooling](../vision/apriltag-selection.md): all 16 IDs and rotations, quiet margins, invalid inputs, and reproducibility of committed SVG sheets |
-| `micro_robot_tests` | `ui` | Offscreen Qt window, controller integration, camera selection, calibration wizard and bounded vision-worker lifecycle, [GUI compatibility](gui-compatibility.md) (resize, mouse/keyboard input, scaling); with the V4L2 backend also [Linux V4L2 discovery and capture](../overview/camera-backends.md#verification) |
+| `micro_robot_tests` | `ui` | Offscreen Qt window, controller integration, camera selection, calibration wizard, bounded vision-worker lifecycle, the [planning-map worker](../overview/clearance.md#planning-map-publication) (coalescing, invalidation, shutdown with builds in flight), the [obstacle detection worker](../overview/obstacle-detection.md#worker-generations-and-diagnostics-94c) and its panel with robot masks, the [robot keep-out service and panel](../overview/obstacle-detection.md#diagnostics), [GUI compatibility](gui-compatibility.md) (resize, mouse/keyboard input, scaling); with the V4L2 backend also [Linux V4L2 discovery and capture](../overview/camera-backends.md#verification) |
 | `GuiCompatibility.ScaleFactor*` | `ui`, `gui` | The GUI compatibility cases repeated with `QT_SCALE_FACTOR` 1.5 and 2 |
 | `micro_robot_tests`: `V4l2CameraHardwareTest.*` | `hardware` | Physical V4L2 capture; skipped without `MICRO_ROBOT_TEST_V4L2_DEVICE` and excluded from the regression suite (see [hardware tests](hardware-tests.md)) |
 | `DesktopStartup.StartsAndShutsDownCleanly` (CMake script) | `ui` | Production desktop started offscreen with `--exit-after-startup` and a private configuration in a non-ASCII working directory; exit code, startup/shutdown log order, resolved configuration path, no warnings or errors |
@@ -217,7 +220,7 @@ workflow. Codec changes also need the
 ## macOS continuous integration
 
 The repository-level `.github/workflows/daily-build-test.yml` checks `master`
-once daily at **02:00 UTC**. It calls the reusable macOS, Linux, Windows and firmware build workflows
+once daily at **02:00 UTC**. It calls the reusable macOS, Linux and firmware build workflows
 only when a newly merged pull request is present in the checked-out `master`
 snapshot. A separate `pr-verification.yml` workflow runs daily at 02:00 UTC on
 `master`: one Ubuntu GCC desktop build with native BLE and marker tools enabled,
@@ -316,35 +319,10 @@ The full BLE desktop suite runs daily on master. Host desktop presets enable BLE
 and require Qt Bluetooth. Successful local tests do not establish hosted CI availability;
 account billing and runner access must be resolved by the repository owner.
 
-## Windows continuous integration
+## Windows local build and test
 
-The reusable `.github/workflows/windows-build-test.yml` uses the daily caller
-and read-only checkout. Its Windows jobs remain master-only and run on
-`windows-2022`; the affordable Linux PR/manual job remains separate:
-
-| Job (status check name) | Preset | Compiler | Builds |
-| --- | --- | --- | --- |
-| `Windows Server 2022 / MSVC / Desktop + tests` | `windows-msvc` | MSVC `cl` | Desktop, replay, BLE, and all test targets |
-| `Windows Server 2022 / MSVC / Core without Qt and OpenCV` | `core` | MSVC `cl` | Core libraries and their tests |
-
-The desktop job installs Ninja and OpenCV through Chocolatey, installs Qt 6.8.3
-(`win64_msvc2022_64`) through `aqtinstall`, configures the `windows-msvc` preset
-with explicit desktop/replay ON, builds all targets, and runs the
-[regression suite](#regression-suite). The core job installs only Ninja and runs
-the `core` preset against MSVC, so it fails if core targets or tests gain a Qt/OpenCV
-dependency. UI tests still run in their offscreen mode and hardware tests remain
-excluded by label.
-
-The prefix step selects an x64 MSVC OpenCV config and verifies its sibling
-`bin` contains OpenCV DLLs. It adds that directory and Qt's verified `bin` to
-`GITHUB_PATH` before configuration/build, so build-time GoogleTest discovery and
-CTest can load the runtime libraries. `CMAKE_PREFIX_PATH` alone does not configure
-DLL loading. Compiler version reporting reads `cl.exe` file metadata rather than
-invoking `cl /Bv` without a source file (which exits with D8003).
-
-Windows runtime verification is **pending**: the workflow is restricted to daily
-merged `master` snapshots, so authoring/linting it does not prove a Windows build
-or test pass. Require a successful Windows run before claiming #106 validation.
+Windows CI workflows have been removed. The `windows-msvc` preset remains
+available for local portability checks; a CI run is no longer produced.
 
 To run the same desktop commands locally from a Visual Studio developer terminal
 in `Mini_Robot`:
@@ -364,10 +342,7 @@ Runtime packaging is handled separately; see [Windows deployment](windows-deploy
 
 ### Required status checks
 
-The desktop workflow no longer provides a pull request status check. If branch
-protection requires `Pull request verification / desktop`, an administrator must
-update that rule separately. The daily GCC/Clang/macOS/Windows matrix provides
-broader post-merge coverage. Billing/spending-limit failures
+The daily GCC/Clang/macOS matrix provides post-merge coverage. Billing/spending-limit failures
 that prevent a runner starting are infrastructure failures, not compiler/test
 results; only executed jobs count as validation.
 
@@ -629,13 +604,13 @@ and plane/height/extrapolation limits.
 
 `ElevatedLocalizationTest.*` covers pure ray/pose validation, signed z=0/H equivalence, homogeneous scaling, strict v4 migration/binding and invalid geometry. `ElevatedMetricObservationTest.*` uses independent analytic oblique pixel construction for near/far/edge/interior locations, measured 30/50/70 mm heights and rotated/off-centre mounts. `OpenCvExtrinsicsTest.*` tests real IPPE estimation from an elevated surface, held-out errors, ambiguity, bounded surveys and once-only corner undistortion with multiple heights. `ElevatedLocalizationUiTest.*` covers worker execution, explicit draft activation/save, immutable v3 sidecars, mounting revisions, survey import and late-result/tracking fences.
 
-Run core and host presets; select these suites with `ctest --preset macos -R 'Elevated|OpenCvExtrinsics' --output-on-failure`. Set `MICRO_ROBOT_ELEVATED_SCREENSHOT=/path/to/dialog.png` when running `micro_robot_tests --gtest_filter=ElevatedLocalizationUiTest.SurveyImportRejectsUnconfirmedMalformedAndOverCapacityRowsAtomically` to inspect the offscreen narrow-window layout. This is software evidence, not native-camera/display or physical ±5 mm acceptance. See [operator/model contracts](../overview/elevated-localization.md) and #224/#63; all new physical checks remain NOT RUN.
+Run core and host presets; select these suites with `ctest --preset macos -R 'Elevated|OpenCvExtrinsics' --output-on-failure`. Set `MICRO_ROBOT_ELEVATED_SCREENSHOT=/path/to/dialog.png` when running `micro_robot_tests --gtest_filter=ElevatedLocalizationUiTest.SurveyPointListValidatesAndKeepsPendingEntriesOutOfEstimation` to inspect the offscreen narrow-window layout. This is software evidence, not native-camera/display or physical ±5 mm acceptance. See [operator/model contracts](../overview/elevated-localization.md) and #224/#63; all new physical checks remain NOT RUN.
 
 ## Surveyed references and monitoring (#271)
 
 `ReferenceMarkersTest.*` and `ReferenceMonitorTest.*` cover registry roles/conflicts, measured 3D heights, outside-travel support, image conditioning, bounds/capacity, uncertainty/revisions, v5/legacy migration, occlusion/outliers and translated/rotated placement inconsistency with cadence/persistence/latching. `OpenCvReferenceMarkersTest.*` exercises real native undistortion, mixed-height SQPnP, decoded corner rotation and robot withholding. `ReferenceWorkflowTest.*` exercises the existing vision/calibration workers with a deterministic detector, real OpenCV converter/solver and Qt store, including explicit activation, no-frame watchdog expiry, revalidation/recovery, newest-frame coalescing, late registry fences, UI paste rejection and byte-identical v3 sidecars.
 
-Run core and host presets. A focused host selection is `ctest --preset macos -R 'ReferenceMarkers|ReferenceMonitor|ReferenceWorkflow' --output-on-failure`. To review the narrow offscreen registry layout, run `MICRO_ROBOT_REFERENCE_SCREENSHOT=/tmp/references.png build/macos/Mini_Robot/tests/micro_robot_tests --gtest_filter=ReferenceWorkflowTest.RegistryEditorRejectsUnconfirmedAndOversizedPasteAndRemainsScrollable`. This is software/layout evidence, not native-camera/display or physical drift/±5 mm acceptance. [The operator guide](../overview/reference-markers.md) records policy/limitations and #261/#224/#63 retain unrun physical checks.
+Run core and host presets. A focused host selection is `ctest --preset macos -R 'ReferenceMarkers|ReferenceMonitor|ReferenceWorkflow' --output-on-failure`. To capture the narrow offscreen registry layout, run `QT_QPA_PLATFORM=offscreen MICRO_ROBOT_REFERENCE_SCREENSHOT=/tmp/references.png build/macos/Mini_Robot/tests/micro_robot_tests --gtest_filter=ReferenceWorkflowTest.RegistryEditorRejectsOversizedImportAndRemainsScrollable`. The operator guide records the policy and its limits. Issues #261/#224/#63 track physical checks. [Surveyed references and placement consistency](../overview/reference-markers.md)
 
 ## PR #288 review regressions
 
@@ -646,3 +621,10 @@ Run core and host presets. A focused host selection is `ctest --preset macos -R 
 `WorkspaceDiagnosticsV4IntegrationTest.*` pairs v4 geometry with preserved v3 evidence and checks unchanged tabletop diagnostics/distance plus mismatched-frame rejection. `ElevatedLocalizationTest.TabletopCorrespondenceValidationAcceptsUnchangedV4DerivedGeometry` and `ElevatedLocalizationUiTest.VerifyLoadedV4PreservesBodyGeometryAndOriginalAcquisition` exercise domain and normal loaded-profile Verify paths without changing body geometry, active profiles or original evidence. These are software regressions; physical checks remain NOT RUN.
 
 `ReferenceMarkersTest.TabletopVerificationRetainsUnchangedV5RegistryAndBodyBindings` also covers the inherited Verify correction on an unchanged v5 profile, with full body/registry metadata retained and separately validated during Check evaluation.
+
+`CalibrationProfileChainTest.*` exercises the disk-to-controller load path for
+Camera, Workspace, Tabletop, Robot and surveyed references, including activation
+confirmation, a missing sidecar and an optical model change.
+`WorkspaceAcquisitionTest.SurveyReuseChoosesOneRetainedPointAndRequiresAnIndependentCheckAnchor`
+and `ElevatedLocalizationUiTest.*` cover ineligible and duplicate survey imports,
+confirmation and batch capacity.

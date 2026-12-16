@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <limits>
+#include <optional>
 
 namespace micro_robot {
 inline constexpr CalibrationTarget WorkspaceBoardTarget{}; // Same intrinsic 9x6 / 25 mm target.
@@ -11,6 +12,9 @@ inline constexpr std::size_t MaximumWorkspacePlacements = 128;
 inline constexpr std::size_t MaximumWorkspaceAcquisitionBytes = 4 * 1024 * 1024;
 inline constexpr std::size_t MaximumWorkspacePlacementNoteBytes = 512;
 inline constexpr std::size_t MaximumWorkspaceAcquisitionIdBytes = 128;
+inline constexpr std::size_t TabletopSurveyImportPointsPerRole = 6;
+inline constexpr std::size_t TabletopSurveyMaximumChecksPerBoard = 3;
+inline constexpr std::size_t TabletopSurveyRandomPointsPerRole = 2;
 
 struct WorkspaceBoardPlacement {
     std::uint64_t id{};
@@ -55,6 +59,26 @@ struct WorkspaceAcquisitionLoadOutcome {
 struct WorkspaceBoardGeneration { std::vector<WorkspaceCorrespondence> points; std::string error; };
 [[nodiscard]] WorkspaceBoardGeneration generateWorkspaceBoard(const WorkspaceBoardPlacement& placement, std::optional<WorkspaceBounds> bounds = {});
 [[nodiscard]] std::string validateWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record);
+// Uses a validated record's native undistorted pixels and measured corner surface height.
+// Check candidates require separate Check-only detections and an absolute measured anchor.
+// The operator must confirm survey independence and unchanged camera placement before use.
+// A confirmed shared height may fill missing heights in the survey copy only.
+[[nodiscard]] std::vector<ExtrinsicReference> tabletopSurveyCandidates(
+    const WorkspaceAcquisitionRecord& record, std::optional<double> measuredSharedHeight = {},
+    const std::vector<ExtrinsicReference>& existingSurvey = {});
+// At most three unchanged corners per unused, independently measured board frame.
+[[nodiscard]] std::vector<ExtrinsicReference> tabletopSurveyHeldOutCandidates(
+    const WorkspaceAcquisitionRecord& record, std::optional<double> measuredSharedHeight,
+    const std::vector<ExtrinsicReference>& survey);
+struct TabletopSurveyImport {
+    std::vector<ExtrinsicReference> points;
+    std::size_t boundaryCount{};
+};
+// Prioritize the tabletop boundary, then fill up to six per role including existing rows.
+[[nodiscard]] TabletopSurveyImport selectTabletopSurveyImport(
+    const WorkspaceCalibrationProfile& profile, const std::vector<ExtrinsicReference>& boardCandidates,
+    const std::vector<ExtrinsicReference>& existing, double surfaceHeightMeters,
+    std::optional<std::uint32_t> seed = {});
 // Canonical strict format, no raster storage. Caller must retain physical evidence separately.
 [[nodiscard]] std::string serializeWorkspaceAcquisition(const WorkspaceAcquisitionRecord& record);
 [[nodiscard]] WorkspaceAcquisitionLoadOutcome parseWorkspaceAcquisition(std::string_view text);

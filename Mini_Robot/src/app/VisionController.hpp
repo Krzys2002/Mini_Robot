@@ -2,6 +2,7 @@
 #include <set>
 #include "vision/VisionDebugFrame.hpp"
 #include "vision/MetricObservation.hpp"
+#include "calibration/CalibrationProfile.hpp"
 #include "infrastructure/logging/Logger.hpp"
 
 #include <QObject>
@@ -25,6 +26,12 @@ public:
                      RobotMarkerMap markerMap, QObject* parent = nullptr);
     ~VisionController() override;
     void setInput(const QString& sourceId, bool streaming);
+    // Physical camera identity that calibration profiles are bound to
+    // (DesktopController::calibrationInputChanged). It can differ from the
+    // access source ID (e.g. a V4L2 device path); workspace calibration checks
+    // use it, everything else stays scoped by the source ID. Cleared when the
+    // source changes; unset means the source ID is the calibration identity.
+    void setCalibrationIdentity(const QString& identity);
     void receiveFrame(FramePtr frame);
     void setMetricConverter(std::unique_ptr<IMetricObservationConverter> converter);
     void setWorkspaceCalibration(std::optional<WorkspaceCalibrationProfile> profile);
@@ -32,6 +39,12 @@ public:
     void setQualityGates(LocalizationQualityGates gates);
     [[nodiscard]] const LocalizationQualityGates& qualityGates() const { return qualityGates_; }
     void setDebugEnabled(bool enabled);
+    // Install before streaming. Preview correction runs on its own newest-only worker.
+    void setPreviewUndistorter(std::unique_ptr<ICalibrationUndistorter> undistorter);
+    // Supplied by the camera calibration service for the current input. The
+    // profile may use the persistent camera identity rather than the source ID.
+    void setPreviewCalibration(const std::optional<IntrinsicCalibration>& calibration);
+    void setUndistortedPreviewEnabled(bool enabled);
     void recordTrackingRejection(RobotId id,std::string reason) { metrics_.rejection(id,std::move(reason)); }
     void recordOverlayPaint(Duration d) { metrics_.overlayPaint(d); }
     void recordDiagnostics(Duration d) { metrics_.diagnostics(d); }
@@ -41,8 +54,8 @@ public:
     [[nodiscard]] LocalizationReport localizationReport(Timestamp now) const { return metrics_.report(now); }
     bool recordPublication(const MetricObservationBatch&, const std::vector<RobotId>& accepted, const std::vector<RobotId>& rejected, Timestamp, Timestamp);
     [[nodiscard]] std::uint64_t inputGeneration() const noexcept { return generation_; }
-    [[nodiscard]] bool busy() const noexcept { return busy_; }
-    [[nodiscard]] bool isStopped() const { return worker_.isFinished(); }
+    [[nodiscard]] bool busy() const noexcept { return busy_ || previewBusy_; }
+    [[nodiscard]] bool isStopped() const { return worker_.isFinished() && previewWorker_.isFinished(); }
     [[nodiscard]] const QString& description() const noexcept { return description_; }
 public slots:
     void shutdown();
@@ -53,6 +66,12 @@ signals:
     // Owner-thread measurement boundary; null invalidates previous batches.
     void metricObservationsAvailable(const QString& sourceId, MetricObservationBatchPtr batch);
     void previewAvailable(const QString& sourceId, VisionDebugFramePtr preview);
+    // Owner-thread delivery of the exact raw frame each published batch was
+    // measured on, with that batch after its final placement/missing-robot
+    // updates (null without a metric converter). Emitted for every processed
+    // frame whether or not debug previews are enabled. A null frame and batch
+    // invalidate earlier pairs (input change or shutdown).
+    void matchedFrameAvailable(const QString& sourceId, FramePtr frame, MetricObservationBatchPtr batch);
     void descriptionChanged(const QString& description);
     void stopped();
     void referenceObservationsAvailable(ReferenceFramePtr frame);
@@ -60,6 +79,13 @@ private:
     void invalidate();
     void dispatch();
     void describe(const QString& text);
+    struct PreviewJob {
+        std::shared_ptr<VisionDebugFrame> preview;
+        std::shared_ptr<const IntrinsicCalibration> optics;
+        std::uint64_t generation{};
+    };
+    void dispatchPreview();
+    void invalidatePreviewJobs();
     LogChannel log_;
     RobotMarkerMap markerMap_;
     VisionOutputRate outputRate_;
@@ -72,6 +98,9 @@ private:
     std::shared_ptr<const std::string> calibrationRevision_;
     std::shared_ptr<IMarkerDetector> detector_;
     std::shared_ptr<IMetricObservationConverter> metricConverter_;
+    std::shared_ptr<ICalibrationUndistorter> previewUndistorter_;
+    std::shared_ptr<const IntrinsicCalibration> previewCalibration_;
+    bool undistortedPreviewEnabled_{};
     std::optional<WorkspaceCalibrationProfile> workspace_;
     std::optional<WorkspaceCalibrationProfile> referenceDraft_;
     std::uint64_t referenceDraftGeneration_{};
@@ -82,9 +111,18 @@ private:
     QTimer referenceWatchdog_;
     bool referenceExpired_{};
     QThread worker_;
+    QThread previewWorker_;
+    QObject* previewContext_{};
+    std::optional<PreviewJob> pendingPreview_;
+    std::uint64_t previewGeneration_{};
+    bool previewBusy_{};
+    bool stoppedEmitted_{};
     QObject* workerContext_{}; // Deleted on worker completion.
     FramePtr pending_;
     QString sourceId_;
+    QString calibrationIdentity_;
+    [[nodiscard]] const QString& calibrationIdentity() const noexcept
+    { return calibrationIdentity_.isEmpty() ? sourceId_ : calibrationIdentity_; }
     QString description_{QStringLiteral("AprilTag: waiting for camera frames")};
     std::optional<std::uint64_t> lastSequence_;
     Timestamp lastCapture_{};

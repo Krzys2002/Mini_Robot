@@ -28,6 +28,12 @@ public:
     [[nodiscard]] virtual ProfileLoadOutcome load(std::string_view sourceId,
         std::uint32_t width, std::uint32_t height) = 0;
     [[nodiscard]] virtual std::string save(const IntrinsicCalibration& calibration) = 0;
+    // Optional explicit destinations use a UTF-8 filesystem path.
+    [[nodiscard]] virtual ProfileLoadOutcome loadFile(std::string_view, std::string_view,
+        std::uint32_t, std::uint32_t)
+    { return {ProfileLoadState::Rejected, {}, "This store cannot load a named calibration file."}; }
+    [[nodiscard]] virtual std::string saveFile(std::string_view, const IntrinsicCalibration&)
+    { return "This store cannot save a named calibration file."; }
 };
 struct UndistortedPreviewOutcome {
     FramePtr frame;
@@ -46,5 +52,15 @@ public:
     [[nodiscard]] virtual UndistortedPreviewOutcome undistortWithCorners(const Frame& frame,
         const IntrinsicCalibration& calibration, const std::vector<ImageCorner>&)
     { return undistort(frame, calibration); }
+    // Batch point remapping (#94): raw distorted pixels to undistorted native-K
+    // pixels, and back. The result has one entry per input, nullopt where a point
+    // cannot be mapped. An empty result means the adapter has no batch support.
+    // Worker-only; neither call touches image storage.
+    [[nodiscard]] virtual std::vector<std::optional<ImageCorner>> undistortPoints(
+        const std::vector<ImageCorner>& rawPoints, const IntrinsicCalibration& calibration) const
+    { (void)rawPoints; (void)calibration; return {}; }
+    [[nodiscard]] virtual std::vector<std::optional<ImageCorner>> distortPoints(
+        const std::vector<ImageCorner>& undistortedPoints, const IntrinsicCalibration& calibration) const
+    { (void)undistortedPoints; (void)calibration; return {}; }
 };
 } // namespace micro_robot

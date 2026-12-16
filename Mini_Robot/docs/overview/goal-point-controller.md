@@ -55,10 +55,12 @@ twice the entry value. Constructor validation throws `invalid_argument` otherwis
 
 The controller and `ControlLoopConfig` each carry speed-cap fields so both the
 policy and command-submission boundary can enforce limits. In the desktop app,
-`ApplicationConfig::manual` is the shared source: `manual.maximum_linear_m_per_s`
-and `manual.maximum_angular_rad_per_s` are loaded by `ConfigLoader` (defaults
-0.1 m/s and 1.0 rad/s), then `LiveVisualSettings::fromApplication` copies each
-value into both configs. The goal-controller fields are ordinary config members,
+`ApplicationConfig::manual` is the shared source: the optional
+`manual.maximum_linear_m_per_s` and `manual.maximum_angular_rad_per_s` are loaded
+by `ConfigLoader`, then `LiveVisualSettings::fromApplication` copies each value, or
+the 0.1 m/s / 1.0 rad/s fallback when unset, into both configs. Each Start bounds
+both pairs by the selected robot's advertised Robot Info limits (#336): an unset
+axis takes the robot's limit and a set one is lowered to it (`resolveVelocityLimits`). The goal-controller fields are ordinary config members,
 not static defaults. Keep this mapping aligned if either config API changes.
 
 Outside position tolerance, using `alpha = bearingError`:

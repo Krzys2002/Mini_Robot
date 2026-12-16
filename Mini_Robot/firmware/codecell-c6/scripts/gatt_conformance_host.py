@@ -20,9 +20,18 @@ ceiling below 250 ms, which guarantees InvalidValidity; otherwise it is skipped 
 check fails. --max-validity-ms must therefore be below 250. Use it USB-only with the
 battery and motors disconnected; it is not a powered or HIL test (#238/#166).
 
+Battery (#309): the full run expects the battery as unknown in every frame, with batteryLow
+never set: the default image does not read the battery, and on USB the battery-bench image
+reads the USB rail, which is outside the provisional plausible range. --battery-present is a
+separate BLE-only pass for the battery-bench image on its LiPo with USB unplugged (no serial
+cross-checks are possible then). It sends no command, requires a plausible voltage in every
+frame, a batteryLow flag consistent with the provisional thresholds, and the B10 periodic
+spacing on the robot clock.
+
 Example (from Mini_Robot/firmware/codecell-c6):
   scripts/gatt_conformance_host.py --port /dev/serial/by-id/usb-Espressif_* --robot-id 7 \
       --max-validity-ms 200 --cycles 20 --log gatt-163.log
+  scripts/gatt_conformance_host.py --battery-present --robot-id 7 --duration-s 30 --log battery-309.log
 """
 import argparse
 import os
@@ -30,6 +39,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 
 import serial  # pyserial
@@ -49,6 +59,11 @@ STOP, VELOCITY, EMERGENCY_STOP, CLEAR = 0x01, 0x02, 0x03, 0x04
 TELEMETRY_TYPE, RESULT_TYPE = 0x80, 0x81
 FLAG_EXPIRED, FLAG_BATTERY_LOW, FLAG_HAS_ACCEPTED = 0x01, 0x02, 0x04
 UNKNOWN_BATTERY, UNKNOWN_VELOCITY = 0xFFFF, -32768
+# #309 provisional battery evidence (include/telemetry/CodeCellBattery.hpp), battery-bench image
+# only: a published value lies in this range, batteryLow is set at or below the enter threshold
+# and cleared at or above the exit threshold.
+BATTERY_PLAUSIBLE_MV = (3000, 4400)
+BATTERY_LOW_ENTER_MV, BATTERY_LOW_EXIT_MV = 3350, 3450
 EXPECTED_FIRMWARE = (0, 1, 0)
 # #156 budgets the robot reports on (docs/protocol/timing-budgets.md).
 TELEMETRY_PERIOD_MS = 100
@@ -71,6 +86,9 @@ RESULT_WAIT_S = 1.5
 QUIET_S = 0.6
 SERIAL_WAIT_S = 3.0
 NOTIFY_READ_BYTES = 64
+PAUSE_WRITE_INTERVAL_S = 0.1       # C13: one Stop per interval keeps the radio side busy.
+SLOW_WRITE_S = 1.0                 # C13: a host write slower than this is logged individually.
+MIN_WRITE_LOAD_SHARE = 0.5         # C13: least share of the one-write-per-interval load.
 
 
 class Log:
@@ -283,6 +301,23 @@ def parse_result(data):
     return {"seq": seq, "cmd_seq": cmd_seq, "cmd_type": cmd_type, "code": code, "state": state}
 
 
+def battery_low_consistent(frame):
+    """batteryLow only with a published voltage, and on the right side of the #309 thresholds."""
+    low = bool(frame["flags"] & FLAG_BATTERY_LOW)
+    mv = frame["battery"]
+    if mv == UNKNOWN_BATTERY:
+        return not low
+    if mv <= BATTERY_LOW_ENTER_MV:
+        return low
+    if mv >= BATTERY_LOW_EXIT_MV:
+        return not low
+    return True  # Hysteresis band: either is valid.
+
+
+def battery_plausible(millivolts):
+    return millivolts != UNKNOWN_BATTERY and BATTERY_PLAUSIBLE_MV[0] <= millivolts <= BATTERY_PLAUSIBLE_MV[1]
+
+
 def parse_telemetry(data):
     if len(data) != 18 or data[0] != 1 or data[1] != TELEMETRY_TYPE:
         return None
@@ -315,6 +350,101 @@ def wait_telemetry(sink, predicate, start, timeout=RESULT_WAIT_S):
                 return i, t
         time.sleep(0.02)
     return None, None
+
+
+def explain_largest_gap(times, frames):
+    """#315: split the largest host-side gap into robot time and host time.
+
+    `frames` are the parsed Telemetry frames received at `times`. The robot stamps every frame
+    with its uptime and the shared counter, so the frames on both sides of the gap show whether
+    the robot stopped publishing (its uptime advanced past the desktop silence threshold) or the
+    frames were published on time and reached the host late (uptime advanced by about one
+    period). A host gap below the threshold is not a stall on either side."""
+    if len(times) < 2:
+        return None
+    index = max(range(1, len(times)), key=lambda i: times[i] - times[i - 1])
+    before, after = frames[index - 1], frames[index]
+    out = {"host_gap_s": round(times[index] - times[index - 1], 6), "frame_index": index}
+    if before and after:
+        out["robot_gap_ms"] = (after["uptime"] - before["uptime"]) & 0xFFFFFFFF
+        out["seq_before"], out["seq_after"] = before["seq"], after["seq"]
+        out["uptime_before_ms"], out["uptime_after_ms"] = before["uptime"], after["uptime"]
+        threshold_ms = SILENCE_PERIODS * TELEMETRY_PERIOD_MS
+        if out["host_gap_s"] * 1000 < threshold_ms:
+            out["side"] = "no_stall"
+        elif out["robot_gap_ms"] >= threshold_ms:
+            out["side"] = "robot_did_not_publish"
+        else:
+            out["side"] = "published_on_time_delivered_late"
+    return out
+
+
+def pause_gaps(times, start, end):
+    """#315: host-side gaps that cover the whole pause [start, end], edges included.
+
+    Only receive times inside the pause count. The pause edges are gap endpoints too, so the
+    silence before the first frame and after the last one is measured; a pause with no frame
+    at all is one gap as long as the pause. Returns (gap_s, where) pairs, where `where` is
+    "start", "end", "whole" or the index in the in-pause times of the frame that ends the gap."""
+    inside = [t for t in times if start <= t <= end]
+    if not inside:
+        return [(end - start, "whole")]
+    return ([(inside[0] - start, "start")]
+            + [(inside[i] - inside[i - 1], i) for i in range(1, len(inside))]
+            + [(end - inside[-1], "end")])
+
+
+def c13_silence_ok(times, start, end):
+    """No part of the pause, edges included, is silent for the threshold."""
+    return max(gap for gap, _ in pause_gaps(times, start, end)) < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0
+
+
+def serial_pause_load(write, pause_s, log, clock=time.monotonic, sleep=time.sleep):
+    """C13: keep the radio side busy for `pause_s` on the host clock, one write per interval.
+
+    `write(i)` sends write `i`. Every write is timed, so a host write that blocks shows up as
+    host time rather than as a robot gap (#315). After the first failed write no more are sent
+    and the pause still runs to its end. Returns (start, writes, write_max_s, write_error)."""
+    start = clock()
+    end = start + pause_s
+    writes, write_max_s, write_error, i = 0, 0.0, None, 0
+    while clock() < end:
+        started = clock()
+        if write_error is None:
+            try:
+                write(i)
+                writes += 1
+            except Exception as error:  # Recorded; the pause still runs to its end.
+                write_error = f"{type(error).__name__}: {error}"
+                log.write("host", f"C13 write {i} failed after {clock() - started:.3f} s: {write_error}")
+        took = clock() - started
+        write_max_s = max(write_max_s, took)
+        if took >= SLOW_WRITE_S:
+            log.write("host", f"C13 write {i} took {took:.3f} s")
+        i += 1
+        sleep(max(0.0, PAUSE_WRITE_INTERVAL_S - took))
+    return start, writes, write_max_s, write_error
+
+
+def c13_verdict(times, start, end, writes, write_max_s, write_error):
+    """C13 passes only if the write load ran for the whole pause and telemetry never fell silent.
+
+    A failed, absent, blocked or thin write load means the stress was not applied, so steady
+    telemetry alone does not pass C13 (#315 review). A write as slow as the silence threshold
+    blocks the load, and fewer than MIN_WRITE_LOAD_SHARE of one write per interval is too
+    little. Returns (passed, reason)."""
+    if write_error is not None:
+        return False, f"write load incomplete after {writes} writes: {write_error}"
+    if writes == 0:
+        return False, "write load incomplete: no write sent"
+    if write_max_s >= SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0:
+        return False, f"write load incomplete: a write took {write_max_s:.3f} s"
+    needed = MIN_WRITE_LOAD_SHARE * (end - start) / PAUSE_WRITE_INTERVAL_S
+    if writes < needed:
+        return False, f"write load incomplete: {writes} writes, at least {needed:.0f} needed"
+    if not c13_silence_ok(times, start, end):
+        return False, "telemetry silent for the threshold"
+    return True, "ok"
 
 
 def periodic_deltas(frames):
@@ -591,15 +721,26 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     watch.paused.set()
     log.write("host", f"serial reading paused for {args.serial_pause_s} s")
     before_telemetry = len(telemetry)
-    for i in range(int(args.serial_pause_s * 10)):  # Keep the radio side busy meanwhile.
-        central.write(COMMAND, header(STOP, 6000 + i), request=False)
-        time.sleep(0.1)
+    # #315: the pause is bounded by the host clock, not by a write count.
+    pause_start, writes, write_max_s, write_error = serial_pause_load(
+        lambda i: central.write(COMMAND, header(STOP, 6000 + i), request=False), args.serial_pause_s, log)
     watch.paused.clear()
-    log.write("host", "serial reading resumed")
+    pause_stop = time.monotonic()
+    paused_s = pause_stop - pause_start
+    log.write("host", f"serial reading resumed paused_s={paused_s:.3f} writes={writes} "
+                      f"write_max_s={write_max_s:.3f} write_error={write_error}")
     paused_times = telemetry.times[before_telemetry:]
-    gaps = [b - a for a, b in zip(paused_times, paused_times[1:])]
-    checks.check("C13 telemetry unaffected while the serial host does not read", gaps and max(gaps)
-                 < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0, f"max_host_gap_s={max(gaps) if gaps else None}")
+    paused_frames = [parse_telemetry(d) for d in telemetry[before_telemetry:len(paused_times) + before_telemetry]]
+    log.write("host", f"C13 frames={len(paused_times)} largest_gap={explain_largest_gap(paused_times, paused_frames)}")
+    # #315 review: the silence before the first and after the last frame of the pause counts too.
+    gaps = pause_gaps(paused_times, pause_start, pause_stop)
+    worst_gap, worst_at = max(gaps, key=lambda g: g[0])
+    # The edge gaps are logged so that a capture can be judged again by the whole-pause rule.
+    log.write("host", f"C13 start_gap_s={gaps[0][0]:.3f} end_gap_s={gaps[-1][0]:.3f} "
+                      f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
+    passed, reason = c13_verdict(paused_times, pause_start, pause_stop, writes, write_max_s, write_error)
+    checks.check("C13 telemetry unaffected while the serial host does not read", passed,
+                 f"{reason} max_host_gap_s={worst_gap:.3f} at={worst_at} writes={writes}")
 
     # The next report round after both stresses (one every 5 s).
     since = time.monotonic()
@@ -609,8 +750,28 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     tasks = [watch.wait_for("TASK", {"name": n}, since, timeout=1.0)
              for n in ("mr_safety", "mr_control", "mr_telemetry", "nimble_host", "loopTask")]
     log.write("host", f"robot report telemetry={report} safety={safety} resources={resources}")
+    # #315: the robot keeps its own evidence across the pause. Images before #315 do not report
+    # these fields; they are then logged as not reported rather than failed.
+    if report is not None and "gap_worst_us" in report:
+        log.write("host", "C13 robot retained gap_worst_us={} gap_worst_at_ms={} host_tick_worst_us={}".format(
+            report.get("gap_worst_us"), report.get("gap_worst_at_ms"), report.get("host_tick_worst_us")))
+        checks.check("C13 robot-side worst telemetry gap since boot below the silence threshold",
+                     report["gap_worst_us"] != "none" and int(report["gap_worst_us"])
+                     < SILENCE_PERIODS * TELEMETRY_PERIOD_MS * 1000, str(report.get("gap_worst_us")))
+    else:
+        log.write("host", "C13 robot retained telemetry evidence not reported by this image")
+    if resources is not None and "serial_stall_worst_ms" in resources:
+        log.write("host", "C13 robot serial blocked_passes={} stall_worst_ms={} drain_worst_us={}".format(
+            resources.get("serial_blocked_passes"), resources.get("serial_stall_worst_ms"),
+            resources.get("serial_drain_worst_us")))
     checks.check("C14 robot TELEMETRY line reports unknown battery and velocity", report is not None
                  and report.get("battery_mv") == "unknown" and report.get("velocity") == "unknown", str(report))
+    # #309: across every frame of this session, not only T1, the battery stays unknown and
+    # batteryLow is never set (the flag needs a published voltage).
+    session_frames = [f for f in (parse_telemetry(d) for d in telemetry) if f]
+    bad = [f for f in session_frames if f["battery"] != UNKNOWN_BATTERY or f["flags"] & FLAG_BATTERY_LOW]
+    checks.check("C14 every telemetry frame reports unknown battery without batteryLow",
+                 session_frames and not bad, f"n={len(session_frames)} first_bad={bad[0] if bad else None}")
     # Every 5 s report window of this session, not only the last: B10 is a bound under each load.
     windows = [int(v["periodic_dev_max_us"]) for v in watch.all_since("TELEMETRY", session_start)
                if v.get("periodic_dev_max_us", "none") != "none"]
@@ -625,17 +786,77 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
             task.get("stack_free_pct", 0)) >= MIN_STACK_FREE_PCT, str(task))
 
 
+def run_battery_present(args, log, checks):
+    """BLE-only #309 pass on the battery-bench image, LiPo only, USB unplugged. Sends no command."""
+    central = Central(f"MR-{args.robot_id}")
+    found = central.discover()
+    if not checks.check("P1 discovery by service UUID and MR-<id> name", found is not None):
+        return
+    central.connect()
+    try:
+        info = central.read(INFO)
+        ok = len(info) == 18
+        fields = struct.unpack("<BBBI3BHHHH", info) if ok else ()
+        checks.check("P1 Robot Info robotId and telemetry period", ok and fields[3] == args.robot_id
+                     and fields[10] == TELEMETRY_PERIOD_MS, info.hex())
+        results, telemetry = [], TimedSink()
+        central.subscribe(RESULT, results)
+        central.subscribe(TELEMETRY, telemetry)
+        time.sleep(args.duration_s)
+        frames = [parse_telemetry(d) for d in telemetry]
+        valid = [f for f in frames if f]
+        expected = args.duration_s * 1000 / TELEMETRY_PERIOD_MS
+        log.write("host", f"battery frames={len(valid)} mv={sorted({f['battery'] for f in valid})}")
+        checks.check("P2 telemetry frames received for the whole window", len(valid) == len(frames)
+                     and len(valid) >= 0.9 * expected, f"n={len(valid)} expected~{expected:.0f}")
+        implausible = [f for f in valid if not battery_plausible(f["battery"])]
+        checks.check("P3 every frame publishes a plausible battery voltage", valid and not implausible,
+                     f"range={BATTERY_PLAUSIBLE_MV} first_bad={implausible[0] if implausible else None}")
+        inconsistent = [f for f in valid if not battery_low_consistent(f)]
+        checks.check("P4 batteryLow matches the published voltage and thresholds", valid and not inconsistent,
+                     f"first_bad={inconsistent[0] if inconsistent else None}")
+        checks.check("P5 measured velocity stays the unknown sentinel", valid and all(
+            f["linear"] == UNKNOWN_VELOCITY and f["angular"] == UNKNOWN_VELOCITY for f in valid))
+        deltas = periodic_deltas(frames)
+        checks.check("P6 periodic telemetry within B10 on the robot clock with the battery read",
+                     len(deltas) >= 0.8 * expected and all(abs(d - TELEMETRY_PERIOD_MS) <= PERIOD_DEVIATION_MS
+                                                           for d in deltas),
+                     f"n={len(deltas)} deltas={sorted(set(deltas))}")
+        host_gaps = [b - a for a, b in zip(telemetry.times, telemetry.times[1:])]
+        checks.check("P7 host never sees a telemetry silence of 3 periods", host_gaps and max(host_gaps)
+                     < SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0,
+                     f"max_gap_s={max(host_gaps) if host_gaps else None}")
+        checks.check("P8 no command result without a command", not results, str(len(results)))
+    finally:
+        central.disconnect()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", required=True)
+    parser.add_argument("--battery-present", action="store_true",
+                        help="BLE-only #309 battery pass (battery-bench image, LiPo only, USB unplugged)")
+    parser.add_argument("--duration-s", type=float, default=30.0, help="--battery-present: seconds of telemetry")
+    parser.add_argument("--port", help="robot USB serial port (full run only)")
     parser.add_argument("--robot-id", type=int, required=True)
-    parser.add_argument("--max-validity-ms", type=int, required=True, help="provisioned maxCommandValidityMs")
+    parser.add_argument("--max-validity-ms", type=int, help="provisioned maxCommandValidityMs (full run only)")
     parser.add_argument("--cycles", type=int, default=20)
     parser.add_argument("--burst", type=int, default=50)
     parser.add_argument("--flood", type=int, default=500, help="write-without-response Stops in the C12 flood")
     parser.add_argument("--serial-pause-s", type=float, default=30.0, help="C13: seconds without reading serial")
     parser.add_argument("--log", default="gatt-conformance.log")
     args = parser.parse_args()
+    if args.battery_present:
+        if args.port:
+            parser.error("--battery-present is BLE-only: unplug USB (it powers the battery node) and omit --port")
+        if args.duration_s < 5:
+            parser.error("--duration-s must be at least 5")
+        log = Log(args.log)
+        checks = Checks(log)
+        run_battery_present(args, log, checks)
+        log.write("host", f"SUMMARY passed={checks.passed} failed={len(checks.failed)} {' | '.join(checks.failed)}")
+        return 1 if checks.failed else 0
+    if args.port is None or args.max_validity_ms is None:
+        parser.error("the full run needs --port and --max-validity-ms")
     if args.max_validity_ms >= VECTOR_VELOCITY_258_VALID_FOR_MS:
         parser.error(f"--max-validity-ms must be below {VECTOR_VELOCITY_258_VALID_FOR_MS}: with a higher "
                      "ceiling the robot would accept the nonzero shared vector velocity_seq258")
@@ -644,6 +865,11 @@ def main():
     checks = Checks(log)
     try:
         run(args, log, watch, checks)
+    except BaseException as error:  # #315: an aborted run must say why in its own log.
+        log.write("host", f"ABORTED {type(error).__name__}: {error}")
+        for line in traceback.format_exc().splitlines():
+            log.write("host", f"  {line}")
+        checks.failed.append(f"aborted: {type(error).__name__}")
     finally:
         watch.stop.set()
     log.write("host", f"SUMMARY passed={checks.passed} failed={len(checks.failed)} {' | '.join(checks.failed)}")

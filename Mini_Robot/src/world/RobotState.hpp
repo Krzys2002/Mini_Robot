@@ -19,4 +19,11 @@ struct RobotState {
     std::optional<TrackingMetadata> tracking;
 };
 
+// Pure tracking classification of one stored state at `now` (same steady clock
+// as poseUpdatedAt): Fresh below staleAfter, Stale until lostAfter, then Lost.
+// Unknown without a tracked pose; an invalidated pose or a time before its
+// capture is conservatively Lost. WorldModel::tracking uses the same rule, so a
+// consumer of detached snapshots never re-implements the thresholds.
+[[nodiscard]] TrackingInfo evaluateTracking(const RobotState& state, Timestamp now);
+
 } // namespace micro_robot

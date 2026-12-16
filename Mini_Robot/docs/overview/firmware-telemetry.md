@@ -49,10 +49,10 @@ writes to `firmware-provenance.json` (`elf.sha256`, schema 3).
 | --- | --- | --- | --- |
 | `state` | Runtime status at the moment the frame is built | v1 state | Always |
 | `commandExpired` (bit 0) | Runtime status (#162) | — | Set when the watchdog ended motion, cleared by the next accepted Velocity or Stop |
-| `batteryLow` (bit 1) | Battery policy | — | **Never set**: no verified threshold |
+| `batteryLow` (bit 1) | Battery policy | — | Default image: never set. `battery-bench` image: set at ≤ 3350 mV, cleared at ≥ 3450 mV (provisional, #309); informational only |
 | `hasAcceptedCommand` (bit 2), `lastAcceptedSequence` | The session's own sequence state | — | Always |
 | `uptimeMs` | Robot monotonic clock, modulo 2³² | 1 ms | Diagnostic only; wraps after about 49.7 days |
-| `batteryMillivolts` | Battery policy | 1 mV | **Unknown, `0xFFFF`**: no approved conversion |
+| `batteryMillivolts` | Battery policy | 1 mV | Default image: **unknown, `0xFFFF`**. `battery-bench` image: CodeCell GPIO4 reading when fresh and within 3000–4400 mV (provisional, #309); otherwise unknown |
 | `measuredLinear` | — | 1 mm/s | **Unknown, `0x8000`**: no wheel encoders or speed sensors |
 | `measuredAngular` | — | 1 mrad/s | **Unknown, `0x8000`**: the IMU is not wired (#158) and its axes are unverified (#238) |
 
@@ -168,16 +168,40 @@ flowchart LR
 ## Battery
 
 [`telemetry/BatteryMonitor.hpp`](../../firmware/codecell-c6/include/telemetry/BatteryMonitor.hpp)
-publishes a voltage only with **approved evidence**: a conversion compared against a reference
-meter on this board and pack, with its plausible range, low thresholds and maximum sample
-age. None exists. The [hardware record](../testing/codecell-c6-hardware-154.md) lists the
-CodeCell API conversion as unverified and the pack's protection as unresolved, and the
-multimeter comparison is NOT RUN (#238). The image therefore wires **no battery sensor**, in
-the same way as the IMU. Telemetry sends `0xFFFF`, `batteryLow` is never set, and the
-firmware has no low-battery protection. The vendor library's values (`2 × ADC + 65 mV` on
-GPIO4, 3350 mV and 4190 mV) are not adopted.
+publishes a voltage only with evidence: a plausible range, low thresholds and a maximum sample
+age. The default image (`esp32-c6-devkitc-1`) has no evidence and no sensor: it never reads
+the battery ADC, sends `0xFFFF` and never sets `batteryLow`, as before #309.
 
-With evidence and a sensor, which needs a reviewed record and a new adapter:
+The separate `battery-bench` PlatformIO image (`pio run -e battery-bench`,
+`CODECELL_PROVISIONAL_BATTERY=1`, #309) wires the CodeCell battery sensor
+([`src/CodeCellBatterySensor.hpp`](../../firmware/codecell-c6/src/CodeCellBatterySensor.hpp)):
+one ADC conversion on GPIO4 per telemetry period, converted as the pinned CodeCell 2.0.4
+library does (`2 × ADC + 65 mV`). The conversion runs in the telemetry task after the BLE host
+wake, so it never delays the wake; a frame uses the previous sample. One discarded
+conversion in `setup()`, before the tasks start, performs the driver's lazy ADC setup and
+calibration (boot line `BATTERY image=battery-bench warm_up=read|failed`). Arduino returns 0
+when the ADC setup, calibration or conversion fails, so 0 counts as a failed read
+(`read_failed`, `battery_read_failures`), not as 65 mV. The image uses the **provisional**
+evidence in
+[`telemetry/CodeCellBattery.hpp`](../../firmware/codecell-c6/include/telemetry/CodeCellBattery.hpp):
+
+| Value | Provisional setting | Source |
+| --- | --- | --- |
+| Plausible range | 3000–4400 mV | Single-cell LiPo floor; covers the 4.2 V charge voltage and the library's 4190 mV USB indication |
+| `batteryLow` enter / exit | 3350 / 3450 mV | CodeCell `MIN_BATTERY_VOLTAGE`, plus 100 mV hysteresis |
+| Maximum sample age | 500 ms (five telemetry periods) | Tolerates one or two late samples |
+
+The operator approved publishing these on the bench (2026-11-20). They are **not** the
+reference-meter evidence the [hardware record](../testing/codecell-c6-hardware-154.md) asks
+for: the conversion has not been compared with a multimeter at the battery leads (#238), the
+pack's protection is unresolved, and the reading is a single unaveraged conversion.
+`batteryLow` is informational: neither the firmware nor the desktop acts on it, and the
+firmware has no low-battery protection. With USB connected the battery node reads the USB
+rail (about 4.42 V on the bench), above the plausible range, so the image reports `unknown`
+(`implausible`). Voltage is published only on the LiPo with USB unplugged, which is why its
+conformance pass is BLE-only (`gatt_conformance_host.py --battery-present`).
+
+The quality and telemetry value in each case:
 
 | Quality | When | Telemetry |
 | --- | --- | --- |
@@ -222,12 +246,26 @@ RESOURCES heap_free=330572 heap_min_free=329012 heap_largest=311284 log_lines=11
 | `BOOT`, `IDENTITY` | Reset reason, firmware version, build (ELF SHA-256 prefix), RobotId, session number (sessions since boot), uptime |
 | `RUNTIME` | State, fault, readiness, session, `commandExpired`, reset reason, provisioning, RobotId; accepted/rejected/expired Velocity, mailbox overwrites, E-stops, sessions opened/ended, overloads, blocked stale setpoints |
 | `BLE` | Link state, CCCDs, MTU, link-parameter request and negotiated values, last disconnect and time since the last write, connection/result/E-stop/foreign/advertising counters |
-| `TELEMETRY` | Frames by reason, notify and encode failures, coalesced ticks, gap extremes and the largest periodic deviation of the window (#156 I11), battery quality and availability, `velocity=unknown` |
+| `TELEMETRY` | Frames by reason, notify and encode failures, coalesced ticks, gap extremes and the largest periodic deviation of the window (#156 I11); the worst gap since boot and the uptime it ended at (`gap_worst_us`, `gap_worst_at_ms`); host tick latency for the window and since boot (`host_tick_max_us`, `host_tick_worst_us`, #315); battery quality and availability, `velocity=unknown` |
 | `TASK` | For `mr_safety`, `mr_control` and `mr_telemetry`: steps, overruns, wake lateness against the tick grid (I6) and step wall time (window maximum and worst since boot). For every task including `nimble_host` and `loopTask`: least free stack (B16) |
-| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water |
+| `RESOURCES` | Free, minimum free and largest free heap (B15); log lines, drops, bytes written, ring high water; serial drain passes that found lines waiting and wrote none because serial took nothing (the log rate limit alone does not count), the longest such stall and the longest single drain call (`serial_blocked_passes`, `serial_stall_worst_ms`, `serial_drain_worst_us`, #315) |
 
 Counters are 32-bit and wrap. Window maxima reset at each report. Step times are wall time,
 including preemption by higher-priority tasks.
+
+**Evidence that outlives a serial pause (#315).** While the USB host does not read, no report
+round runs (it waits for the ring to drain), so nothing about the pause can be printed during
+it. The worst-since-boot values above are kept until reset and appear in the first report after
+reading resumes:
+
+- `gap_worst_us`, `gap_worst_at_ms`: the longest time between two queued Telemetry frames of one
+  session, and the robot uptime (the same clock as the frame's uptime field) of the frame that
+  ended it. A robot that stopped publishing during the pause shows it here.
+- `host_tick_*`: time from the telemetry task posting a tick to `nimble_host` handling it. A
+  blocked or starved BLE host shows here as a latency far above the 1 ms tick, while the
+  `mr_telemetry` `TASK` line stays on time.
+- `serial_*`: whether the USB driver ever held `loopTask` in a write or flush, and how long the
+  serial port made no progress.
 
 **No credentials.** The restricted-lab v1 profile has no controller keys (#157). BLE stores no
 bond keys (#163). The image has no Wi-Fi (#158). Lines carry only the fields above, formatted
@@ -367,6 +405,90 @@ silent while BLE and the runtime kept running. Changing the 0 ms TX timeout to 1
 underflow above) did not cure it. Re-arming the driver with `flush()` when it reports no room
 did. Every later run kept the console alive throughout, including after 30 s without reading.
 
+**C13 finding ([#315](https://github.com/Krzys2002/Mini_Robot/issues/315)).** The 47.75 s
+stall was an operator error, not a firmware fault: according to the operator, Bluetooth in the
+VirtualBox guest disconnected unexpectedly during that run. No image has stalled since. C13
+fails on the VirtualBox host, because that host delivers some frames late (see the 2026-12-09
+reruns). It passes under the whole-pause rule on a native Linux host (2026-12-15):
+
+| Date | Image (build ID) | C13 outcome |
+| --- | --- | --- |
+| 2026-11-20 | `9f7c84106174ebd6` (`ee4e04b`) | FAIL: 47.75 s host-side gap during a 30 s pause (VirtualBox guest, passed-through adapter; [#309 record](../testing/firmware-functions-309-record.md)). Operator error: Bluetooth in the guest disconnected unexpectedly |
+| 2026-11-23 | `60f36cd6df4fcc19` (#310) | No result: the run log ends when the pause starts, with no reason recorded. The next run, 2 min later, failed C3 (Telemetry Read not empty outside a session) |
+| 2026-11-25 | `dcfbf1b536ccd1b2` (#314 branch) | PASS: largest host-side gap 0.186 s (operator's local log, not committed) |
+| 2026-12-05 | `445660c5aed12fab` (this change) | PASS: 30.09 s pause; 301 frames; largest host-side gap 0.189 s; robot uptime advanced 100 ms across it; 261 host writes, slowest 7 ms; robot-retained worst gap since boot 100.4 ms; worst host tick latency 120 µs (VirtualBox guest, BlueZ, robot 9, 20 cycles; 73/74, see below) |
+| 2026-12-09 | `5fea787d54f26670` (#310 merge `9da4a7d`, rebuilt) | FAIL on this host, no stall: 30.10 s pause; 301 frames; largest host-side gap 0.446 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 219 host writes, slowest 14 ms. Run 70/73; C12 also failed (below) |
+| 2026-12-09 | `03bbd47c7f22c673` (#314 merge `a07322a`, rebuilt) | FAIL on this host, no stall: 30.11 s pause; 301 frames; largest host-side gap 0.650 s with robot uptime advancing 100 ms across it (`published_on_time_delivered_late`); 233 host writes, slowest 19 ms. Run 71/73; C5 also failed (below) |
+| 2026-12-15 | `ee394f2f71d98c4d` (PR #338 head `8fab34e`) | PASS under the whole-pause rule: native Ubuntu host, BlueZ, no VM; 30.09 s pause; 301 frames; start gap 0.003 s, end gap 0.082 s, largest gap 0.123 s with robot uptime advancing 100 ms across it (`no_stall`); 297 host writes, none failed, slowest 6 ms; robot-retained worst gap since boot 100.5 ms; worst host tick latency 83 µs. Run 74/74 (robot 9, 20 cycles) |
+
+- **What the 47.75 s means.** The gap is longer than the pause, and the script then sent a
+  fixed 300 writes at 0.1 s spacing and measured only frames received before the loop ended.
+  So the loop itself ran at least 47.75 s, and some host writes took far longer than 0.1 s.
+  The script did not time them, so the stall could have been in the robot or in the host
+  (BlueZ, VirtualBox USB passthrough).
+- **Code reading, not a proof.** In this image only `loopTask` (priority 1) calls `Serial`,
+  with a 1 ms TX timeout. `nimble_host` and `mr_telemetry` never log. The prebuilt
+  configuration filters ESP-IDF and NimBLE logs to errors at run time. No path was found by
+  which a USB host that stops reading can block the BLE host or the telemetry task.
+- **What changed.**
+  - The robot keeps the evidence listed under [Local diagnostics](#local-diagnostics).
+  - The script bounds the pause by time and times every write.
+  - For the largest host-side gap, the script logs the robot uptime and sequence of the
+    frames on both sides, and classifies it as `robot_did_not_publish` or
+    `published_on_time_delivered_late`.
+  - An aborted run now logs its exception.
+  - The C13 pass condition covers the whole pause. It includes the silence from the pause
+    start to the first frame and from the last frame to the pause end, and a pause with no
+    frame fails. Before, only gaps between frames counted, so frames in the first 0.15 s
+    followed by 30 s of silence passed. The PASS results above were judged by that older
+    condition. The 2026-12-05 log cannot be judged again: it records the largest gap between
+    frames but not the receive time of each frame, so the edge silences are unknown. The
+    script now logs the start and end gaps of every pause.
+  - C13 also fails when the write load does not run for the whole pause. The script stops
+    writing after the first failed write, so before this change steady telemetry with no
+    successful write passed. It also fails when a write takes 0.3 s or more, or when fewer
+    than half of one write per 0.1 s are sent (150 in a 30 s pause), so one blocked write
+    cannot pass as a load. The 2026-12-15 run meets both (297 writes, slowest 6 ms). The predicate and the write loop have host-only tests in
+    `.github/scripts/tests/test_gatt_conformance_c13.py`.
+- **Rerun on 2026-12-05 (instrumented image and script, same VirtualBox host).** The stall did
+  not reproduce. The robot published every frame on time throughout the pause, and the BLE
+  host never waited more than 120 µs for a tick, so this image showed no robot-side stall under
+  serial back-pressure. That supports the host-side explanation of the 2026-11-20 failure, but
+  it was not observed directly: the earlier stall has not been reproduced on any host.
+  The script labelled that run's largest gap `robot_did_not_publish`. This was a script
+  error: it compared the robot gap with half the host gap instead of with the silence
+  threshold. It is corrected; a gap below the threshold is now labelled `no_stall`.
+- **Reruns on the #310 and #314 images (2026-12-09, same VirtualBox host, robot 9, 20
+  cycles, script with the whole-pause C13 condition).** Both were rebuilt from their merge
+  commits, so their build IDs differ from the 2026-11-23 and 2026-11-25 runs. Neither stalled:
+  every frame of the pause arrived, and across the largest host-side gap the robot uptime
+  advanced by one period. Both largest gaps were between frames, so the older condition
+  would also have failed them. These images do not report the retained robot-side
+  evidence.
+  - C13 failed on both because the host received one pair of frames 0.446 s and 0.650 s
+    apart, above the 0.3 s silence threshold. The threshold is unchanged: the desktop would
+    report the same gaps as silence.
+  - #310 run, C12: the host received 494 of 500 flood Results, and the flood took 28 s. The
+    robot reported `result_failures=0` and `overloads=0`, so the loss was on the host side.
+  - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry
+    `session=1` arrived with bytes missing; the robot's BLE line showed `state=ready`, and
+    T1 to T5 passed.
+- **Native Linux run on 2026-12-15 (PR #338 image and script).** The same board, attached
+  directly to an Ubuntu host with BlueZ and no VM, passed all 74 checks. C13 passed under the
+  whole-pause rule with the full write load, and C12 received all 500 flood Results in 2.6 s,
+  against 494 in 28 s on the VirtualBox host. The late delivery seen on 2026-12-09 therefore
+  comes from the VirtualBox setup, not from BlueZ or the robot. The robot's
+  `serial_stall_worst_ms` was already 57739 in the first report of the run, so it covers the
+  time after the upload before the script opened the port, not the C13 pause.
+- **Serial byte loss (separate from C13).** In the same run C6 failed because the RUNTIME line
+  that carried `state=Idle expired_flag=1` arrived without its first bytes. Further lines
+  lost bytes in the middle, including the RESOURCES line read after C13. The robot dropped
+  no lines itself (`log_dropped_lines=0`); T5 confirmed the expiry from Telemetry. The loss
+  sits between the USB-JTAG driver and the host. A plausible cause, not verified: the 1 ms TX
+  timeout lets the Arduino HWCDC driver mark the port disconnected and discard its queue
+  when the host polls late, as it may through VirtualBox USB passthrough. Serial-based checks
+  are flaky on this host until that is resolved.
+
 **NOT RUN.** These belong to #166 and #238:
 
 - corrected-image burst/stress reruns for B10 (100 ± 2 ms and spacing ≥ 20 ms);
@@ -380,8 +502,9 @@ did. Every later run kept the console alive throughout, including after 30 s wit
 
 ## Not in this issue
 
-- **Battery.** A battery adapter and its approved evidence. This needs the #238 multimeter
-  comparison and a reviewed hardware record first.
+- **Battery accuracy.** Replacing the provisional #309 evidence with reference-meter
+  evidence needs the #238 multimeter comparison and a reviewed hardware record. Until then
+  the default image reports the battery as unknown.
 - **Frame changes.** Any extension of the frozen v1 frames, such as counters or a fault reason
   in Telemetry. That would need a new protocol version, and none is proposed here.
 - **Desktop.** Desktop consumption of telemetry: #66. Communication metrics: #72.

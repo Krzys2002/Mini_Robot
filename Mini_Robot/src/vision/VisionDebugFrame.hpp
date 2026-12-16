@@ -13,12 +13,19 @@ struct MarkerDebugOverlay {
     std::optional<MarkerGeometry> geometry;
     std::optional<MarkerRejection> rejection;
 };
+struct UndistortedVisionPreview {
+    FramePtr frame;
+    std::vector<MarkerDebugOverlay> markers;
+};
 struct VisionDebugFrame {
     std::uint64_t inputGeneration{}; // Application publication epoch, not a camera sequence.
     FramePtr frame; // Exact raw image used by the detector, never a newer live frame.
     MarkerDetectionsPtr detections;
     std::vector<MarkerDebugOverlay> markers;
     std::optional<double> outputFramesPerSecond; // Completed output cadence, not camera FPS.
+    bool canUndistort{};
+    bool undistortionFailed{};
+    std::optional<UndistortedVisionPreview> undistorted;
 };
 using VisionDebugFramePtr = std::shared_ptr<const VisionDebugFrame>;
 // Returns empty for mismatched/invalid frame metadata. Mutable only while being

@@ -142,6 +142,9 @@ struct TelemetryReport {
     std::uint32_t ticksCoalesced{0};  // Ticks not posted because one was still pending in the host.
     telemetry::TelemetryCounters counters{};
     telemetry::TelemetryWindow window{};
+    telemetry::TelemetryWorstGap worstGap{};                // Since boot (#315).
+    std::optional<std::uint32_t> hostTickMaxUs{};           // Host tick latency in this report window.
+    std::optional<std::uint32_t> hostTickWorstUs{};         // Host tick latency since boot.
     telemetry::BatteryAssessment battery{};
     bool batterySensor{false};
     std::optional<std::uint16_t> batteryRawMillivolts{};
@@ -167,6 +170,10 @@ inline void appendOptional(ReportLine& line, const char* key, const std::optiona
     appendOptional(line, "gap_min_us", r.window.minIntervalUs);
     appendOptional(line, "gap_max_us", r.window.maxIntervalUs);
     appendOptional(line, "periodic_dev_max_us", r.window.periodicDeviationMaxUs);
+    appendOptional(line, "gap_worst_us", r.worstGap.intervalUs);
+    appendf(line, " gap_worst_at_ms=%lu", ul(r.worstGap.endedAtUptimeMs));
+    appendOptional(line, "host_tick_max_us", r.hostTickMaxUs);
+    appendOptional(line, "host_tick_worst_us", r.hostTickWorstUs);
     appendf(line, " battery_mv=");
     if (r.battery.telemetryMillivolts) appendf(line, "%u", static_cast<unsigned>(*r.battery.telemetryMillivolts));
     else appendf(line, "unknown");
@@ -218,7 +225,8 @@ struct HeapReport {
     std::size_t largestFreeBlock{0};
 };
 
-[[nodiscard]] inline ReportLine resourcesLine(const HeapReport& heap, const LogStats& log) noexcept
+[[nodiscard]] inline ReportLine resourcesLine(const HeapReport& heap, const LogStats& log,
+                                              const SerialDrainStats& serial = {}) noexcept
 {
     ReportLine line;
     appendf(line, "RESOURCES heap_free=%lu heap_min_free=%lu heap_largest=%lu log_lines=%lu log_dropped_lines=%lu "
@@ -226,6 +234,8 @@ struct HeapReport {
             static_cast<ULong>(heap.freeBytes), static_cast<ULong>(heap.minimumFreeBytes),
             static_cast<ULong>(heap.largestFreeBlock), ul(log.lines), ul(log.droppedLines), ul(log.droppedBytes),
             ul(log.writtenBytes), static_cast<ULong>(log.highWater), static_cast<ULong>(LogRing::kCapacity));
+    appendf(line, " serial_blocked_passes=%lu serial_stall_worst_ms=%lu serial_drain_worst_us=%lu",
+            ul(serial.blockedPasses), ul(serial.stallWorstMs), ul(serial.drainWorstUs));
     return line;
 }
 

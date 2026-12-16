@@ -62,6 +62,7 @@ public:
     {
         owner_.receiveCameraState(state);
     }
+    void onCameraExposureChanged() override { owner_.publishCameraExposure(); }
     void onCameraError(const CameraError& error) override
     {
         owner_.log_.error("Camera error: " + error.message);
@@ -117,8 +118,10 @@ DesktopController::DesktopController(RobotManager& robots, WorldModel& world,
     : QObject(parent), manualConfig_(manual), robots_(robots), world_(world), robotId_(robotId),
       log_(std::move(log)), events_(std::make_shared<EventSink>(*this))
 {
-    if (!std::isfinite(manual.maximumLinearMetersPerSecond) || manual.maximumLinearMetersPerSecond <= 0
-        || !std::isfinite(manual.maximumAngularRadiansPerSecond) || manual.maximumAngularRadiansPerSecond <= 0
+    const auto invalidLimit = [](const std::optional<double>& limit) {
+        return limit && (!std::isfinite(*limit) || *limit <= 0);
+    };
+    if (invalidLimit(manual.maximumLinearMetersPerSecond) || invalidLimit(manual.maximumAngularRadiansPerSecond)
         || manual.refreshInterval.count() <= 0 || manual.commandValidity <= manual.refreshInterval
         || manual.commandValidity.count() > std::numeric_limits<int>::max())
         throw std::invalid_argument("Manual control requires finite positive bounds and validity longer than refresh");
@@ -220,6 +223,21 @@ void DesktopController::publishCameraActions()
     const bool stopping = cameraRequest_ == CameraState::Stopping || state == CameraState::Stopping;
     emit cameraActionsChanged(ready && !cameraRequest_ && !active,
                               ready && !stopping && (active || cameraRequest_.has_value()));
+    if (publication == cameraPublicationGeneration_) publishCameraExposure();
+}
+
+void DesktopController::publishCameraExposure()
+{
+    const auto state = camera_ ? camera_->exposureState() : CameraExposureState::Unsupported;
+    emit cameraExposureChanged(state, camera_ && camera_->state() == CameraState::Streaming
+        && !cameraRequest_ && !replacementPending_ && !shuttingDown_);
+}
+
+void DesktopController::setManualCameraExposure(bool enabled)
+{
+    if (camera_ && camera_->state() == CameraState::Streaming && !cameraRequest_
+        && !replacementPending_ && !shuttingDown_)
+        camera_->setManualExposure(enabled);
 }
 
 void DesktopController::startCamera()
@@ -390,12 +408,49 @@ void DesktopController::receiveConnectionState(RobotId id, ConnectionState state
         log_.info("Connection state: " + text.toStdString(), id);
     }
     emit connectionStatusChanged(text, state == ConnectionState::Connected, active);
+    publishVelocityLimits(id, state);
     publishRobotChoices();
     publishRobotActions();
     if (state != ConnectionState::Connected) {
         emit manualStatusChanged(QStringLiteral("Manual input inactive — %1").arg(text));
         emit telemetryDescriptionChanged(QStringLiteral("No active telemetry"));
     }
+}
+
+ResolvedVelocityLimits DesktopController::velocityLimits() const
+{
+    return resolveVelocityLimits(manualConfig_.maximumLinearMetersPerSecond,
+        manualConfig_.maximumAngularRadiansPerSecond, robots_.motionLimits(robotId_));
+}
+
+void DesktopController::publishVelocityLimits(RobotId id, ConnectionState state)
+{
+    const auto resolved = velocityLimits();
+    emit velocityLimitsChanged(resolved.linear.value, resolved.angular.value);
+    if (state != ConnectionState::Connected) return;
+    if (robots_.hasInvalidMotionLimits(id)) {
+        const auto message = QStringLiteral("Invalid robot-advertised velocity limits — motion unavailable");
+        log_.warning(message.toStdString(), id);
+        emit manualStatusChanged(message);
+        return;
+    }
+    const auto advertised = robots_.motionLimits(id);
+    const auto axis = [](const char* name, const char* unit, const ResolvedVelocityLimit& limit,
+                         const std::optional<double>& configured, std::optional<double> robot) {
+        return std::string{name} + " " + std::to_string(limit.value) + " " + unit + " ("
+            + velocityLimitSourceName(limit.source) + "; configured "
+            + (configured ? std::to_string(*configured) : std::string{"unset"}) + ", advertised "
+            + (robot ? std::to_string(*robot) : std::string{"none"}) + ")";
+    };
+    log_.info("Effective velocity limits: "
+        + axis("linear", "m/s", resolved.linear, manualConfig_.maximumLinearMetersPerSecond,
+               advertised ? std::optional{advertised->maximumLinearMetersPerSecond} : std::nullopt)
+        + ", "
+        + axis("angular", "rad/s", resolved.angular, manualConfig_.maximumAngularRadiansPerSecond,
+               advertised ? std::optional{advertised->maximumAngularRadiansPerSecond} : std::nullopt), id);
+    if (resolved.linear.configuredAboveAdvertised || resolved.angular.configuredAboveAdvertised)
+        log_.warning("Configured manual velocity limit exceeds the robot's advertised limit; "
+                     "using the robot's limit", id);
 }
 
 void DesktopController::receiveTelemetry(const RobotTelemetry& telemetry)
@@ -444,7 +499,8 @@ bool DesktopController::externalControlPermitted() const
     return !unsafe && initialized_ && !shuttingDown_ && !manualFault_ && !selectedAmbiguous()
         && session && session->connectRequested && !session->removing
         && session->connection == ConnectionState::Connected && !session->emergencyStopRequested
-        && session->safety == DesktopSafetyState::Ready && !session->safetyFault;
+        && session->safety == DesktopSafetyState::Ready && !session->safetyFault
+        && !robots_.hasInvalidMotionLimits(robotId_);
 }
 
 void DesktopController::setExternalControlActive(bool active)
@@ -545,9 +601,10 @@ void DesktopController::beginManualDrive(double linear, double angular)
         cancelManualDrive();
         return;
     }
+    const auto limits = velocityLimits().limits();
     manualVelocity_ = VelocityCommand{
-        std::clamp(linear, -manualConfig_.maximumLinearMetersPerSecond, manualConfig_.maximumLinearMetersPerSecond),
-        std::clamp(angular, -manualConfig_.maximumAngularRadiansPerSecond, manualConfig_.maximumAngularRadiansPerSecond)};
+        std::clamp(linear, -limits.maximumLinearMetersPerSecond, limits.maximumLinearMetersPerSecond),
+        std::clamp(angular, -limits.maximumAngularRadiansPerSecond, limits.maximumAngularRadiansPerSecond)};
     refreshManualDrive();
     if (manualVelocity_) manualRefresh_.start();
 }
@@ -623,6 +680,7 @@ void DesktopController::setWorkspaceBounds(std::optional<WorkspaceBounds> bounds
     workspaceRevision_.clear();
     world_.setWorkspaceBounds(bounds);
     if (initialized_) publishWorld();
+    emit workspaceFrameChanged();
 }
 
 void DesktopController::setWorkspaceCalibration(const std::optional<WorkspaceCalibrationProfile>& profile)
@@ -651,6 +709,7 @@ void DesktopController::setWorkspaceCalibration(const std::optional<WorkspaceCal
         : QStringLiteral(" · tabletop tag centre only (no height/mount correction)");
     world_.setWorkspaceFrame(profile->bounds, profile->frameId);
     if (initialized_) publishWorld();
+    emit workspaceFrameChanged();
 }
 
 void DesktopController::publishWorld()

@@ -48,7 +48,8 @@ endif()
 add_executable(micro_robot_calibration_tests calibration/CalibrationCaptureTest.cpp
     calibration/IntrinsicCalibrationTest.cpp calibration/CalibrationProfileTest.cpp
     calibration/WorkspaceCalibrationTest.cpp calibration/TabletopHomographyTest.cpp
-    calibration/WorkspaceAcquisitionTest.cpp calibration/WorkspaceDiagnosticsTest.cpp calibration/WorkspaceDistanceTest.cpp)
+    calibration/WorkspaceAcquisitionTest.cpp calibration/WorkspaceDiagnosticsTest.cpp calibration/WorkspaceDistanceTest.cpp
+    calibration/TabletopProjectionTest.cpp)
 target_link_libraries(micro_robot_calibration_tests PRIVATE micro_robot_calibration GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_calibration_tests)
 gtest_discover_tests(micro_robot_calibration_tests DISCOVERY_MODE PRE_TEST)
@@ -92,6 +93,11 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         main.cpp
         calibration/QtCalibrationProfileStoreTest.cpp
         calibration/QtWorkspaceProfileStoreTest.cpp
+        world/QtObstacleMapStoreTest.cpp
+        ui/ObstacleEditorTest.cpp
+        ui/PlanningMapControllerTest.cpp
+        ui/ObstacleDetectionControllerTest.cpp
+        ui/RobotKeepOutControllerTest.cpp
         ui/VisionControllerTest.cpp
         ui/ControlLoopSchedulerTest.cpp
         ui/LiveVisualControlTest.cpp
@@ -99,6 +105,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
         ui/WorkspaceDistanceTest.cpp
         ui/WorkspaceDiagnosticsTest.cpp
         ui/WorkspaceCalibrationTest.cpp
+        ui/CalibrationImageViewTest.cpp
+        ui/TopViewTest.cpp
         ui/CalibrationWizardTest.cpp
         ui/QtCameraSourceTest.cpp
         ui/RobotControlPanelTest.cpp
@@ -114,7 +122,8 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     micro_robot_target_defaults(micro_robot_calibration_audit)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     target_link_libraries(micro_robot_tests PRIVATE
-        micro_robot_ui micro_robot_simulation micro_robot_camera_discovery micro_robot_calibration_profiles GTest::gtest Qt6::Test
+        micro_robot_ui micro_robot_simulation micro_robot_camera_discovery micro_robot_calibration_profiles micro_robot_obstacle_store
+        GTest::gtest Qt6::Test
     )
     if(TARGET micro_robot_camera_v4l2)
         target_sources(micro_robot_tests PRIVATE camera/V4l2CameraTest.cpp)
@@ -141,6 +150,11 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
             COMMAND micro_robot_tests --gtest_filter=VisionDebugViewTest.*)
         set_tests_properties(VisionDebug.ScaleFactor${suffix} PROPERTIES
             ENVIRONMENT "QT_SCALE_FACTOR=${factor}" LABELS "ui;gui")
+        add_test(NAME VisualControl.ScaleFactor${suffix}
+            COMMAND micro_robot_tests
+                --gtest_filter=LiveVisualControlTest.TargetPanelAppliesCoordinatesStartsStopsAndRendersAtScale:LiveVisualControlTest.UndistortedPreviewKeepsTargetAndWaypointsInTheDisplayedCoordinateSpace)
+        set_tests_properties(VisualControl.ScaleFactor${suffix} PROPERTIES
+            ENVIRONMENT "QT_SCALE_FACTOR=${factor}" LABELS "ui;gui")
     endforeach()
 endif()
 
@@ -151,7 +165,7 @@ target_link_libraries(micro_robot_robot_manager_tests PRIVATE
 micro_robot_target_defaults(micro_robot_robot_manager_tests)
 gtest_discover_tests(micro_robot_robot_manager_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
-add_executable(micro_robot_control_tests control/DifferentialDriveTest.cpp)
+add_executable(micro_robot_control_tests control/DifferentialDriveTest.cpp control/VelocityLimitsTest.cpp)
 target_link_libraries(micro_robot_control_tests PRIVATE micro_robot_control GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_control_tests)
 gtest_discover_tests(micro_robot_control_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
@@ -162,7 +176,7 @@ target_link_libraries(micro_robot_control_loop_tests PRIVATE
 micro_robot_target_defaults(micro_robot_control_loop_tests)
 gtest_discover_tests(micro_robot_control_loop_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
-add_executable(micro_robot_goal_controller_tests control/GoalPointControllerTest.cpp)
+add_executable(micro_robot_goal_controller_tests control/GoalPointControllerTest.cpp control/PathTrackingControllerTest.cpp)
 target_link_libraries(micro_robot_goal_controller_tests PRIVATE
     micro_robot_control_loop micro_robot_control micro_robot_tracking micro_robot_simulation GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_goal_controller_tests)
@@ -225,12 +239,38 @@ gtest_discover_tests(micro_robot_vision_observation_tests DISCOVERY_MODE PRE_TES
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/vision/RobotObservationLabels.cmake")
 
+# Classical tabletop obstacle detection (#94); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_detection_tests vision/BackgroundDifferenceDetectorTest.cpp
+    vision/CellLabelMapTest.cpp vision/CameraCellEvidenceTest.cpp vision/ObstacleDetectionPipelineTest.cpp
+    vision/ObstacleFrameFixtures.hpp vision/ObstacleGeometryFixtures.hpp)
+target_link_libraries(micro_robot_obstacle_detection_tests PRIVATE
+    micro_robot_obstacle_detection GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_obstacle_detection_tests)
+gtest_discover_tests(micro_robot_obstacle_detection_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
+# Exact temporal obstacle filter (#95 95a) and matched-frame robot masking with
+# keep-out release (#320); Qt- and OpenCV-free.
+add_executable(micro_robot_obstacle_tracking_tests world/ObstacleTrackerTest.cpp world/RobotMaskingTest.cpp)
+target_link_libraries(micro_robot_obstacle_tracking_tests PRIVATE
+    micro_robot_obstacle_tracking micro_robot_planning micro_robot_tracking GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_obstacle_tracking_tests)
+gtest_discover_tests(micro_robot_obstacle_tracking_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
 add_executable(micro_robot_world_tests world/WorldModelTest.cpp world/WorkspaceTest.cpp
-    world/RobotTrackerTest.cpp world/MetricPathTest.cpp)
+    world/RobotTrackerTest.cpp world/MetricPathTest.cpp world/ObstacleTest.cpp
+    world/ObstacleMapFileTest.cpp world/ObstacleDraftTest.cpp world/OccupancyGridTest.cpp
+    world/OccupancyMapTest.cpp world/ObstacleContoursTest.cpp)
 target_link_libraries(micro_robot_world_tests PRIVATE
     micro_robot_world micro_robot_tracking micro_robot_planning GTest::gtest_main)
 micro_robot_target_defaults(micro_robot_world_tests)
 gtest_discover_tests(micro_robot_world_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
+
+# Conservative clearance, collision queries and planning maps (#91); Qt-free.
+add_executable(micro_robot_planning_tests planning/ClearanceFieldTest.cpp planning/CollisionCheckerTest.cpp
+    planning/PlanningMapTest.cpp planning/RobotKeepOutsTest.cpp)
+target_link_libraries(micro_robot_planning_tests PRIVATE micro_robot_planning GTest::gtest_main)
+micro_robot_target_defaults(micro_robot_planning_tests)
+gtest_discover_tests(micro_robot_planning_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS "core")
 
 add_executable(micro_robot_logging_tests logging/LoggerTest.cpp)
 target_link_libraries(micro_robot_logging_tests PRIVATE micro_robot_logging GTest::gtest_main)
@@ -240,6 +280,8 @@ gtest_discover_tests(micro_robot_logging_tests DISCOVERY_MODE PRE_TEST PROPERTIE
 add_executable(micro_robot_configuration_tests configuration/ConfigLoaderTest.cpp)
 target_link_libraries(micro_robot_configuration_tests PRIVATE
     micro_robot_configuration GTest::gtest_main
+    # Checks that the obstacle detection defaults match the detector's own.
+    micro_robot_obstacle_detection
 )
 # The shipped example file must stay valid and match the built-in defaults.
 target_compile_definitions(micro_robot_configuration_tests PRIVATE

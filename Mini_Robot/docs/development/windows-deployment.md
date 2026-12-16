@@ -1,7 +1,6 @@
 # Windows deployment
 
-Source: [Windows CI workflow](../../../.github/workflows/windows-build-test.yml),
-[CMake presets](../../CMakePresets.json), and
+Source: [CMake presets](../../CMakePresets.json) and
 [deployment script](../../tools/windows/Deploy-WindowsDesktop.ps1).
 
 This guide covers packaging the desktop executable and its runtime dependencies

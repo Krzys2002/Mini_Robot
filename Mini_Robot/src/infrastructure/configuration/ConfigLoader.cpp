@@ -65,6 +65,22 @@ bool applyPositiveDouble(std::string_view text, double& destination)
     return true;
 }
 
+bool applyNonNegativeDouble(std::string_view text, double& destination)
+{
+    const auto value = parseDouble(text);
+    if (!value || *value < 0.0) return false;
+    destination = *value;
+    return true;
+}
+
+bool applyPositiveCount(std::string_view text, std::uint32_t& destination)
+{
+    const auto value = parseInteger<std::uint32_t>(text);
+    if (!value || *value == 0) return false;
+    destination = *value;
+    return true;
+}
+
 std::optional<milliseconds> parseMilliseconds(std::string_view text, milliseconds min, milliseconds max)
 {
     const auto value = parseInteger<std::int64_t>(text);
@@ -121,9 +137,17 @@ std::optional<std::optional<CameraResolution>> parseResolution(std::string_view 
     return CameraResolution{*width, *height};
 }
 
+std::string optionalLimitText(const std::optional<double>& limit)
+{
+    return limit ? std::to_string(*limit) : std::string{"unset (robot-advertised)"};
+}
+
 // Bounds keep the demo timer responsive without allowing a busy loop.
 constexpr milliseconds minInterval{1};
 constexpr milliseconds maxInterval{10'000};
+// Robot mask limits (#320); they match the masker's own validation.
+constexpr milliseconds maxMaskPoseSkew{10'000};
+constexpr milliseconds maxLostRobotHold{600'000};
 
 // The single table of recognised settings: file keys are mapped to typed fields
 // here and nowhere else.
@@ -144,7 +168,7 @@ const std::array settings{
             config.manual.maximumLinearMetersPerSecond = value;
             return true;
         },
-        [](const ApplicationConfig& config) { return std::to_string(config.manual.maximumLinearMetersPerSecond); }},
+        [](const ApplicationConfig& config) { return optionalLimitText(config.manual.maximumLinearMetersPerSecond); }},
     Setting{"manual.maximum_angular_rad_per_s", "a finite positive SI speed limit",
         [](std::string_view text, ApplicationConfig& config) {
             std::istringstream stream{std::string{text}};
@@ -154,7 +178,7 @@ const std::array settings{
             config.manual.maximumAngularRadiansPerSecond = value;
             return true;
         },
-        [](const ApplicationConfig& config) { return std::to_string(config.manual.maximumAngularRadiansPerSecond); }},
+        [](const ApplicationConfig& config) { return optionalLimitText(config.manual.maximumAngularRadiansPerSecond); }},
     Setting{"visual_control.position_gain_per_s", "a finite positive gain",
         [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.visualControl.positionGainPerSecond); },
         [](const ApplicationConfig& config) { return std::to_string(config.visualControl.positionGainPerSecond); }},
@@ -183,6 +207,89 @@ const std::array settings{
             return value.has_value();
         },
         [](const ApplicationConfig& config) { return std::string{config.visualControl.alignFinalHeading ? "true" : "false"}; }},
+    Setting{"robot_footprint.radius_m", "a finite positive distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.robotFootprint.radiusMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.radiusMeters); }},
+    Setting{"robot_footprint.safety_margin_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.safetyMarginMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.safetyMarginMeters); }},
+    Setting{"robot_footprint.height_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.heightMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.heightMeters); }},
+    Setting{"robot_footprint.localization_uncertainty_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.localizationUncertaintyMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.localizationUncertaintyMeters); }},
+    Setting{"robot_footprint.max_speed_m_per_s", "a finite positive SI speed",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.robotFootprint.maxSpeedMetersPerSecond); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.maxSpeedMetersPerSecond); }},
+    Setting{"robot_footprint.keepout_max_growth_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.robotFootprint.keepOutMaxGrowthMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.keepOutMaxGrowthMeters); }},
+    Setting{"obstacle_detection.enabled", "true or false",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto value = parseBool(text);
+            if (value) config.obstacleDetection.enabled = *value;
+            return value.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::string{config.obstacleDetection.enabled ? "true" : "false"}; }},
+    Setting{"obstacle_detection.period_ms", "an integer from 1 to 10000",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto period = parseMilliseconds(text, minInterval, maxInterval);
+            if (period) config.obstacleDetection.period = *period;
+            return period.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.period.count()); }},
+    Setting{"obstacle_detection.luma_threshold", "a finite positive 8-bit difference",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.obstacleDetection.lumaThreshold); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.lumaThreshold); }},
+    Setting{"obstacle_detection.chroma_threshold", "a finite positive 8-bit difference",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.obstacleDetection.chromaThreshold); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.chromaThreshold); }},
+    Setting{"obstacle_detection.min_blob_pixels", "an integer from 1 to 4294967295",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveCount(text, config.obstacleDetection.minBlobPixels); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.minBlobPixels); }},
+    Setting{"obstacle_detection.min_pixels_per_cell", "an integer from 1 to 4294967295",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveCount(text, config.obstacleDetection.minPixelsPerCell); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.minPixelsPerCell); }},
+    Setting{"obstacle_detection.min_hit_pixels", "an integer from 1 to 4294967295",
+        [](std::string_view text, ApplicationConfig& config) { return applyPositiveCount(text, config.obstacleDetection.minHitPixels); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.minHitPixels); }},
+    Setting{"obstacle_detection.hit_fraction", "a finite number in (0,1]",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto value = parseDouble(text);
+            if (!value || *value <= 0 || *value > 1) return false;
+            config.obstacleDetection.hitFraction = *value;
+            return true;
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.hitFraction); }},
+    Setting{"obstacle_detection.free_fraction", "a finite number in [0,1)",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto value = parseDouble(text);
+            if (!value || *value < 0 || *value >= 1) return false;
+            config.obstacleDetection.freeFraction = *value;
+            return true;
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.freeFraction); }},
+    Setting{"obstacle_detection.robot_mask_margin_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.robotMaskMarginMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.robotMaskMarginMeters); }},
+    Setting{"obstacle_detection.max_mask_pose_skew_ms", "an integer from 0 to 10000",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto skew = parseMilliseconds(text, milliseconds{0}, maxMaskPoseSkew);
+            if (skew) config.obstacleDetection.maxMaskPoseSkew = *skew;
+            return skew.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.maxMaskPoseSkew.count()); }},
+    Setting{"obstacle_detection.max_mask_motion_growth_m", "a finite non-negative distance",
+        [](std::string_view text, ApplicationConfig& config) { return applyNonNegativeDouble(text, config.obstacleDetection.maxMaskMotionGrowthMeters); },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.maxMaskMotionGrowthMeters); }},
+    Setting{"obstacle_detection.lost_robot_hold_ms", "an integer from 0 to 600000",
+        [](std::string_view text, ApplicationConfig& config) {
+            const auto hold = parseMilliseconds(text, milliseconds{0}, maxLostRobotHold);
+            if (hold) config.obstacleDetection.lostRobotHold = *hold;
+            return hold.has_value();
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.obstacleDetection.lostRobotHold.count()); }},
     Setting{"logging.level", "one of debug, info, warning, error",
         [](std::string_view value, ApplicationConfig& config) {
             const auto level = parseLogLevel(value);
