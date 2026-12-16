@@ -143,7 +143,8 @@ inline constexpr std::size_t kLogBurstBytes = timing::kLogBytesPerSecondMax;
 inline constexpr std::size_t kReportBackpressureBytes = 0;
 
 // Serial back-pressure evidence (#315), kept until the next reset and reported once the host
-// reads again. A blocked pass found lines waiting and wrote none; a stall is a run of blocked
+// reads again. A blocked pass found lines waiting and wrote none because the sink took nothing
+// (a pass held back only by the byte budget is not blocked); a stall is a run of blocked
 // passes, measured from the start of its first pass to the end of its last. The longest drain
 // call shows whether the USB driver ever held loopTask inside a write or flush.
 struct SerialDrainStats {
@@ -154,11 +155,11 @@ struct SerialDrainStats {
 
 class SerialDrainMonitor {
 public:
-    // One drain call that ran from `start` to `end`, found `pending` lines and wrote `written` bytes.
-    void record(Instant start, Instant end, bool pending, std::size_t written) noexcept
+    // One drain call that ran from `start` to `end`; `sinkBlocked` is drainLog()'s answer.
+    void record(Instant start, Instant end, bool sinkBlocked) noexcept
     {
         stats_.drainWorstUs = std::max(stats_.drainWorstUs, saturatingU32(end - start));
-        if (!pending || written > 0) {
+        if (!sinkBlocked) {
             stallStart_.reset();
             return;
         }
@@ -184,14 +185,24 @@ private:
 };
 
 // One drain pass: at most two writes (the ring may wrap). Returns the bytes written.
-inline std::size_t drainLog(LogRing& ring, ByteBudget& budget, ILogSink& sink, Instant now) noexcept
+// `sinkBlocked`, if given, is set when lines waited and none were written because the sink had
+// no room or took nothing it was offered; an empty ring or a spent budget leaves it false.
+inline std::size_t drainLog(LogRing& ring, ByteBudget& budget, ILogSink& sink, Instant now,
+                            bool* sinkBlocked = nullptr) noexcept
 {
+    if (sinkBlocked) *sinkBlocked = false;
     std::size_t total = 0;
     for (int pass = 0; pass < 2 && !ring.empty(); ++pass) {
         const auto run = ring.readable();
-        const std::size_t allowed = std::min({run.size(), budget.available(now), sink.writable()});
-        if (allowed == 0) break;
+        // Asked once per write: the real sink may flush inside it.
+        const std::size_t room = sink.writable();
+        const std::size_t allowed = std::min({run.size(), budget.available(now), room});
+        if (allowed == 0) {
+            if (sinkBlocked && total == 0) *sinkBlocked = room == 0;
+            break;
+        }
         const std::size_t written = std::min(sink.write(run.first(allowed)), allowed);
+        if (sinkBlocked && total == 0) *sinkBlocked = written == 0;
         ring.consume(written);
         budget.spend(written);
         total += written;

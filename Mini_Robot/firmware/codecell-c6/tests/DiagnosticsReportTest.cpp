@@ -127,18 +127,50 @@ TEST(SerialDrainMonitorTest, MeasuresTheLongestRunWithoutProgressAndTheLongestCa
 {
     // #315: the host stops reading for 30 s while lines keep waiting, then reads again.
     SerialDrainMonitor monitor;
-    monitor.record(0ms, 1ms, false, 0);  // Nothing waiting: not blocked.
-    monitor.record(100ms, 101ms, true, 80);
+    monitor.record(0ms, 1ms, false);  // Nothing waiting, or bytes written: not blocked.
+    monitor.record(100ms, 101ms, false);
     for (int i = 0; i < 300; ++i) {
         const Instant start{1s + std::chrono::milliseconds{100 * i}};
-        monitor.record(start, start + 200us, true, 0);
+        monitor.record(start, start + 200us, true);
     }
-    monitor.record(31s, 31s + 3ms, true, 64);  // Progress ends the stall; the longest call so far.
-    monitor.record(32s, 32s + 100us, true, 0);  // A new, short stall does not replace the worst.
+    monitor.record(31s, 31s + 3ms, false);  // Progress ends the stall; the longest call so far.
+    monitor.record(32s, 32s + 100us, true);  // A new, short stall does not replace the worst.
     const auto& stats = monitor.stats();
     EXPECT_EQ(stats.blockedPasses, 301U);
     EXPECT_EQ(stats.stallWorstMs, 29'900U);  // From the first blocked pass to the end of the last.
     EXPECT_EQ(stats.drainWorstUs, 3'000U);
+}
+
+TEST(LogRingTest, ReportsABlockedSinkButNotASpentBudget)
+{
+    // #315: only a sink that takes nothing may count as a serial stall.
+    LogRing ring;
+    ByteBudget budget{2048, 2048};
+    FakeSink sink;
+    bool blocked = true;
+
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // Nothing waiting.
+    EXPECT_FALSE(blocked);
+
+    ASSERT_TRUE(ring.push("RUNTIME state=Idle"));
+    budget.spend(budget.available(1s));
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // Rate limit only.
+    EXPECT_FALSE(blocked);
+
+    sink.room = 0;
+    EXPECT_EQ(drainLog(ring, budget, sink, 1s, &blocked), 0U);  // No room, budget also spent.
+    EXPECT_TRUE(blocked);
+    EXPECT_EQ(drainLog(ring, budget, sink, 2s, &blocked), 0U);  // No room.
+    EXPECT_TRUE(blocked);
+
+    sink.room = 64;
+    sink.takeAtMost = 0;  // Room offered, nothing taken.
+    EXPECT_EQ(drainLog(ring, budget, sink, 3s, &blocked), 0U);
+    EXPECT_TRUE(blocked);
+
+    sink.takeAtMost = 4;  // A partial write is progress.
+    EXPECT_EQ(drainLog(ring, budget, sink, 4s, &blocked), 4U);
+    EXPECT_FALSE(blocked);
 }
 
 TEST(LogRingTest, DrainedAverageStaysWithinTheB13Budget)

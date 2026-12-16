@@ -165,9 +165,9 @@ void logf(const char* format, ...)
 void drainLog()
 {
     const auto start = firmwareClock.nowMicroseconds();
-    const bool pending = !logRing.empty();
-    const auto written = diagnostics::drainLog(logRing, logBudget, logSink, start);
-    serialDrain.record(start, firmwareClock.nowMicroseconds(), pending, written);
+    bool sinkBlocked = false;
+    (void)diagnostics::drainLog(logRing, logBudget, logSink, start, &sinkBlocked);
+    serialDrain.record(start, firmwareClock.nowMicroseconds(), sinkBlocked);
 }
 
 // Restart path only: write out what the ring holds, then the USB buffer.
