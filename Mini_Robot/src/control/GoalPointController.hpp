@@ -95,9 +95,11 @@ private:
         // Heading pulses have overshot the target both ways: the plant's smallest
         // turn is coarser than the inner band, so the configured tolerance applies.
         bool relaxHeading{};
-        // Tracked point's distance from the goal when the turning centre is
-        // steered instead; arrival also requires it inside the position tolerance.
+        // Tracked point's distance from the goal and from the turning centre when
+        // the centre is steered instead; arrival also requires the tracked point
+        // inside the position tolerance.
         double trackedDistance{};
+        double trackedOffset{};
     };
     [[nodiscard]] std::optional<GoalPointEvaluation> evaluateWithPreviousState(
         const Pose2D& measured, const Pose2D& target,

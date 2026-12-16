@@ -63,6 +63,10 @@ constexpr double BreakawayDistance = .004;
 // A position pulse that moved the tracked point less than this left the robot in
 // place; the next one is a drive kick step stronger.
 constexpr double DetectablePositionChange = .002;
+// With the turning centre in place, a remaining heading error that swings the
+// tracked point by more than this fraction of the position tolerance is turned
+// out; a smaller one leaves room to bring the centre further in instead.
+constexpr double TrackedSwingFraction = .5;
 // Continuous in-place turns stay within this multiple of the sustain minimum: an
 // already turning robot speeds up steeply above it, which with the actuation lag
 // overshoots. Kicks may exceed it to break away from rest.
@@ -158,12 +162,15 @@ std::optional<GoalPointEvaluation> GoalPointController::evaluateWithPreviousStat
         if (!useInnerTolerance || distance <= config_.positionTolerance.value) {
             if (bench.trackedDistance <= config_.positionTolerance.value)
                 return GoalPointEvaluation{GoalControlState::Arrived, error, {}};
-            // The turning centre is in place but the remaining heading error swings
-            // the tracked point outside the tolerance: turning toward the goal
-            // heading brings it in without moving the centre.
-            return GoalPointEvaluation{GoalControlState::AligningHeading, error,
-                {0.0, boundedProportional(config_.finalHeadingGainPerSecond, error.finalHeadingRadians,
-                                          config_.maximumAngularRadiansPerSecond)}};
+            // The turning centre is in place but the tracked point is not. A large
+            // swing from the remaining heading error is turned out without moving
+            // the centre; a small one, which pulses may not resolve, is closed by
+            // approaching with the centre instead.
+            const double swing = 2. * bench.trackedOffset * std::sin(std::abs(error.finalHeadingRadians) / 2.);
+            if (swing > TrackedSwingFraction * config_.positionTolerance.value)
+                return GoalPointEvaluation{GoalControlState::AligningHeading, error,
+                    {0.0, boundedProportional(config_.finalHeadingGainPerSecond, error.finalHeadingRadians,
+                                              config_.maximumAngularRadiansPerSecond)}};
         }
     }
     // A goal a few centimetres behind is usually an overshoot: backing onto it
@@ -197,7 +204,7 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
     const bool compensate = bench && config_.compensatePlant;
     auto measured = compensate ? predicted(input) : *input.robot.pose;
     auto target = input.target;
-    double trackedDistance = 0.;
+    double trackedDistance = 0., trackedOffset = 0.;
     if (compensate && config_.alignFinalHeading) {
         updateTurningCentre(input);
         // Steer the point the robot turns about onto where it must stand for the
@@ -206,12 +213,13 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
         // the goal region; at the goal heading both errors are the same.
         if (turningCentreKnown()) {
             trackedDistance = std::hypot(target.x.value - measured.x.value, target.y.value - measured.y.value);
+            trackedOffset = std::hypot(centreForward_, centreLeft_);
             measured = turningCentre(measured);
             target = turningCentre(target);
         }
     }
     const auto result = evaluateWithPreviousState(measured, target, state_,
-        {bench, compensate, reversing_, compensate && headingBracketed_, trackedDistance});
+        {bench, compensate, reversing_, compensate && headingBracketed_, trackedDistance, trackedOffset});
     if (!result) return std::nullopt;
     const bool confirmingPosition = !config_.alignFinalHeading && precisionPhase_ == PrecisionPhase::Arrival;
     if (confirmingPosition && result->error.distanceMeters > config_.positionTolerance.value * BenchPositionEntryFraction
@@ -504,12 +512,16 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
             if (!settled(input, PrecisionPhase::Position)) return {};
             if (compensate) {
                 // A pulse that left the robot in place was lost to static friction;
-                // the next one is stronger, up to the cap.
+                // the next one is stronger, up to the cap. One that moved it lets
+                // the next one step back down, so a raised level does not persist.
                 const auto& pose = *input.robot.pose;
-                if (positionBeforePulse_ && std::hypot(pose.x.value - positionBeforePulse_->x.value,
-                        pose.y.value - positionBeforePulse_->y.value) < DetectablePositionChange)
-                    positionPulseSpeed_ = std::min(config_.maximumLinearMetersPerSecond,
-                        std::max(positionPulseSpeed_, std::abs(command.linearMetersPerSecond)) + DriveKickStep);
+                if (positionBeforePulse_) {
+                    const bool moved = std::hypot(pose.x.value - positionBeforePulse_->x.value,
+                        pose.y.value - positionBeforePulse_->y.value) >= DetectablePositionChange;
+                    positionPulseSpeed_ = moved ? std::max(0., positionPulseSpeed_ - DriveKickStep)
+                        : std::min(config_.maximumLinearMetersPerSecond,
+                                   std::max(positionPulseSpeed_, std::abs(command.linearMetersPerSecond)) + DriveKickStep);
+                }
                 positionBeforePulse_ = pose;
                 command.linearMetersPerSecond = std::copysign(
                     std::max(positionPulseSpeed_, std::abs(command.linearMetersPerSecond)), command.linearMetersPerSecond);

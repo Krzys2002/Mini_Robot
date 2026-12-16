@@ -693,7 +693,7 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         {"position_exit_tolerance_m", goal.positionExitTolerance.value},
         {"heading_tolerance_rad", goal.headingTolerance.value},
         {"turn_in_place_rad", goal.turnInPlaceAngle.value},
-        {"actuation_lag_s", goal.actuationLagSeconds},
+        {"actuation_lag_s", pathController_ ? 0. : goal.actuationLagSeconds}, // Paths do not compensate.
         {"align_final_heading", !pathController_ && goal.alignFinalHeading}};
     if (pathController_) {
         header.insert("path_length_m", pathController_->lengthMeters());
