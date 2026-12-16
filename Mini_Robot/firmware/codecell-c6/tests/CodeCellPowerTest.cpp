@@ -126,6 +126,20 @@ TEST(CodeCellPowerTest, LevelOnlyFallsOnBattery)
     EXPECT_EQ(tracker.status().level, 42);
 }
 
+TEST(CodeCellPowerTest, FailureFreeMeanKeepsTheLevelInsteadOfLatchingNearEmpty)
+{
+    // #349 review: with the library's mean, one failed conversion at 3800 mV gives about
+    // 3333 mV, a level of 8 % that the spike filter then holds until the next charge. The
+    // firmware's mean leaves the failure out (CodeCellBatteryTest), so the check sees 3800 mV.
+    CodeCellPowerTracker tracker;
+    tracker.check(3800, false);
+    EXPECT_EQ(tracker.status().level, 3800 / 8 - 408);  // 67 %.
+    EXPECT_EQ(nextCodeCellLevel(S::OnBattery, 67, (7 * 3800 + 65) / 8), 8);  // What the library mean would latch.
+    tracker.check(3800, false);
+    EXPECT_EQ(tracker.status().state, S::OnBattery);
+    EXPECT_EQ(tracker.status().level, 67);
+}
+
 TEST(CodeCellPowerTest, LevelRecoversAfterCharging)
 {
     CodeCellPowerTracker tracker;

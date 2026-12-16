@@ -1,7 +1,7 @@
 #pragma once
 // CodeCell C6 power state and battery level, for diagnostics only (battery-bench image).
-// Portable C++20; the board inputs (averaged battery voltage, charger status pin) come from
-// src/CodeCellBatterySensor.hpp.
+// Portable C++20; the board inputs (the firmware's eight-sample battery mean, which leaves
+// failed conversions out, and the charger status pin) come from src/CodeCellBatterySensor.hpp.
 //
 // Source fact, not a measurement: this is the power-state and level logic of the pinned
 // CodeCell 2.0.4 library (CodeCell::Run power check and CodeCell::BatteryLevelRead, commit
@@ -28,7 +28,9 @@
 // accepted only when it does not exceed the previous level (the library's spike filter, so
 // on battery the level only falls), and held at 1 once it has reached 0 or 1. 255 until the
 // first accepted value. The linear 3264-4064 mV scale is the vendor's, not a measured
-// discharge curve of this pack (#238).
+// discharge curve of this pack (#238). Because of the spike filter, a dip in the mean latches
+// a lower level until the next charge, as in the library; a failed conversion cannot cause
+// such a dip here, because it never enters the mean (CodeCellBattery.hpp, #349 review).
 //
 // Threading: check() has one writer, the telemetry task. status() may run in any context and
 // reads one lock-free atomic.

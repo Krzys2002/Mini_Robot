@@ -52,7 +52,7 @@ writes to `firmware-provenance.json` (`elf.sha256`, schema 3).
 | `batteryLow` (bit 1) | Battery policy | — | Default image: never set. `battery-bench` image: set at ≤ 3350 mV, cleared at ≥ 3450 mV (provisional, #309); informational only |
 | `hasAcceptedCommand` (bit 2), `lastAcceptedSequence` | The session's own sequence state | — | Always |
 | `uptimeMs` | Robot monotonic clock, modulo 2³² | 1 ms | Diagnostic only; wraps after about 49.7 days |
-| `batteryMillivolts` | Battery policy | 1 mV | Default image: **unknown, `0xFFFF`**. `battery-bench` image: CodeCell `BatteryVoltageRead()` mean when fresh and within 3000–4400 mV (provisional, #309); otherwise unknown |
+| `batteryMillivolts` | Battery policy | 1 mV | Default image: **unknown, `0xFFFF`**. `battery-bench` image: eight-sample mean of the CodeCell GPIO4 conversion, failed conversions excluded, when fresh and within 3000–4400 mV (provisional, #309); otherwise unknown |
 | `measuredLinear` | — | 1 mm/s | **Unknown, `0x8000`**: no wheel encoders or speed sensors |
 | `measuredAngular` | — | 1 mrad/s | **Unknown, `0x8000`**: the IMU is not wired (#158) and its axes are unverified (#238) |
 
@@ -173,20 +173,24 @@ age. The default image (`esp32-c6-devkitc-1`) has no evidence and no sensor: it 
 the battery ADC, sends `0xFFFF` and never sets `batteryLow`, as before #309.
 
 The separate `battery-bench` PlatformIO image (`pio run -e battery-bench`,
-`CODECELL_PROVISIONAL_BATTERY=1`, #309) links the pinned CodeCell 2.0.4 library and wires
-its battery read
+`CODECELL_PROVISIONAL_BATTERY=1`, #309) wires a battery read
 ([`src/CodeCellBatterySensor.hpp`](../../firmware/codecell-c6/src/CodeCellBatterySensor.hpp)):
-one `CodeCell::BatteryVoltageRead()` call per telemetry period, which converts a GPIO4
-conversion as `2 × ADC + 65 mV` and returns the mean of its last eight conversions (about
-800 ms). The read runs in the telemetry task after the BLE host wake, so it never delays the
-wake; a frame uses the previous sample. Eight reads in `setup()`, before the tasks start,
-perform the driver's lazy ADC setup and calibration and fill the mean (boot line
-`BATTERY image=battery-bench source=codecell-2.0.4 adc_pin=4 charge_pin=0 warm_up=read|failed`).
-The library has no failure value: a failed conversion enters the mean as 65 mV, so it can lower
-the value or make it `implausible` but is never counted as `read_failed`. Only
-`BatteryVoltageRead()` is used: `CodeCell::Init()` and `Run()` are never called, because Init
-wakes the motor bridges (GPIO18) outside the drive's profile gate and Run may deep-sleep or
-restart the board and drives the LED. The image uses the **provisional** evidence in
+one GPIO4 `analogReadMilliVolts()` conversion per telemetry period, converted as the pinned
+CodeCell 2.0.4 library does (`2 × ADC + 65 mV`), and the mean of the last eight successful
+conversions (about 800 ms), as the library's `BatteryVoltageRead()` averages
+(`CodeCellBatteryAverage` in
+[`telemetry/CodeCellBattery.hpp`](../../firmware/codecell-c6/include/telemetry/CodeCellBattery.hpp)).
+The read runs in the telemetry task after the BLE host wake, so it never delays the
+wake; a frame uses the previous sample. In `setup()`, before the tasks start, one discarded
+conversion performs the driver's lazy ADC setup and calibration and eight more fill the mean
+(boot line `BATTERY image=battery-bench source=adc-mean8 adc_pin=4 charge_pin=0 warm_up=read|failed`).
+A failed conversion (Arduino returns 0) is a `read_failed` sample, counted in
+`battery_read_failures`, and never enters the mean; eight consecutive failures empty it. The
+library itself would enter a failed conversion as 65 mV, which at a true 3.7 V pulls its mean to
+about 3.25 V for eight samples: a valid-looking false `batteryLow`, and a CodeCell level
+latched near 8 % by its downward-only spike filter (#349 review). The image therefore does not
+link CodeCell or DriveCell; their `Init()`/`Run()` would also wake the motor bridges (GPIO18)
+outside the drive's profile gate and may deep-sleep or restart the board. The image uses the **provisional** evidence in
 [`telemetry/CodeCellBattery.hpp`](../../firmware/codecell-c6/include/telemetry/CodeCellBattery.hpp):
 
 | Value | Provisional setting | Source |
@@ -198,8 +202,7 @@ restart the board and drives the LED. The image uses the **provisional** evidenc
 The operator approved publishing these on the bench (2026-11-20). They are **not** the
 reference-meter evidence the [hardware record](../testing/codecell-c6-hardware-154.md) asks
 for: the conversion has not been compared with a multimeter at the battery leads (#238), the
-pack's protection is unresolved, and the library's eight-sample mean hides single failed
-conversions.
+and the pack's protection is unresolved.
 `batteryLow` is informational: neither the firmware nor the desktop acts on it, and the
 firmware has no low-battery protection. With USB connected the battery node reads the USB
 rail (about 4.42 V on the bench), above the plausible range, so the image reports `unknown`
@@ -236,7 +239,7 @@ The quality and telemetry value in each case:
 | --- | --- | --- |
 | `not_validated` | No approved evidence (production) | Unknown, never low |
 | `no_sensor` / `no_sample` | Nothing wired, or nothing read yet | Unknown, never low |
-| `read_failed` | The latest read failed (not produced by the CodeCell library read) | Unknown, low cleared |
+| `read_failed` | The latest conversion failed (Arduino's 0); counted in `battery_read_failures` and left out of the mean | Unknown, low cleared |
 | `stale` | Older than `maxSampleAge` (wrap-safe) | Unknown, low cleared |
 | `implausible` | Outside the approved range, or equal to `0xFFFF` | Unknown, low cleared |
 | `valid` | Fresh and plausible | The value; low set at or below the enter threshold and cleared at or above the exit threshold |

@@ -16,8 +16,9 @@
 // Telemetry (#164): a priority-5 telemetry task ticks every 1 ms and the BLE host decides
 // and queues Telemetry frames on the shared robot counter. Battery voltage is unknown in the
 // default image, which never reads the battery ADC. Only the `battery-bench` image
-// (CODECELL_PROVISIONAL_BATTERY) reads the battery through the CodeCell library and publishes it
-// under provisional bench evidence (#309), not a reference-meter check; it also logs the
+// (CODECELL_PROVISIONAL_BATTERY) reads the battery with the CodeCell conversion and an
+// eight-sample mean that leaves failed conversions out, and publishes it under provisional
+// bench evidence (#309), not a reference-meter check; it also logs the
 // CodeCell power state and level (diagnostics only, never acted on). Measured velocity is
 // unknown because no velocity sensor exists.
 // USB serial carries status output and the maintenance console only, never motion. Every line
@@ -95,7 +96,7 @@ provisioning::ConfigStore configStore{recordStorage};
 provisioning::ProvisionedConfiguration configuration{configStore};
 // The telemetry task's step (priority 5, every 1 ms): ask the host to evaluate the schedule,
 // then, in the battery-bench image only, sample the battery port once per telemetry period
-// (one CodeCell BatteryVoltageRead conversion) after the wake, so the conversion never delays
+// (one GPIO4 ADC conversion into the mean) after the wake, so the conversion never delays
 // it, and run the CodeCell power check once per second. It never touches the session or the
 // drive. Defined below, once the BLE
 // peripheral exists; until the peripheral is running a tick does nothing.
@@ -189,11 +190,11 @@ void flushLogBlocking()
 
 // ---- Telemetry inputs (#164) ----
 #if CODECELL_PROVISIONAL_BATTERY
-// battery-bench image only (#309 review): the battery is read through the CodeCell library
-// and published under the provisional bench evidence (telemetry/CodeCellBattery.hpp). The
+// battery-bench image only (#309 review): the battery is read with the CodeCell conversion and
+// a failure-aware eight-sample mean, without linking the library, and published under the provisional bench evidence (telemetry/CodeCellBattery.hpp). The
 // conversion has not been compared with a reference meter (#154/#238), so a published value is
 // a bring-up reading. batteryLow and the CodeCell power state are informational: there is no
-// low-battery protection, and the library's own sleep/LED/restart behaviour is not run.
+// low-battery protection, and the library's own sleep/LED/restart behaviour does not exist here.
 esp::CodeCellBatterySensor batterySensor;
 telemetry::BatteryMonitor battery{telemetry::kProvisionalCodeCellBatteryEvidence, &batterySensor};
 telemetry::CodeCellPowerTracker powerTracker;
@@ -530,7 +531,7 @@ void setup()
          static_cast<long>(timing::kTelemetryTickPeriod.count()),
          identity ? static_cast<unsigned>(identity->telemetryPeriodMilliseconds) : 0U, kBatteryBootFields);
 #if CODECELL_PROVISIONAL_BATTERY
-    logf("BATTERY image=battery-bench source=codecell-2.0.4 adc_pin=%u charge_pin=%u warm_up=%s",
+    logf("BATTERY image=battery-bench source=adc-mean8 adc_pin=%u charge_pin=%u warm_up=%s",
          esp::CodeCellBatterySensor::kBatteryAdcPin, esp::CodeCellBatterySensor::kChargeStatusPin,
          batteryWarmUpRead ? "read" : "failed");
 #endif
