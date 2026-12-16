@@ -358,9 +358,9 @@ TEST(TelemetryDiagnosticsTest, CountersWrapModuloAndWindowsReset)
     EXPECT_FALSE(window.minIntervalUs);
     EXPECT_FALSE(window.maxIntervalUs);
     EXPECT_FALSE(window.periodicDeviationMaxUs);
-    diagnostics.recordGap(100'800us, FrameReason::Periodic, timing::kTelemetryPeriod);
-    diagnostics.recordGap(99'000us, FrameReason::Periodic, timing::kTelemetryPeriod);
-    diagnostics.recordGap(20'000us, FrameReason::StateChange, timing::kTelemetryPeriod);
+    diagnostics.recordGap(100'800us, FrameReason::Periodic, timing::kTelemetryPeriod, 1s);
+    diagnostics.recordGap(99'000us, FrameReason::Periodic, timing::kTelemetryPeriod, 2s);
+    diagnostics.recordGap(20'000us, FrameReason::StateChange, timing::kTelemetryPeriod, 3s);
     diagnostics.countFrame(FrameReason::Periodic);
     diagnostics.countFrame(FrameReason::StateChange);
     diagnostics.countFrame(FrameReason::None);
@@ -370,4 +370,47 @@ TEST(TelemetryDiagnosticsTest, CountersWrapModuloAndWindowsReset)
     EXPECT_EQ(window.periodicDeviationMaxUs, 1'000U);  // |99 ms - 100 ms|, state changes excluded.
     EXPECT_EQ(diagnostics.counters().framesSent(), 2U);
     EXPECT_FALSE(diagnostics.takeWindow().maxIntervalUs);  // A fresh window.
+}
+
+TEST(TelemetryDiagnosticsTest, WorstGapSurvivesReportWindowsAndKeepsItsEndTime)
+{
+    // #315: a stall while no report line can be printed is still readable afterwards.
+    TelemetryDiagnostics diagnostics;
+    EXPECT_FALSE(diagnostics.worstGap().intervalUs);
+    diagnostics.recordGap(100'000us, FrameReason::Periodic, timing::kTelemetryPeriod, 10s);
+    diagnostics.recordGap(47'750'000us, FrameReason::Periodic, timing::kTelemetryPeriod, 60s);
+    (void)diagnostics.takeWindow();
+    diagnostics.recordGap(100'000us, FrameReason::Periodic, timing::kTelemetryPeriod, 70s);
+    EXPECT_EQ(diagnostics.takeWindow().maxIntervalUs, 100'000U);  // The window was reset...
+    const auto worst = diagnostics.worstGap();                     // ...the worst gap was not.
+    EXPECT_EQ(worst.intervalUs, 47'750'000U);
+    EXPECT_EQ(worst.endedAtUptimeMs, 60'000U);
+    diagnostics.recordGap(0us, FrameReason::StateChange, timing::kTelemetryPeriod, 80s);
+    EXPECT_EQ(diagnostics.worstGap().endedAtUptimeMs, 60'000U);  // A smaller gap keeps the old end.
+}
+
+TEST(TelemetryDiagnosticsTest, HostTickLatencyReportsWindowAndWorst)
+{
+    HostTickLatency latency;
+    EXPECT_FALSE(latency.takeWindowMax());
+    EXPECT_FALSE(latency.worst());
+    latency.posted(5s);
+    latency.handled(5s);  // Handled at once: 0 us is a value, not "none".
+    EXPECT_EQ(latency.takeWindowMax(), 0U);
+    latency.posted(6s);
+    latency.handled(6s + 30'000'000us);  // nimble_host blocked for 30 s.
+    latency.posted(40s);
+    latency.handled(40s + 800us);
+    EXPECT_EQ(latency.takeWindowMax(), 30'000'000U);
+    EXPECT_FALSE(latency.takeWindowMax());  // A fresh window.
+    EXPECT_EQ(latency.worst(), 30'000'000U);
+}
+
+TEST(TelemetryDiagnosticsTest, HostTickLatencyIsCorrectAcrossTheMicrosecondWrap)
+{
+    HostTickLatency latency;
+    const Instant beforeWrap{(std::int64_t{1} << 32) - 300};
+    latency.posted(beforeWrap);
+    latency.handled(beforeWrap + 1'000us);
+    EXPECT_EQ(latency.worst(), 1'000U);
 }
