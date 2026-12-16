@@ -52,7 +52,8 @@ The angular minimum is the level that keeps a turn going. When a request does
 not move the robot, the policy kicks it briefly above the request, up to the
 angular cap, so the cap must exceed the robot's breakaway turn (robot 9 stalled
 from rest at 2 rad/s). `visual_control.actuation_lag_s` sets the command-to-motion
-lag the policy predicts over and waits past. The
+lag the policy predicts over and waits past. Kicks, lag prediction and reverse
+approach apply to point goals; path runs keep the earlier bench behaviour. The
 [goal-point controller](goal-point-controller.md#bench-behaviour-on-the-robot)
 describes this bench behaviour.
 
