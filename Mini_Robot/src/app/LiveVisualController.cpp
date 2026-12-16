@@ -157,6 +157,8 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
     connect(&desktop_, &DesktopController::motionInterruptRequested, this,
         [this](MotionInterruptReason reason) { stopFor(motionInterruptReason(reason)); });
     connect(&desktop_, &DesktopController::cameraInputChanged, this, &LiveVisualController::setInput);
+    connect(&desktop_, &DesktopController::calibrationInputChanged, this,
+        [this](const QString& identity, bool, bool) { setCalibrationIdentity(identity); });
     connect(&desktop_, &DesktopController::robotChoicesChanged, this, [this](const auto&, quint32 id) {
         if (selected_ != RobotId{id}) {
             stop();
@@ -244,7 +246,14 @@ void LiveVisualController::setImagePointDistorter(ImagePointDistorter distorter)
 void LiveVisualController::setInput(const QString& source, bool streaming)
 {
     if (source_ != source || !streaming) { stopFor(streaming ? "camera_change" : "camera_stopped"); provenance_.reset(); }
+    if (source_ != source) calibrationIdentity_.clear();
     source_ = source; streaming_ = streaming;
+    publish();
+}
+void LiveVisualController::setCalibrationIdentity(const QString& identity)
+{
+    if (calibrationIdentity_ == identity) return;
+    calibrationIdentity_ = identity;
     publish();
 }
 void LiveVisualController::receiveMeasurements(const MetricObservationBatchPtr& batch)
@@ -339,7 +348,7 @@ bool LiveVisualController::canMapImage(const QString& source, std::uint32_t widt
         && !activeRevision.isEmpty() && workspaceRevision == activeRevision
         && activeFrame && *activeFrame == profile->frameId
         && activeBounds && *activeBounds == profile->bounds
-        && source == source_ && source == QString::fromStdString(profile->intrinsics.sourceId)
+        && source == source_ && calibrationIdentity() == QString::fromStdString(profile->intrinsics.sourceId)
         && streaming_ && width == profile->intrinsics.width && height == profile->intrinsics.height
         && age >= Duration::zero() && age < settings_.loop.maximumObservationAge
         && (!provenance_ || capturedAt >= provenance_->capturedAt);
@@ -356,7 +365,7 @@ std::optional<ImageCorner> LiveVisualController::mapWorldPointToImage(WorldPoint
     if (!profile || !profile->homography
         || !validateWorkspaceCalibrationProfile(*profile).empty() || !profile->bounds.contains(point)
         || workspaceCalibrationRevision().isEmpty() || world_.workspaceFrameId() != profile->frameId
-        || source_ != QString::fromStdString(profile->intrinsics.sourceId)) return {};
+        || calibrationIdentity() != QString::fromStdString(profile->intrinsics.sourceId)) return {};
     try {
         const auto undistorted = unprojectWorkspacePoint(*profile->homography, point);
         if (!undistorted) return {};

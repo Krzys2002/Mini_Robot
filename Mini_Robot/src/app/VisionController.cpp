@@ -128,10 +128,18 @@ void VisionController::setInput(const QString& sourceId, bool streaming)
     if (sourceId == sourceId_ && streaming == streaming_) return;
     previewCalibration_.reset();
     invalidate();
+    if (sourceId != sourceId_) calibrationIdentity_.clear();
     sourceId_ = sourceId;
     streaming_ = streaming && !sourceId.isEmpty();
     describe(streaming_ ? QStringLiteral("AprilTag: waiting for camera frames")
                         : QStringLiteral("AprilTag: camera inactive"));
+}
+void VisionController::setCalibrationIdentity(const QString& identity)
+{
+    if (shuttingDown_ || identity == calibrationIdentity_) return;
+    // In-flight work captured the previous identity at dispatch.
+    invalidate();
+    calibrationIdentity_ = identity;
 }
 void VisionController::setMetricConverter(std::unique_ptr<IMetricObservationConverter> converter)
 {
@@ -247,6 +255,7 @@ void VisionController::dispatch()
     const auto referenceDraft=referenceDraft_;
     const auto referenceGeneration=referenceDraftGeneration_;
     const auto sourceName = sourceId_.toStdString();
+    const auto calibrationName = calibrationIdentity().toStdString();
     const auto enqueued=pendingEnqueued_;
     const auto debugEnabled=debugEnabled_;
     const auto previewGeneration = previewGeneration_;
@@ -254,7 +263,7 @@ void VisionController::dispatch()
     const bool previewCorrectionAvailable = bool(previewUndistorter_);
     const auto revision=calibrationRevision_;
     const auto statisticsEpoch=statisticsEpoch_;
-    QMetaObject::invokeMethod(workerContext_, [this, detector, markerMap, converter, workspace, referenceDraft, referenceGeneration, sourceName, frame, generation, enqueued, debugEnabled, previewCorrectionAvailable, cameraIntrinsics, previewGeneration, revision, statisticsEpoch] {
+    QMetaObject::invokeMethod(workerContext_, [this, detector, markerMap, converter, workspace, referenceDraft, referenceGeneration, sourceName, calibrationName, frame, generation, enqueued, debugEnabled, previewCorrectionAvailable, cameraIntrinsics, previewGeneration, revision, statisticsEpoch] {
         const auto start = MonotonicClock::now();
         auto result = std::make_shared<MarkerDetections>();
         try {
@@ -287,7 +296,7 @@ void VisionController::dispatch()
         std::shared_ptr<MetricObservationBatch> metric;
         if (converter) {
             try {
-                metric = std::make_shared<MetricObservationBatch>(converter->convert(*result, sourceName, markerMap, workspace));
+                metric = std::make_shared<MetricObservationBatch>(converter->convert(*result, calibrationName, markerMap, workspace));
             } catch (const std::exception& error) {
                 metric = std::make_shared<MetricObservationBatch>(MetricObservationBatch{MetricObservationStatus::InvalidGeometry, {}, error.what()});
             } catch (...) {
@@ -302,7 +311,7 @@ void VisionController::dispatch()
                 try {
                     if(metric && metric->references && metric->references->registryRevision==referenceDraft->references->revision
                         && metric->references->inputCalibrationRevision==referenceDraft->localization->revision) referenceFrame=metric->references;
-                    else referenceFrame=converter->referenceObservations(*result,sourceName,markerMap,*referenceDraft);
+                    else referenceFrame=converter->referenceObservations(*result,calibrationName,markerMap,*referenceDraft);
                 }
                 catch(const std::exception& error) { log_.warning(error.what()); }
                 catch(...) { log_.warning("Unknown reference acquisition failure"); }
@@ -321,7 +330,7 @@ void VisionController::dispatch()
         std::shared_ptr<const IntrinsicCalibration> optics;
         if (preview && previewCorrectionAvailable) {
             if (workspace && calibrationCompatibilityError(
-                    workspace->intrinsics, sourceName, frame->width, frame->height).empty())
+                    workspace->intrinsics, calibrationName, frame->width, frame->height).empty())
                 optics = std::make_shared<const IntrinsicCalibration>(workspace->intrinsics);
             else if (cameraIntrinsics && cameraIntrinsics->width == frame->width && cameraIntrinsics->height == frame->height)
                 optics = cameraIntrinsics;

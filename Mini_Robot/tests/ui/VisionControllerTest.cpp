@@ -543,3 +543,78 @@ TEST(VisionTimingTest, ReentrantMetricObserverCannotRestoreTracksOrStatisticsAft
     ASSERT_TRUE(visionUntil([&]{return f.results.size()==1;}));
     EXPECT_EQ(world.robotCount(),0U); EXPECT_TRUE(f.vision->localizationReport(MonotonicClock::now()).robots.empty());
 }
+
+#include "vision/OpenCvMetricObservation.hpp"
+#include "../calibration/HomographyFixtures.hpp"
+namespace {
+class FixedTagDetector final : public IMarkerDetector {
+public:
+    MarkerDetections detect(const Frame&) override
+    {
+        MarkerDetections result;
+        result.markers.push_back({MarkerFamily::AprilTag36h11, 0,
+            {{{400, 300}, {600, 300}, {600, 500}, {400, 500}}}, {}});
+        return result;
+    }
+};
+// A V4L2 camera is accessed by device path but calibrated under its persistent
+// identity. Metric conversion must use the calibration identity, or every frame
+// is rejected as "Incompatible workspace calibration" and the pose stays unknown.
+TEST(VisionTrackingIntegrationTest, PersistentCalibrationIdentityDiffersFromAccessSourceId)
+{
+    Logger logger;
+    auto profile = homographyInput().profile;
+    profile.homography = knownHomography();
+    profile.intrinsics.distortion = {0, 0, 0, 0, 0};
+    profile.intrinsics.sourceId = "v4l2-usb-v1:test-persistent";
+    const auto width = profile.intrinsics.width, height = profile.intrinsics.height;
+    VisionController vision{std::make_unique<FixedTagDetector>(), logger.channel("vision")};
+    vision.setMetricConverter(std::make_unique<OpenCvMetricObservationConverter>());
+    vision.setWorkspaceCalibration(profile);
+    ManualTransport transport;
+    WorldModel world;
+    RobotManager robots{transport, world};
+    DesktopController desktop{robots, world, RobotId{1}, logger.channel("controller")};
+    QObject::connect(&desktop, &DesktopController::cameraInputChanged, &vision, &VisionController::setInput);
+    QObject::connect(&desktop, &DesktopController::calibrationInputChanged, &vision,
+        [&vision](const QString& identity, bool, bool) { vision.setCalibrationIdentity(identity); });
+    QObject::connect(&desktop, &DesktopController::frameAvailable, &vision, &VisionController::receiveFrame);
+    RobotTracker tracker{world, {std::chrono::seconds{5}, std::chrono::seconds{10}}};
+    QObject trackingContext;
+    connectVisionTracking(vision, tracker, trackingContext, [] {});
+    std::vector<MetricObservationBatchPtr> batches;
+    std::vector<QString> sources;
+    QObject::connect(&vision, &VisionController::metricObservationsAvailable, &vision,
+        [&](const QString& source, MetricObservationBatchPtr batch) {
+            if (batch) { batches.push_back(batch); sources.push_back(source); }
+        });
+    desktop.initialize(MonotonicClock::now());
+    auto camera = std::make_unique<ManualCamera>(CameraInfo{"/dev/video-test", "USB test camera",
+                                                            profile.intrinsics.sourceId});
+    auto* input = camera.get();
+    desktop.setCameraSource(std::move(camera));
+    input->publishState(CameraState::Streaming, MonotonicClock::now());
+    auto frame = std::make_shared<Frame>();
+    frame->sequence = 1;
+    frame->capturedAt = MonotonicClock::now();
+    frame->width = width;
+    frame->height = height;
+    frame->strideBytes = width;
+    frame->pixelFormat = PixelFormat::Gray8;
+    frame->pixels = std::make_shared<const std::vector<std::byte>>(std::size_t{width} * height);
+    input->publishFrame(frame);
+    ASSERT_TRUE(visionUntil([&] { return !batches.empty(); }));
+    EXPECT_EQ(batches.back()->status, MetricObservationStatus::Valid) << batches.back()->error;
+    ASSERT_EQ(batches.back()->measurements.size(), 1U);
+    // Everything except the calibration check stays scoped by the access source ID.
+    EXPECT_EQ(sources.back(), "/dev/video-test");
+    EXPECT_EQ(batches.back()->provenance.sourceId, "/dev/video-test");
+    ASSERT_TRUE(visionUntil([&] { return world.robot(RobotId{1}) && world.robot(RobotId{1})->pose; }));
+    EXPECT_NEAR(world.robot(RobotId{1})->pose->x.value, .5, 1e-9);
+    EXPECT_NEAR(world.robot(RobotId{1})->pose->y.value, .3, 1e-9);
+    input->publishState(CameraState::Stopped, MonotonicClock::now());
+    desktop.shutdown();
+    vision.shutdown();
+    ASSERT_TRUE(visionUntil([&] { return vision.isStopped(); }));
+}
+} // namespace
