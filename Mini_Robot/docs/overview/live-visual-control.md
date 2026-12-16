@@ -45,8 +45,9 @@ enough for the next forward move, then waits for a settled pose before moving
 forward. Bench arrival
 requires distinct observations after the settling interval. Precision moves
 use a shorter command validity, limited to 70 ms at the usual 50 ms loop period.
-The run export records the active minimums, the actuation lag, the policy
-requests and the bounded speeds submitted by the control loop.
+The run export records the active minimums, the actuation lag (0 for path runs,
+which do not use it), the policy requests and the bounded speeds submitted by the
+control loop.
 
 The angular minimum is the level that keeps a turn going. When a request does
 not move the robot, the policy kicks it briefly above the request, up to the

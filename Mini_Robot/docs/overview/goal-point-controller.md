@@ -138,7 +138,8 @@ bench behaviour, and its own no-progress timeout ends a stalled path.
   rather than breaking away, and once a level is known one stall raises it by at
   most one step.
   Position pulses near the goal that leave the robot in place (under 2 mm) are
-  each 0.01 m/s stronger, up to the linear cap, until one moves it. Near the
+  each 0.01 m/s stronger, up to the linear cap; one that moves it lets the next
+  step back down by 0.01 m/s, so a raised level does not persist. Near the
   goal 1 mm of capture jitter moves the bearing by about 0.07 rad, so bearing
   pulses, once started, continue until the bearing is 0.1 rad inside the 0.42 rad
   limit, and a precision phase holds out to 5 mm beyond the near-goal radius.
@@ -163,9 +164,10 @@ bench behaviour, and its own no-progress timeout ends a stalled path.
   controlled point out of the goal region, and at the goal heading the error
   equals the tracked point's error. A mount offset and a sticking wheel both
   produce such an offset. Arrival still requires the tracked point itself inside
-  the position tolerance: when the turning centre is in place but the remaining
-  heading error swings the tracked point outside it, heading alignment toward the
-  goal heading continues, which brings the tracked point in without moving the
+  the position tolerance. When the turning centre is in place but the tracked
+  point is not, a heading error that swings the tracked point by more than half
+  the tolerance is turned out, which does not move the centre; a smaller one,
+  which pulses may not resolve, is closed by approaching further in with the
   centre.
 - **Heading bracketing.** Once heading pulses have overshot the target both
   ways, arrival accepts the configured heading tolerance instead of the stricter
@@ -183,9 +185,9 @@ when it is 25 mm from the turning centre and the heading tolerance is 0.5 rad. A
 0.03 rad arrival is not required: the modelled smallest in-place turn from rest
 (about 0.1-0.15 rad) is coarser than that band. A disabled sweep varies the lag,
 gains and breakaway level across 200 random goals, half with the tracked point
-14 mm from the turning centre in a random direction. At 0.08 rad, 98 and 99 of
-100 arrive, with no spinning. At 0.03 rad, 57 and 56 of 100 confirm arrival
-within 40 s, with one offset run counted as spinning; the rest are still
+14 mm from the turning centre in a random direction. At 0.08 rad, 98 and 97 of
+100 arrive; at 0.03 rad, 57 and 55 of 100 confirm arrival within 40 s. At each
+tolerance one offset run is counted as spinning, and the rest are still
 correcting the heading at 40 s, nearly all within 10 mm. The model is a fit to
 traces, not a physical identification.
 
