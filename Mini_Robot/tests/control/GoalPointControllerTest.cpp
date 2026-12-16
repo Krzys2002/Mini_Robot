@@ -12,6 +12,7 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -398,6 +399,62 @@ TEST(GoalPointControllerTest, BenchPositionPulsesStrengthenWhileTheRobotStaysPut
     EXPECT_GT(pulses[1], pulses[0]);
     EXPECT_GE(pulses.back(), bench.bench.forwardMinimumMetersPerSecond + .03 - 1e-12);
     EXPECT_LE(pulses.back(), bench.maximumLinearMetersPerSecond);
+
+    // A pulse that moved the robot lets the next one step back down.
+    const double raised = pulses.back();
+    input.robot.pose = pose(.203, .2, 0.);
+    double next = 0.;
+    for (auto at = 5000ms; at < 6000ms && next == 0.; at += 50ms) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        next = controller.calculate(input).value().linearMetersPerSecond;
+    }
+    EXPECT_NEAR(next, raised - .01, 1e-12);
+}
+
+// With the turning centre in place but the tracked point 25 mm ahead of it just
+// outside the tolerance, a heading error too small for pulses to resolve is
+// closed by approaching with the centre, not by turning toward the goal heading.
+TEST(GoalPointControllerTest, BenchSmallTrackedPointSwingIsClosedByApproachingWithTheCentre)
+{
+    auto bench = config;
+    bench.positionTolerance = Meters{.01};
+    bench.positionExitTolerance = Meters{.02};
+    bench.headingTolerance = Radians{.5};
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    constexpr double offset = .025; // Tracked point ahead of the turning centre.
+    const auto tracked = [&](double x, double y, double heading) {
+        return pose(x + offset * std::cos(heading), y + offset * std::sin(heading), heading);
+    };
+    ControlInput input{{RobotId{1}, Timestamp{}, tracked(.3, .3, 1.8), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.3, .3, 0.), Timestamp{1s}};
+    const auto observe = [&](std::chrono::milliseconds at, Pose2D measured, Pose2D target) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose = measured;
+        input.target = target;
+        return controller.calculate(input).value();
+    };
+    // In-place turns about (0.3, 0.3) with the goal on the tracked point: the
+    // policy only turns, and the captures give the 25 mm offset.
+    for (const auto& [at, heading] : {std::pair{1000ms, 1.8}, {1100ms, 1.2}, {1200ms, .6}}) {
+        auto goal = tracked(.3, .3, heading);
+        goal.heading = Radians{heading + 1.};
+        EXPECT_DOUBLE_EQ(observe(at, tracked(.3, .3, heading), goal).linearMetersPerSecond, 0.);
+    }
+    // Goal tracked point at (0.325, 0.3) facing 0: its turning centre is (0.3, 0.3).
+    // With the robot's centre on it, the heading is aligned.
+    (void)observe(1250ms, tracked(.3, .3, .6), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::AligningHeading);
+    // The robot's centre stands 9.9 mm from the goal's, inside the tolerance. A
+    // 0.25 rad heading error swings the tracked point 6.2 mm: it is turned out.
+    (void)observe(1300ms, tracked(.3, .3099, .25), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::AligningHeading);
+    // At 0.1 rad the swing is 2.5 mm, the tracked point 12.4 mm away.
+    (void)observe(1350ms, tracked(.3, .3099, .1), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::TurningToPoint);
 }
 
 // Near the goal capture jitter moves the bearing across the precision limit on
