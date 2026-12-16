@@ -2,14 +2,15 @@
 # Builds everything needed to run the project from the repository root:
 #   1. the Release desktop application with every feature (CMake preset `production`),
 #      plus the offline AprilTag marker tool;
-#   2. the CodeCell C6 production firmware image (PlatformIO env esp32-c6-devkitc-1).
+#   2. the CodeCell C6 firmware image with battery telemetry (PlatformIO env battery-bench:
+#      the production runtime plus the GPIO4 battery reading, CODECELL_PROVISIONAL_BATTERY=1).
 # Build only: nothing is flashed or uploaded. Firmware stays outside the CMake build.
 #
 # Usage: tools/build-production.sh [--no-firmware] [--no-desktop]
 set -euo pipefail
 
 usage() {
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 build_desktop=1
@@ -27,7 +28,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 firmware_dir="Mini_Robot/firmware/codecell-c6"
-firmware_env="esp32-c6-devkitc-1"
+firmware_env="battery-bench"
 build_dir="build/production"
 artifacts=()
 

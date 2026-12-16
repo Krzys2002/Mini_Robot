@@ -78,8 +78,9 @@ run/debug. This preset deliberately disables tests; use a host preset below for 
 
 `tools/build-production.sh` builds everything needed to run the project: the
 `production` preset (Release desktop with BLE, vision, calibration, replay and the
-`micro_robot_print_markers` tool; no tests) and the CodeCell C6 production firmware
-image (`pio run -e esp32-c6-devkitc-1`). It only builds; nothing is flashed.
+`micro_robot_print_markers` tool; no tests) and the CodeCell C6 firmware image with
+battery telemetry (`pio run -e battery-bench`: the production runtime plus the GPIO4
+battery reading, published under provisional evidence). It only builds; nothing is flashed.
 Pass `--no-firmware` without PlatformIO Core, or `--no-desktop` for firmware only.
 The desktop part alone is:
 
