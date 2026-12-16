@@ -13,6 +13,9 @@ GoalPointControllerConfig positionOnly(GoalPointControllerConfig config)
 {
     config.alignFinalHeading = false;
     config.bench.continuousBearingCorrection = true;
+    // The first and last approach keep the forward-only bench behaviour; the
+    // point-goal plant adaptations are not tuned or validated for paths.
+    config.compensatePlant = false;
     return config;
 }
 

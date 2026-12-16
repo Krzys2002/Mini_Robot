@@ -34,13 +34,19 @@ struct GoalPointControllerConfig {
     BenchMotionTuning bench{};
     // Bench only (calculate() with bench minimums). Inside this radius a goal
     // behind the robot is approached in reverse rather than by turning around to
-    // face a point a few centimetres away. Zero selects twice the exit tolerance.
+    // face a point a few centimetres away; reversing continues out to one position
+    // tolerance beyond it. Zero selects twice the exit tolerance.
     Meters reverseApproachRadius{};
     // Bench only. Seconds from a command to the motion it causes. The pose is
     // extrapolated by its measured velocity while sent motion is still to play out,
     // and settling and stall waits are extended past it. Zero disables prediction
     // and keeps the base waits.
     double actuationLagSeconds{};
+    // Bench only. Adapts calculate() to the measured plant: lag prediction and
+    // waits, reverse approach, breakaway kicks, position-pulse escalation, the
+    // turning-centre estimate, the in-place turn ceiling and the forward-minimum
+    // taper. Path following turns it off, keeping its forward-only approaches.
+    bool compensatePlant{true};
 };
 
 enum class GoalControlState { TurningToPoint, Approaching, AligningHeading, Arrived };
@@ -60,9 +66,9 @@ struct GoalPointEvaluation {
 };
 
 // Forward-only baseline for evaluate(). Pure evaluation has no clock, GUI, transport or safety
-// side effects. Bench calculate() may reverse onto a goal just behind the robot,
-// extrapolates the measured pose over the configured lag, and raises a turn or drive
-// request that leaves the robot stationary until it breaks away. calculate() retains goal-phase state for hysteresis and can be
+// side effects. Bench calculate() with compensatePlant may reverse onto a goal just behind
+// the robot, extrapolates the measured pose over the configured lag, and raises a turn or
+// drive request that leaves the robot stationary until it breaks away. calculate() retains goal-phase state for hysteresis and can be
 // reset between runs. Exactly opposite bearings choose CCW; otherwise turn along
 // the shortest angular error. Arrival uses inclusive configured tolerances.
 // ControlLoop remains responsible for freshness/session gates and command routing.
@@ -89,6 +95,9 @@ private:
         // Heading pulses have overshot the target both ways: the plant's smallest
         // turn is coarser than the inner band, so the configured tolerance applies.
         bool relaxHeading{};
+        // Tracked point's distance from the goal when the turning centre is
+        // steered instead; arrival also requires it inside the position tolerance.
+        double trackedDistance{};
     };
     [[nodiscard]] std::optional<GoalPointEvaluation> evaluateWithPreviousState(
         const Pose2D& measured, const Pose2D& target,
@@ -116,6 +125,11 @@ private:
     bool pulseSent_{};
     bool reversing_{};
     bool headingBracketed_{};
+    // Directions heading pulses have overshot the target in: 1 from above, 2 from below.
+    int headingOvershoots_{};
+    // Position pulse escalation while pulses leave the robot in place.
+    std::optional<Pose2D> positionBeforePulse_;
+    double positionPulseSpeed_{};
     double pulseBreakaway_{}; // Last heading pulse speed that moved the robot.
     struct Observation { Timestamp at; Pose2D pose; double heading; };
     std::vector<Observation> history_; // Recent distinct captures, unwrapped heading.
@@ -125,7 +139,7 @@ private:
         Pose2D reference;
         Timestamp since;     // Start of the current observation window.
         double kick{};       // Magnitude of the last kick; zero before the first.
-        std::optional<Timestamp> kickUntil;
+        std::optional<Timestamp> kickUntil{};
     };
     std::optional<Timestamp> lastMotionAt_; // Last cycle that requested motion.
     std::optional<Timestamp> lastLinearAt_; // Last cycle that requested translation.

@@ -40,8 +40,10 @@ constexpr double PredictionLinearLimit = .5;
 constexpr double PredictionTurnLimit = 15.;
 // Static friction: a request that has not moved the robot within the lag window
 // gets a short kick above it, then the window restarts. Each unanswered kick is
-// stronger; the level that started motion is remembered for the next stall. A
-// kick stays short because motion is only seen one lag after it starts.
+// stronger; the level that started motion is remembered for the next stall. A stall
+// whose kicks reached the cap teaches nothing (the robot was held, not breaking
+// away), and once a level is known one stall raises it by at most one step. A kick
+// stays short because motion is only seen one lag after it starts.
 constexpr auto StallWindow = 400ms;
 constexpr auto StallWindowAfterLag = 150ms;
 constexpr auto KickDuration = 100ms;
@@ -49,6 +51,9 @@ constexpr double TurnKickStep = .3;
 constexpr double DriveKickStep = .01;
 constexpr double BreakawayHeadingChange = .05;
 constexpr double BreakawayDistance = .004;
+// A position pulse that moved the tracked point less than this left the robot in
+// place; the next one is a drive kick step stronger.
+constexpr double DetectablePositionChange = .002;
 // Continuous in-place turns stay within this multiple of the sustain minimum: an
 // already turning robot speeds up steeply above it, which with the actuation lag
 // overshoots. Kicks may exceed it to break away from rest.
@@ -141,12 +146,24 @@ std::optional<GoalPointEvaluation> GoalPointController::evaluateWithPreviousStat
                                           config_.maximumAngularRadiansPerSecond)}};
         // Bench alignment keeps the larger exit radius while turning, but
         // an aligned robot still has to be inside its position tolerance.
-        if (!useInnerTolerance || distance <= config_.positionTolerance.value)
-            return GoalPointEvaluation{GoalControlState::Arrived, error, {}};
+        if (!useInnerTolerance || distance <= config_.positionTolerance.value) {
+            if (bench.trackedDistance <= config_.positionTolerance.value)
+                return GoalPointEvaluation{GoalControlState::Arrived, error, {}};
+            // The turning centre is in place but the remaining heading error swings
+            // the tracked point outside the tolerance: turning toward the goal
+            // heading brings it in without moving the centre.
+            return GoalPointEvaluation{GoalControlState::AligningHeading, error,
+                {0.0, boundedProportional(config_.finalHeadingGainPerSecond, error.finalHeadingRadians,
+                                          config_.maximumAngularRadiansPerSecond)}};
+        }
     }
     // A goal a few centimetres behind is usually an overshoot: backing onto it
     // avoids a half turn whose rotation centre is not the tracked point.
-    if (bench.reverseNearGoal && distance <= config_.reverseApproachRadius.value
+    // Reversing continues one position tolerance past the radius so readings
+    // around it cannot alternate between reversing and turning around.
+    const double reverseRadius = config_.reverseApproachRadius.value
+        + (bench.wasReversing ? config_.positionTolerance.value : 0.);
+    if (bench.reverseNearGoal && distance <= reverseRadius
         && std::abs(error.bearingRadians) > std::numbers::pi / 2.0
             + (bench.wasReversing ? -ReverseHysteresis : ReverseHysteresis)) {
         error.reversing = true;
@@ -168,21 +185,24 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
 {
     if (!input.robot.pose || input.tracking.status != TrackingStatus::Fresh) return {};
     const bool bench = config_.bench.forwardMinimumMetersPerSecond > 0. || config_.bench.turnMinimumRadiansPerSecond > 0.;
-    auto measured = bench ? predicted(input) : *input.robot.pose;
+    const bool compensate = bench && config_.compensatePlant;
+    auto measured = compensate ? predicted(input) : *input.robot.pose;
     auto target = input.target;
-    if (bench && config_.alignFinalHeading) {
+    double trackedDistance = 0.;
+    if (compensate && config_.alignFinalHeading) {
         updateTurningCentre(input);
         // Steer the point the robot turns about onto where it must stand for the
         // tracked point to reach the goal at the goal heading. Turning in place
         // then holds the position instead of swinging the tracked point out of
         // the goal region; at the goal heading both errors are the same.
         if (turningCentreKnown()) {
+            trackedDistance = std::hypot(target.x.value - measured.x.value, target.y.value - measured.y.value);
             measured = turningCentre(measured);
             target = turningCentre(target);
         }
     }
     const auto result = evaluateWithPreviousState(measured, target, state_,
-        {bench, bench, reversing_, headingBracketed_});
+        {bench, compensate, reversing_, compensate && headingBracketed_, trackedDistance});
     if (!result) return std::nullopt;
     const bool confirmingPosition = !config_.alignFinalHeading && precisionPhase_ == PrecisionPhase::Arrival;
     if (confirmingPosition && result->error.distanceMeters > config_.positionTolerance.value * BenchPositionEntryFraction
@@ -193,12 +213,14 @@ std::optional<VelocityCommand> GoalPointController::calculate(const ControlInput
         if (!outsideArrivalBandAt_) outsideArrivalBandAt_ = input.robot.poseUpdatedAt;
         if (!outsideArrivalBandAt_ || !input.robot.poseUpdatedAt
             || *input.robot.poseUpdatedAt - *outsideArrivalBandAt_ < afterLag(ArrivalSettleDuration, ArrivalSettleAfterLag))
-            return bench ? breakaway(input, {}) : VelocityCommand{};
+            return compensate ? breakaway(input, {}) : VelocityCommand{};
     }
     outsideArrivalBandAt_.reset();
     state_ = result->state;
     reversing_ = result->error.reversing;
-    return bench ? breakaway(input, benchCommand(input, *result)) : result->command;
+    if (!bench) return result->command;
+    const auto command = benchCommand(input, *result);
+    return compensate ? breakaway(input, command) : command;
 }
 
 void GoalPointController::updateTurningCentre(const ControlInput& input)
@@ -240,6 +262,7 @@ Pose2D GoalPointController::turningCentre(const Pose2D& tracked) const noexcept
 
 Duration GoalPointController::afterLag(Duration base, Duration margin) const noexcept
 {
+    if (!config_.compensatePlant) return base;
     const auto lag = std::chrono::duration_cast<Duration>(std::chrono::duration<double>(config_.actuationLagSeconds));
     return std::max(base, lag + margin);
 }
@@ -299,11 +322,14 @@ VelocityCommand GoalPointController::breakaway(const ControlInput& input, Veloci
     }
     const bool turning = std::abs(kind) == 1;
     double& learned = turning ? learnedTurnBreakaway_ : learnedDriveBreakaway_;
+    const double cap = turning ? config_.maximumAngularRadiansPerSecond : config_.maximumLinearMetersPerSecond;
+    const double step = turning ? TurnKickStep : DriveKickStep;
     const double turned = std::abs(normalizeAngle(Radians{measured.heading.value - stall_->reference.heading.value}).value);
     const double moved = std::hypot(measured.x.value - stall_->reference.x.value,
                                     measured.y.value - stall_->reference.y.value);
     if (turned >= BreakawayHeadingChange || moved >= BreakawayDistance) {
-        if (stall_->kick > 0.) learned = stall_->kick;
+        if (stall_->kick > 0. && stall_->kick < cap)
+            learned = learned > 0. ? std::min(stall_->kick, learned + step) : stall_->kick;
         stall_ = Stall{kind, measured, observedAt};
         return command;
     }
@@ -313,8 +339,6 @@ VelocityCommand GoalPointController::breakaway(const ControlInput& input, Veloci
         return command;
     }
     if (observedAt - stall_->since < afterLag(StallWindow, StallWindowAfterLag)) return command;
-    const double cap = turning ? config_.maximumAngularRadiansPerSecond : config_.maximumLinearMetersPerSecond;
-    const double step = turning ? TurnKickStep : DriveKickStep;
     stall_->kick = std::min(cap, stall_->kick > 0. ? stall_->kick + step : std::max(std::abs(requested) + step, learned));
     stall_->kickUntil = input.cycleAt + KickDuration;
     stall_->since = input.cycleAt;
@@ -346,6 +370,9 @@ void GoalPointController::clearPrecision() noexcept
     headingBeforePulse_.reset();
     headingPulseSpeed_ = InitialHeadingPulse;
     headingBracketed_ = false;
+    headingOvershoots_ = 0;
+    positionBeforePulse_.reset();
+    positionPulseSpeed_ = 0.;
     pulseSent_ = false;
 }
 
@@ -362,6 +389,9 @@ bool GoalPointController::settled(const ControlInput& input, PrecisionPhase phas
             headingBeforePulse_.reset();
             headingPulseSpeed_ = InitialHeadingPulse;
             headingBracketed_ = false;
+            headingOvershoots_ = 0;
+            positionBeforePulse_.reset();
+            positionPulseSpeed_ = 0.;
         }
     }
     // One control period of motion, then zero until a new image has been
@@ -383,7 +413,8 @@ VelocityCommand GoalPointController::turnPulse(const ControlInput& input, Precis
     const double floor = config_.bench.turnMinimumRadiansPerSecond;
     // Pulses may escalate past the sustain minimum up to the cap: from rest the
     // robot can need more than the minimum that keeps a turn going.
-    const double limit = config_.maximumAngularRadiansPerSecond;
+    const bool compensate = config_.compensatePlant;
+    const double limit = compensate ? config_.maximumAngularRadiansPerSecond : floor;
     if (headingBeforePulse_) {
         const double change = std::copysign(1., *headingBeforePulse_)
             * normalizeAngle(Radians{*headingBeforePulse_ - error}).value;
@@ -391,15 +422,18 @@ VelocityCommand GoalPointController::turnPulse(const ControlInput& input, Precis
             headingPulseSpeed_ += HeadingPulseIncrease;
         } else {
             pulseBreakaway_ = pulseBreakaway_ > 0. ? std::min(pulseBreakaway_, headingPulseSpeed_) : headingPulseSpeed_;
-            if (phase == PrecisionPhase::Heading && std::signbit(error) != std::signbit(*headingBeforePulse_))
-                headingBracketed_ = true;
+            if (phase == PrecisionPhase::Heading && std::signbit(error) != std::signbit(*headingBeforePulse_)) {
+                headingOvershoots_ |= std::signbit(error) ? 1 : 2;
+                headingBracketed_ = headingOvershoots_ == 3;
+            }
             headingPulseSpeed_ *= std::clamp(std::abs(error) / change, .35, 1.35);
         }
     } else {
         headingPulseSpeed_ = std::max(InitialHeadingPulse, 1.5 * std::abs(proportionalTurn));
     }
     // Below the speed that last moved the robot a pulse is likely lost to static friction.
-    const double lower = std::min(limit, std::max(std::min(MinimumHeadingPulse, floor), .9 * pulseBreakaway_));
+    const double lower = std::min(limit, std::max(std::min(MinimumHeadingPulse, floor),
+                                                  compensate ? .9 * pulseBreakaway_ : 0.));
     headingPulseSpeed_ = std::clamp(headingPulseSpeed_, lower, limit);
     headingBeforePulse_ = error;
     pulseSent_ = true;
@@ -411,8 +445,10 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
     auto command = result.command;
     const double forwardMinimum = config_.bench.forwardMinimumMetersPerSecond;
     const double turnMinimum = config_.bench.turnMinimumRadiansPerSecond;
+    const bool compensate = config_.compensatePlant;
     const auto inPlaceTurn = [&](double requested) {
-        return std::clamp(std::abs(requested), turnMinimum, InPlaceTurnCeilingFactor * turnMinimum);
+        return compensate ? std::clamp(std::abs(requested), turnMinimum, InPlaceTurnCeilingFactor * turnMinimum)
+                          : std::max(std::abs(requested), turnMinimum);
     };
     if (result.state == GoalControlState::Arrived) {
         // Keep publishing zero while confirming the pose with two distinct
@@ -445,7 +481,7 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
     }
     // Far off the steering bearing a request tapered below the minimum turns in
     // place instead: raising it to the minimum would drive a wide arc.
-    if (command.linearMetersPerSecond != 0. && forwardMinimum > 0.
+    if (compensate && command.linearMetersPerSecond != 0. && forwardMinimum > 0.
         && std::abs(command.linearMetersPerSecond) < forwardMinimum
         && std::abs(steering) > config_.turnInPlaceAngle.value / 2.)
         command.linearMetersPerSecond = 0.;
@@ -454,6 +490,18 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
             std::max(forwardMinimum, std::abs(command.linearMetersPerSecond)), command.linearMetersPerSecond);
         if (nearPosition) {
             if (!settled(input, PrecisionPhase::Position)) return {};
+            if (compensate) {
+                // A pulse that left the robot in place was lost to static friction;
+                // the next one is stronger, up to the cap.
+                const auto& pose = *input.robot.pose;
+                if (positionBeforePulse_ && std::hypot(pose.x.value - positionBeforePulse_->x.value,
+                        pose.y.value - positionBeforePulse_->y.value) < DetectablePositionChange)
+                    positionPulseSpeed_ = std::min(config_.maximumLinearMetersPerSecond,
+                        std::max(positionPulseSpeed_, std::abs(command.linearMetersPerSecond)) + DriveKickStep);
+                positionBeforePulse_ = pose;
+                command.linearMetersPerSecond = std::copysign(
+                    std::max(positionPulseSpeed_, std::abs(command.linearMetersPerSecond)), command.linearMetersPerSecond);
+            }
             pulseSent_ = true;
             return command;
         }
