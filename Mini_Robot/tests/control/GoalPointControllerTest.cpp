@@ -358,11 +358,22 @@ TEST(GoalPointControllerTest, BenchKickAfterAHeldStallDoesNotStartAtTheCap)
     while (at < 15000ms && strongest < bench.maximumAngularRadiansPerSecond) strongest = std::max(strongest, turn(0.));
     ASSERT_DOUBLE_EQ(strongest, bench.maximumAngularRadiansPerSecond);
     (void)turn(.1); // Released: the robot turns.
-    double firstKick = 0.;
-    for (const auto end = at + 3000ms; at < end && firstKick == 0.;)
-        if (const double requested = turn(.1); requested > ceiling + 1e-9) firstKick = requested;
+    const auto nextKick = [&](double heading) {
+        for (const auto end = at + 3000ms; at < end;)
+            if (const double requested = turn(heading); requested > ceiling + 1e-9) return requested;
+        return 0.;
+    };
+    const double firstKick = nextKick(.1);
     EXPECT_GT(firstKick, ceiling);
-    EXPECT_LE(firstKick, ceiling + 2. * .3 + 1e-9);
+    EXPECT_LE(firstKick, ceiling + .3 + 1e-9); // Nothing learned from the held stall.
+
+    // Once a level is known, a robot held to below the cap raises it by one step only.
+    (void)turn(.2); // The first kick started it: that level is learned.
+    double held = 0.;
+    while (held < firstKick + 3. * .3 - 1e-9) held = std::max(held, nextKick(.2));
+    ASSERT_LT(held, bench.maximumAngularRadiansPerSecond);
+    (void)turn(.3);
+    EXPECT_NEAR(nextKick(.3), firstKick + .3, 1e-9);
 }
 
 // Position pulses too weak to move the robot must strengthen instead of
@@ -387,6 +398,60 @@ TEST(GoalPointControllerTest, BenchPositionPulsesStrengthenWhileTheRobotStaysPut
     EXPECT_GT(pulses[1], pulses[0]);
     EXPECT_GE(pulses.back(), bench.bench.forwardMinimumMetersPerSecond + .03 - 1e-12);
     EXPECT_LE(pulses.back(), bench.maximumLinearMetersPerSecond);
+}
+
+// Near the goal capture jitter moves the bearing across the precision limit on
+// alternate captures; bearing pulses that do not move the robot must still
+// strengthen instead of restarting with every flip to a position move.
+TEST(GoalPointControllerTest, BenchBearingPulsesStrengthenThroughBearingJitterNearTheGoal)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.alignFinalHeading = false;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, 0.), Timestamp{1s}};
+    std::vector<double> turns;
+    int sample = 0;
+    for (auto at = 1000ms; at < 6000ms; at += 50ms, ++sample) {
+        const double bearing = sample % 2 ? .39 : .46; // Either side of the 0.42 rad limit.
+        input.target = pose(.2 + .015 * std::cos(bearing), .2 + .015 * std::sin(bearing), 0.);
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        const auto command = controller.calculate(input).value();
+        if (command.angularRadiansPerSecond != 0.) turns.push_back(command.angularRadiansPerSecond);
+        EXPECT_DOUBLE_EQ(command.linearMetersPerSecond, 0.) << "sample " << sample;
+    }
+    ASSERT_GE(turns.size(), 4u);
+    EXPECT_GT(turns.back(), turns.front() + 2. * .28 - 1e-9);
+}
+
+// Jitter at the near-position radius must not alternate bearing pulses with
+// continuous turns, which restarts both the pulse and the kick escalation.
+TEST(GoalPointControllerTest, BenchNearGoalPulsesHoldThroughDistanceJitterAtTheRadius)
+{
+    auto bench = config; // Near-position radius 0.06 * 0.25 + 0.005 = 20 mm.
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.alignFinalHeading = false;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, 0.), Timestamp{1s}};
+    std::vector<double> pulses;
+    int sample = 0;
+    for (auto at = 1000ms; at < 6000ms; at += 50ms, ++sample) {
+        const double distance = sample % 2 ? .021 : .019;
+        input.target = pose(.2 + distance * std::cos(.6), .2 + distance * std::sin(.6), 0.);
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        const auto command = controller.calculate(input).value();
+        if (command.angularRadiansPerSecond == 0.) continue;
+        EXPECT_TRUE(controller.commandIsPulse()) << "continuous turn at sample " << sample;
+        pulses.push_back(command.angularRadiansPerSecond);
+    }
+    ASSERT_GE(pulses.size(), 4u);
+    EXPECT_GT(pulses.back(), pulses.front() + 2. * .28 - 1e-9);
 }
 
 // The configured heading band applies only after pulses have overshot the goal
