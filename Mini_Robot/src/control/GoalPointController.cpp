@@ -26,6 +26,15 @@ constexpr double MinimumHeadingPulse = .20;
 constexpr double HeadingPulseIncrease = .28;
 constexpr double DetectableHeadingChange = .017;
 constexpr double PrecisionBearingLimit = .42;
+// Near the goal 1 mm of capture jitter moves the bearing by about 0.07 rad. Once
+// bearing pulses have started they continue until the bearing is this far inside
+// the limit, so jitter cannot alternate them with position moves and restart their
+// escalation on every capture.
+constexpr double PrecisionBearingHysteresis = .1;
+// Likewise a precision phase near the goal holds out to this much beyond the
+// near-position radius, so jitter at the radius cannot alternate pulses with
+// continuous turns and restart both escalations.
+constexpr double NearPositionHysteresis = .005;
 // Reverse onto a nearby goal past 90 degrees off the nose, with hysteresis so
 // measurement noise around a sideways goal cannot alternate the direction.
 constexpr double ReverseHysteresis = .3;
@@ -467,11 +476,14 @@ VelocityCommand GoalPointController::benchCommand(const ControlInput& input, con
             <= turnMinimum * TurnBrakingHorizonSeconds + config_.headingTolerance.value))
         return turnPulse(input, PrecisionPhase::Heading, result.error.finalHeadingRadians, command.angularRadiansPerSecond);
     const bool nearPosition = result.error.distanceMeters
-        <= forwardMinimum * BrakingHorizonSeconds + config_.positionTolerance.value;
+        <= forwardMinimum * BrakingHorizonSeconds + config_.positionTolerance.value
+            + (compensate && precisionPhase_ != PrecisionPhase::None ? NearPositionHysteresis : 0.);
     const double steering = result.error.steeringBearingRadians;
+    const double bearingLimit = PrecisionBearingLimit
+        - (compensate && precisionPhase_ == PrecisionPhase::Bearing ? PrecisionBearingHysteresis : 0.);
     if (nearPosition && forwardMinimum > 0. && turnMinimum > 0.
         && (result.state == GoalControlState::Approaching || result.state == GoalControlState::TurningToPoint)
-        && std::abs(steering) > PrecisionBearingLimit) {
+        && std::abs(steering) > bearingLimit) {
         if (!config_.bench.continuousBearingCorrection
             && (precisionPhase_ == PrecisionPhase::Bearing || std::abs(steering)
                 <= PrecisionBearingLimit + turnMinimum * TurnBrakingHorizonSeconds))
