@@ -236,6 +236,25 @@ TEST_P(GoalPointRobotPlantTest, ConfirmsArrivalWithAnAchievableHeadingTolerance)
     EXPECT_LE(outcome.headingError, config.headingTolerance.value);
 }
 
+// Arrival holds the tracked point itself within the position tolerance. With the
+// tracked point 25 mm from the turning centre and a loose heading tolerance, the
+// turning centre can be in place while the tracked point, swung by the remaining
+// heading error, is not.
+TEST_P(GoalPointRobotPlantTest, ConfirmsArrivalAtTheTrackedPointFarFromTheTurningCentre)
+{
+    const auto scenario = GetParam();
+    const auto target = targetFrom(scenario.start, scenario.distance, scenario.bearing, scenario.targetHeading);
+    auto config = retunedBench();
+    config.headingTolerance = Radians{.5};
+    PlantModel model;
+    model.markerForwardOffset = .025;
+    const auto outcome = drive(scenario.start, target, config, model);
+    EXPECT_TRUE(outcome.arrived) << "final distance " << outcome.distance * 1000. << " mm, heading error "
+                                 << outcome.headingError << " rad";
+    EXPECT_LE(outcome.distance, config.positionTolerance.value) << "final distance " << outcome.distance * 1000. << " mm";
+    EXPECT_LE(outcome.headingError, config.headingTolerance.value);
+}
+
 INSTANTIATE_TEST_SUITE_P(Robot9Bench, GoalPointRobotPlantTest, testing::Values(
     // Run 1: aligned start 169 mm away.
     PlantScenario{"run1_aligned_start", pose(.169, .246, .009), .169, .047, 0.},
