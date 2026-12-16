@@ -74,6 +74,7 @@ SERIAL_WAIT_S = 3.0
 NOTIFY_READ_BYTES = 64
 PAUSE_WRITE_INTERVAL_S = 0.1       # C13: one Stop per interval keeps the radio side busy.
 SLOW_WRITE_S = 1.0                 # C13: a host write slower than this is logged individually.
+MIN_WRITE_LOAD_SHARE = 0.5         # C13: least share of the one-write-per-interval load.
 
 
 class Log:
@@ -394,15 +395,22 @@ def serial_pause_load(write, pause_s, log, clock=time.monotonic, sleep=time.slee
     return start, writes, write_max_s, write_error
 
 
-def c13_verdict(times, start, end, writes, write_error):
+def c13_verdict(times, start, end, writes, write_max_s, write_error):
     """C13 passes only if the write load ran for the whole pause and telemetry never fell silent.
 
-    A failed or absent write load means the stress was not applied, so steady telemetry alone
-    does not pass C13 (#315 review). Returns (passed, reason)."""
+    A failed, absent, blocked or thin write load means the stress was not applied, so steady
+    telemetry alone does not pass C13 (#315 review). A write as slow as the silence threshold
+    blocks the load, and fewer than MIN_WRITE_LOAD_SHARE of one write per interval is too
+    little. Returns (passed, reason)."""
     if write_error is not None:
         return False, f"write load incomplete after {writes} writes: {write_error}"
     if writes == 0:
         return False, "write load incomplete: no write sent"
+    if write_max_s >= SILENCE_PERIODS * TELEMETRY_PERIOD_MS / 1000.0:
+        return False, f"write load incomplete: a write took {write_max_s:.3f} s"
+    needed = MIN_WRITE_LOAD_SHARE * (end - start) / PAUSE_WRITE_INTERVAL_S
+    if writes < needed:
+        return False, f"write load incomplete: {writes} writes, at least {needed:.0f} needed"
     if not c13_silence_ok(times, start, end):
         return False, "telemetry silent for the threshold"
     return True, "ok"
@@ -699,7 +707,7 @@ def stress_notifications(args, log, watch, checks, central, results, telemetry, 
     # The edge gaps are logged so that a capture can be judged again by the whole-pause rule.
     log.write("host", f"C13 start_gap_s={gaps[0][0]:.3f} end_gap_s={gaps[-1][0]:.3f} "
                       f"max_host_gap_s={worst_gap:.3f} at={worst_at}")
-    passed, reason = c13_verdict(paused_times, pause_start, pause_stop, writes, write_error)
+    passed, reason = c13_verdict(paused_times, pause_start, pause_stop, writes, write_max_s, write_error)
     checks.check("C13 telemetry unaffected while the serial host does not read", passed,
                  f"{reason} max_host_gap_s={worst_gap:.3f} at={worst_at} writes={writes}")
 

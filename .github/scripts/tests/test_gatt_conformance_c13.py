@@ -87,11 +87,11 @@ class NullLog:
 
 
 class C13WriteLoadTests(unittest.TestCase):
-    def run_load(self, write):
-        clock = FakeClock()
+    def run_load(self, write, clock=None):
+        clock = clock or FakeClock()
         start, writes, write_max_s, error = conformance.serial_pause_load(
             write, END - START, NullLog(), clock=clock, sleep=clock.sleep)
-        return start, clock.now, writes, error
+        return start, clock.now, writes, write_max_s, error
 
     def test_steady_telemetry_and_failing_first_write_fails(self):
         attempts = []
@@ -100,13 +100,13 @@ class C13WriteLoadTests(unittest.TestCase):
             attempts.append(i)
             raise OSError("write failed")
 
-        start, end, writes, error = self.run_load(write)
+        start, end, writes, write_max_s, error = self.run_load(write)
         self.assertEqual(attempts, [0])  # No more writes after the first failure.
         self.assertGreaterEqual(end, START + 30.0)  # The pause still runs to its end.
         self.assertEqual(writes, 0)
         times = steady(start, end)
         self.assertTrue(conformance.c13_silence_ok(times, start, end))
-        passed, reason = conformance.c13_verdict(times, start, end, writes, error)
+        passed, reason = conformance.c13_verdict(times, start, end, writes, write_max_s, error)
         self.assertFalse(passed)
         self.assertIn("write load incomplete", reason)
         self.assertIn("OSError", reason)
@@ -116,27 +116,50 @@ class C13WriteLoadTests(unittest.TestCase):
             if i == 100:
                 raise OSError("write failed")
 
-        start, end, writes, error = self.run_load(write)
+        start, end, writes, write_max_s, error = self.run_load(write)
         self.assertEqual(writes, 100)
-        passed, _ = conformance.c13_verdict(steady(start, end), start, end, writes, error)
+        passed, _ = conformance.c13_verdict(steady(start, end), start, end, writes, write_max_s, error)
         self.assertFalse(passed)
 
     def test_no_write_sent_fails(self):
-        passed, reason = conformance.c13_verdict(steady(START, END), START, END, 0, None)
+        passed, reason = conformance.c13_verdict(steady(START, END), START, END, 0, 0.0, None)
         self.assertFalse(passed)
         self.assertIn("no write sent", reason)
 
     def test_full_write_load_and_steady_telemetry_passes(self):
-        start, end, writes, error = self.run_load(lambda i: None)
+        start, end, writes, write_max_s, error = self.run_load(lambda i: None)
         self.assertIsNone(error)
         self.assertGreaterEqual(writes, 299)
-        self.assertEqual(conformance.c13_verdict(steady(start, end), start, end, writes, error), (True, "ok"))
+        self.assertEqual(
+            conformance.c13_verdict(steady(start, end), start, end, writes, write_max_s, error), (True, "ok"))
 
     def test_full_write_load_and_silent_telemetry_fails(self):
-        start, end, writes, error = self.run_load(lambda i: None)
-        passed, reason = conformance.c13_verdict([start + 0.05, start + 0.15], start, end, writes, error)
+        start, end, writes, write_max_s, error = self.run_load(lambda i: None)
+        passed, reason = conformance.c13_verdict(
+            [start + 0.05, start + 0.15], start, end, writes, write_max_s, error)
         self.assertFalse(passed)
         self.assertIn("silent", reason)
+
+    def test_one_blocked_write_fails(self):
+        clock = FakeClock()
+
+        def write(i):
+            if i == 5:
+                clock.sleep(29.0)
+
+        start, end, writes, write_max_s, error = self.run_load(write, clock)
+        self.assertIsNone(error)
+        passed, reason = conformance.c13_verdict(steady(start, end), start, end, writes, write_max_s, error)
+        self.assertFalse(passed)
+        self.assertIn("a write took 29.000 s", reason)
+
+    def test_too_few_writes_fails(self):
+        clock = FakeClock()
+        start, end, writes, write_max_s, error = self.run_load(lambda i: clock.sleep(0.25), clock)
+        self.assertLess(write_max_s, 0.3)  # No single write is slow enough to fail on its own.
+        passed, reason = conformance.c13_verdict(steady(start, end), start, end, writes, write_max_s, error)
+        self.assertFalse(passed)
+        self.assertIn("at least 150 needed", reason)
 
 
 if __name__ == "__main__":
