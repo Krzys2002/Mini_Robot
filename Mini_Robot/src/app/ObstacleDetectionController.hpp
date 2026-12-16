@@ -110,6 +110,10 @@ public:
     [[nodiscard]] bool enabled() const noexcept { return settings_.enabled; }
     // The active workspace profile; nullopt or an unusable profile stops detection.
     void setCalibration(std::optional<WorkspaceCalibrationProfile> profile);
+    // Physical camera identity the workspace calibration is bound to
+    // (DesktopController::calibrationInputChanged); may differ from the matched
+    // frames' access source ID. Unset means the source ID is that identity.
+    void setCalibrationIdentity(const QString& identity);
     // Connect to VisionController::matchedFrameAvailable.
     void receiveMatched(const QString& sourceId, FramePtr frame, MetricObservationBatchPtr batch);
     // Registered robots for the missed-tag fallback; without one only robots
@@ -148,6 +152,7 @@ private:
         FramePtr frame;
         MetricObservationBatchPtr batch;
         std::string sourceId;
+        std::string calibrationIdentity; // For the pixel-to-cell map's calibration check.
         std::map<RobotId, RobotState> robots; // Owner-thread copies for the robot mask.
     };
     struct Result;
@@ -168,6 +173,7 @@ private:
     std::string calibrationRevision_;
     std::shared_ptr<const CellLabelMap> labels_;
     QString sourceId_;
+    QString calibrationIdentity_; // Empty: the source ID is the calibration identity.
     std::uint32_t width_{}, height_{};
     std::optional<Timestamp> lastAccepted_;
     std::optional<Job> pending_;

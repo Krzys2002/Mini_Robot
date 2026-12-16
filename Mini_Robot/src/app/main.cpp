@@ -277,6 +277,8 @@ int main(int argc, char* argv[])
         MonotonicClock::now, [&visualControl](const MetricObservationBatchPtr& batch) { visualControl.receiveMeasurements(batch); });
     QObject::connect(&controller, &DesktopController::cameraInputChanged,
                      &vision, &VisionController::setInput);
+    QObject::connect(&controller, &DesktopController::calibrationInputChanged, &vision,
+        [&vision](const QString& identity, bool, bool) { vision.setCalibrationIdentity(identity); });
     QObject::connect(&controller, &DesktopController::frameAvailable,
                      &vision, &VisionController::receiveFrame);
     QObject::connect(&workspace,&WorkspaceCalibrationController::changed,&vision,[&] {
@@ -363,6 +365,8 @@ int main(int argc, char* argv[])
     QObject::connect(&workspace, &WorkspaceCalibrationController::profileChanged, &obstacleDetection, [&] {
         obstacleDetection.setCalibration(workspace.profile());
     });
+    QObject::connect(&controller, &DesktopController::calibrationInputChanged, &obstacleDetection,
+        [&obstacleDetection](const QString& identity, bool, bool) { obstacleDetection.setCalibrationIdentity(identity); });
     QObject::connect(&vision, &VisionController::matchedFrameAvailable, &obstacleDetection,
                      &ObstacleDetectionController::receiveMatched);
     // Missed tags fall back to tracked poses copied on this thread (#320).

@@ -26,6 +26,12 @@ public:
                      RobotMarkerMap markerMap, QObject* parent = nullptr);
     ~VisionController() override;
     void setInput(const QString& sourceId, bool streaming);
+    // Physical camera identity that calibration profiles are bound to
+    // (DesktopController::calibrationInputChanged). It can differ from the
+    // access source ID (e.g. a V4L2 device path); workspace calibration checks
+    // use it, everything else stays scoped by the source ID. Cleared when the
+    // source changes; unset means the source ID is the calibration identity.
+    void setCalibrationIdentity(const QString& identity);
     void receiveFrame(FramePtr frame);
     void setMetricConverter(std::unique_ptr<IMetricObservationConverter> converter);
     void setWorkspaceCalibration(std::optional<WorkspaceCalibrationProfile> profile);
@@ -114,6 +120,9 @@ private:
     QObject* workerContext_{}; // Deleted on worker completion.
     FramePtr pending_;
     QString sourceId_;
+    QString calibrationIdentity_;
+    [[nodiscard]] const QString& calibrationIdentity() const noexcept
+    { return calibrationIdentity_.isEmpty() ? sourceId_ : calibrationIdentity_; }
     QString description_{QStringLiteral("AprilTag: waiting for camera frames")};
     std::optional<std::uint64_t> lastSequence_;
     Timestamp lastCapture_{};

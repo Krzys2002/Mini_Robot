@@ -584,6 +584,32 @@ TEST(ObstacleDetectionControllerTest, FailedLabelRebuildSkipsDetectorWorkAndLeav
     }
 }
 
+// Matched frames carry the access source ID (a V4L2 device path); the workspace
+// calibration is bound to the camera's persistent identity. The pixel-to-cell map
+// must check that identity, while observations stay scoped by the access source.
+TEST(ObstacleDetectionControllerTest, PixelToCellMapUsesPersistentCalibrationIdentity)
+{
+    Fixture f;
+    auto profile = overheadProfile();
+    profile.intrinsics.sourceId = "v4l2-usb-v1:test-persistent";
+    f.detection->setCalibration(profile);
+    f.feed();
+    f.detection->requestBackgroundCapture();
+    f.feed();
+    ASSERT_TRUE(until([&] { return f.detection->diagnostics().background != BackgroundState::CapturePending; }));
+    EXPECT_TRUE(f.detection->status().contains(QStringLiteral("no pixel-to-cell map")))
+        << f.detection->status().toStdString();
+    EXPECT_EQ(f.detector->captures, 0);
+
+    f.detection->setCalibrationIdentity(QStringLiteral("v4l2-usb-v1:test-persistent"));
+    ASSERT_TRUE(f.captureBackground()) << f.detection->status().toStdString();
+    f.detector->foreground = {{505, 360, 30}};
+    f.feed();
+    ASSERT_TRUE(until([&] { return f.observations.size() == 1; }));
+    EXPECT_EQ(f.observations.front()->sourceId, "camera-a");
+    EXPECT_EQ(f.observations.front()->cells[cellAt(0.525, 0.325)], CellEvidenceKind::Hit);
+}
+
 TEST(ObstacleDetectionControllerTest, ReportsMissingCalibrationAndBatchSupport)
 {
     Fixture f;

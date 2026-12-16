@@ -152,6 +152,16 @@ void ObstacleDetectionController::setEnabled(bool enabled)
     emit changed();
 }
 
+void ObstacleDetectionController::setCalibrationIdentity(const QString& identity)
+{
+    if (shuttingDown_ || identity == calibrationIdentity_) return;
+    // A map built (or failed) under the previous identity must not be reused.
+    invalidate({});
+    calibrationIdentity_ = identity;
+    describe();
+    emit changed();
+}
+
 void ObstacleDetectionController::setCalibration(std::optional<WorkspaceCalibrationProfile> profile)
 {
     if (shuttingDown_) return;
@@ -222,6 +232,7 @@ void ObstacleDetectionController::receiveMatched(const QString& sourceId, FrameP
     lastAccepted_ = frame->capturedAt;
     if (capture) captureInFlight_ = true;
     Job job{generation_, backgroundEpoch_, capture, std::move(frame), std::move(batch), sourceId.toStdString(),
+            (calibrationIdentity_.isEmpty() ? sourceId : calibrationIdentity_).toStdString(),
             !capture && robotStates_ ? robotStates_() : std::map<RobotId, RobotState>{}};
     if (!running_) {
         launch(std::move(job));
@@ -284,11 +295,11 @@ void ObstacleDetectionController::launch(Job job)
             result->backgroundEpoch = job.backgroundEpoch;
             result->frameSequence = job.frame->sequence;
             try {
-                const CellLabelMapKey expected{job.sourceId,       job.frame->width, job.frame->height,
+                const CellLabelMapKey expected{job.calibrationIdentity, job.frame->width, job.frame->height,
                                                revision,           profile->frameId, layout->key()};
                 auto map = labels;
                 if (!map || !(map->key() == expected)) {
-                    auto build = CellLabelMap::build(*profile, revision, *layout, job.sourceId, job.frame->width,
+                    auto build = CellLabelMap::build(*profile, revision, *layout, job.calibrationIdentity, job.frame->width,
                                                      job.frame->height, *undistorter);
                     if (build) {
                         map = std::make_shared<const CellLabelMap>(std::move(*build.map));
