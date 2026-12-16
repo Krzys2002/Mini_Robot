@@ -580,6 +580,42 @@ TEST_F(LiveVisualControlTest, ImageTargetRejectsMismatchedCameraResolutionFrameA
     EXPECT_FALSE(visual.running());
     EXPECT_EQ(transport.commands.size(), commandsBeforeRejectedClicks);
 }
+// A V4L2 camera is accessed by device path ("camera-a" here) but calibrated
+// under its persistent identity: image mapping must compare that identity.
+TEST_F(LiveVisualControlTest, ImageTargetUsesPersistentCalibrationIdentityNotAccessSource)
+{
+    auto profile = test::homographyInput().profile;
+    profile.homography = test::knownHomography();
+    profile.intrinsics.sourceId = "v4l2-usb-v1:test-persistent";
+    useIdentityPointUndistorter(visual);
+    desktop.setWorkspaceCalibration(profile);
+    visual.refresh();
+    now += 1ms;
+    sample(0, 0);
+    const auto revision = visual.workspaceCalibrationRevision();
+    const WorldPoint2D point{Meters{0.5}, Meters{0.3}};
+
+    // Without the identity the access source is assumed to be it, and it is not.
+    EXPECT_FALSE(visual.canMapImage(QStringLiteral("camera-a"), 1000, 800, now, revision));
+    EXPECT_FALSE(visual.mapWorldPointToImage(point, VisualImageSpace::Undistorted));
+
+    emit desktop.calibrationInputChanged(QStringLiteral("v4l2-usb-v1:test-persistent"), true, true);
+    EXPECT_TRUE(visual.canMapImage(QStringLiteral("camera-a"), 1000, 800, now, revision));
+    // The preview still has to come from the active access source.
+    EXPECT_FALSE(visual.canMapImage(QStringLiteral("camera-b"), 1000, 800, now, revision));
+    const auto pixel = visual.mapWorldPointToImage(point, VisualImageSpace::Undistorted);
+    ASSERT_TRUE(pixel);
+    EXPECT_NEAR(pixel->u, 500, 1e-8);
+    EXPECT_NEAR(pixel->v, 400, 1e-8);
+    EXPECT_TRUE(visual.setTargetFromImage(QStringLiteral("camera-a"), 1000, 800, 500, 400, 0.0, now, revision));
+    ASSERT_TRUE(visual.targetPose());
+    EXPECT_NEAR(visual.targetPose()->x.value, 0.5, 1e-8);
+    EXPECT_NEAR(visual.targetPose()->y.value, 0.3, 1e-8);
+
+    // A new access source drops the identity until the desktop republishes it.
+    visual.setInput("camera-b", true);
+    EXPECT_FALSE(visual.canMapImage(QStringLiteral("camera-b"), 1000, 800, now, revision));
+}
 TEST_F(LiveVisualControlTest, ImageTargetRequiresActiveCalibrationAndNeverFallsBackToPixelCoordinates)
 {
     auto profile = test::homographyInput().profile;

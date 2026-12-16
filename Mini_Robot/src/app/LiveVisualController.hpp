@@ -62,6 +62,10 @@ public:
                          ControlTraceWriter* experimentWriter = nullptr);
     ~LiveVisualController() override;
     void setInput(const QString& source, bool streaming);
+    // Physical camera identity the workspace calibration is bound to; may differ
+    // from the access source (a V4L2 device path). Cleared on a source change;
+    // unset means the source is the calibration identity.
+    void setCalibrationIdentity(const QString& identity);
     void setImagePointUndistorter(ImagePointUndistorter undistorter);
     void setImagePointDistorter(ImagePointDistorter distorter);
     // Invoke after RobotTracker ingestion. Metadata must match the authoritative
@@ -162,6 +166,9 @@ private:
     std::string lastRecordedKey_;
     std::optional<std::filesystem::path> runExportPath_;
     bool experimentActive_{};
+    [[nodiscard]] const QString& calibrationIdentity() const noexcept
+    { return calibrationIdentity_.isEmpty() ? source_ : calibrationIdentity_; }
+    QString calibrationIdentity_;
     QString source_, status_{QStringLiteral("Idle — apply a target and Start")}, description_;
     bool streaming_{};
     ImagePointUndistorter imagePointUndistorter_;
