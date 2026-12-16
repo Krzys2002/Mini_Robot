@@ -124,6 +124,7 @@ LiveVisualSettings LiveVisualSettings::fromApplication(const ApplicationConfig& 
         limits.maximumAngularRadiansPerSecond, Meters{c.visualControl.positionToleranceMeters},
         Radians{c.visualControl.headingToleranceRadians}, Radians{c.visualControl.turnInPlaceRadians},
         c.visualControl.alignFinalHeading, Meters{c.visualControl.positionExitToleranceMeters}};
+    settings.goal.actuationLagSeconds = c.visualControl.actuationLagSeconds;
     return settings;
 }
 LiveVisualController::LiveVisualController(DesktopController& desktop, WorldModel& world, RobotManager& robots,
@@ -692,6 +693,7 @@ bool LiveVisualController::startExperimentRun(Pose2D target)
         {"position_exit_tolerance_m", goal.positionExitTolerance.value},
         {"heading_tolerance_rad", goal.headingTolerance.value},
         {"turn_in_place_rad", goal.turnInPlaceAngle.value},
+        {"actuation_lag_s", goal.actuationLagSeconds},
         {"align_final_heading", !pathController_ && goal.alignFinalHeading}};
     if (pathController_) {
         header.insert("path_length_m", pathController_->lengthMeters());
