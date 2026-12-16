@@ -162,6 +162,39 @@ TEST(PathTrackingControllerTest, BenchEndpointDoesNotPulseOnInToleranceJitter)
     EXPECT_FALSE(path.commandIsPulse());
 }
 
+// The point-goal bench adaptations (reverse approach, pose prediction, kicks, the
+// in-place turn ceiling) are off for path following: an endpoint overshot by 3 cm
+// is turned back to at the full requested rate, never reversed onto.
+TEST(PathTrackingControllerTest, BenchEndpointOvershootTurnsBackWithoutReversing)
+{
+    auto bench = config;
+    bench.positionTolerance = Meters{.01};
+    bench.positionExitTolerance = Meters{.02};
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    bench.actuationLagSeconds = .25;
+    PathTrackingController path{bench};
+    ASSERT_TRUE(path.setPath(std::array{point(.4, .4), point(.5, .4)}, bounds));
+    ControlInput input{{RobotId{1}, Timestamp{}, Pose2D{Meters{.4}, Meters{.4}, Radians{}}, Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, path.destination(), Timestamp{1s}};
+    ASSERT_TRUE(path.calculate(input));
+    auto at = 1000ms;
+    const auto sample = [&](double x) {
+        at += 50ms;
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose->x = Meters{x};
+        return path.calculate(input).value();
+    };
+    for (const double x : {.42, .44, .46, .48, .5, .515}) (void)sample(x);
+    for (int i = 0; i < 20; ++i) {
+        const auto command = sample(.53);
+        EXPECT_DOUBLE_EQ(command.linearMetersPerSecond, 0.) << "sample " << i;
+        EXPECT_DOUBLE_EQ(std::abs(command.angularRadiansPerSecond), bench.maximumAngularRadiansPerSecond) << "sample " << i;
+    }
+    EXPECT_FALSE(path.arrived());
+}
+
 TEST(PathTrackingControllerTest, FollowsCurvesInOrderThroughTheControlLoopAndTransport)
 {
     const RobotId id{1};

@@ -77,7 +77,8 @@ else:
 ```
 
 Thus a point behind the robot is approached by turning in place first, never by
-reversing. Except at the exactly opposite bearing, turns follow the shortest
+reversing (`evaluate()`, path following, and `calculate()` without bench minimums; see
+[Bench behaviour](#bench-behaviour-on-the-robot) for the exception). Except at the exactly opposite bearing, turns follow the shortest
 signed angular error. The antipodal tie maps to +pi and chooses CCW. As with any
 shortest-turn policy, the preferred direction has a cut at the antipodal error;
 this is distinct from a spurious command jump caused by equivalent raw headings
@@ -104,6 +105,91 @@ Final heading regulation is proportional on the shortest error. This motivates
 the baseline; it is not a guarantee for arbitrary sampled periods, gains,
 actuator saturation, latency, noise, slip or physical robot behavior. The caller
 must select a compatible control period and experimentally validated settings.
+
+## Bench behaviour on the robot
+
+With bench minimums enabled, `calculate()` adapts the law above to the plant
+seen in the robot 9 control-run traces of 2026-12-16: about 0.25 s from a
+command to the motion it causes, roughly twice the commanded speed once moving,
+and static friction that kept 1.5–2 rad/s in-place turns from starting at all
+while the same requests kept an already turning robot going. `evaluate()` is
+unchanged. `PathTrackingController` turns these adaptations off
+(`compensatePlant = false`), so its first and last approach keep the forward-only
+bench behaviour, and its own no-progress timeout ends a stalled path.
+
+- **Lag prediction.** `actuationLagSeconds` (`visual_control.actuation_lag_s`,
+  0.25 s by default) extrapolates the measured pose by its measured velocity,
+  over the observation age plus whatever remains of the lag after the last motion
+  request. Velocity comes from captures at least 120 ms apart, with deadbands so
+  a stationary robot's jitter is not extrapolated. Precision phases, which wait
+  for a settled robot, use the measured pose. Settling, arrival and stall waits
+  are extended past the lag.
+- **Reverse near the goal.** Inside `reverseApproachRadius` (default twice the
+  exit tolerance) a goal more than 90° off the nose, with 0.3 rad hysteresis, is
+  approached in reverse on the rear bearing instead of by a half turn toward a
+  point a few centimetres away. Reversing continues out to one position
+  tolerance beyond that radius, so readings around it do not alternate between
+  reversing and turning.
+- **Breakaway kicks.** A continuous turn or drive request that has not moved the
+  robot within the lag plus 150 ms gets a 100 ms kick above it, then the watch
+  restarts. Each unanswered kick is 0.3 rad/s (0.01 m/s) stronger up to the
+  velocity cap. The level that started motion is reused for the next stall. A
+  stall whose kicks reached the cap teaches nothing, since the robot was held
+  rather than breaking away, and once a level is known one stall raises it by at
+  most one step.
+  Position pulses near the goal that leave the robot in place (under 2 mm) are
+  each 0.01 m/s stronger, up to the linear cap; one that moves it lets the next
+  step back down by 0.01 m/s, so a raised level does not persist. Near the
+  goal 1 mm of capture jitter moves the bearing by about 0.07 rad, so bearing
+  pulses, once started, continue until the bearing is 0.1 rad inside the 0.42 rad
+  limit, and a precision phase holds out to 5 mm beyond the near-goal radius.
+  Otherwise jitter alternates pulses with position moves or continuous turns on
+  every capture, and each switch restarts the escalation.
+  Heading and bearing pulses escalate up to the angular cap rather than the turn
+  minimum, keep their escalation when noise moves the robot between heading
+  pulses and arrival confirmation, and stay near the lowest speed that moved it.
+- **Turn minimum as a sustain level.** Continuous in-place turns are held
+  between the turn minimum and 1.5 times it; above that the robot speeds up
+  steeply and overshoots by the lag. A forward request tapered below the forward
+  minimum more than half the turn-in-place angle off the bearing becomes an
+  in-place turn instead of a wide arc at the minimum.
+- **Holding position at the goal.** With final heading alignment, the policy
+  estimates the tracked point's body-frame offset from the point the robot turns
+  about. In an in-place turn the tracked point circles that point, so two
+  captures taken after any translation has played out, at least 0.5 rad apart
+  in chord terms, give an offset sample; samples above 30 mm are discarded and
+  the rest form a decaying weighted average. Once known, the policy steers the
+  turning centre onto the place it must stand for the tracked point to reach the
+  goal at the goal heading. Turning at the goal then no longer moves the
+  controlled point out of the goal region, and at the goal heading the error
+  equals the tracked point's error. A mount offset and a sticking wheel both
+  produce such an offset. Arrival still requires the tracked point itself inside
+  the position tolerance. When the turning centre is in place but the tracked
+  point is not, a heading error that swings the tracked point by more than half
+  the tolerance is turned out, which does not move the centre; a smaller one,
+  which pulses may not resolve, is closed by approaching further in with the
+  centre.
+- **Heading bracketing.** Once heading pulses have overshot the target both
+  ways, arrival accepts the configured heading tolerance instead of the stricter
+  bench band (0.6 of it): the plant's smallest turn from rest can be coarser than
+  that band.
+
+`GoalPointRobotPlantTest` drives the production loop against a body-level fit of
+that plant (lag, speed gains, static and sustaining turn levels). Six scenarios
+taken from the recorded runs (aligned start, goal behind, overshoot just past
+the goal, near-side stalls), and five with the tracked point 14 mm ahead of the
+turning centre, must reach the goal without stalling or spinning at the
+operator's 0.03 rad heading tolerance, and confirm arrival at 0.08 rad. They
+must also confirm arrival with the tracked point inside the position tolerance
+when it is 25 mm from the turning centre and the heading tolerance is 0.5 rad. At
+0.03 rad arrival is not required: the modelled smallest in-place turn from rest
+(about 0.1-0.15 rad) is coarser than that band. A disabled sweep varies the lag,
+gains and breakaway level across 200 random goals, half with the tracked point
+14 mm from the turning centre in a random direction. At 0.08 rad, 98 and 97 of
+100 arrive; at 0.03 rad, 57 and 55 of 100 confirm arrival within 40 s. At each
+tolerance one offset run is counted as spinning, and the rest are still
+correcting the heading at 40 s, nearly all within 10 mm. The model is a fit to
+traces, not a physical identification.
 
 ## Deterministic verification and limits
 

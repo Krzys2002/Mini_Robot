@@ -75,6 +75,10 @@ struct VisualControlConfig {
     double headingToleranceRadians{0.03};
     double turnInPlaceRadians{std::numbers::pi / 3.0};
     bool alignFinalHeading{true};
+    // Seconds from a command to wheel motion on the bench robot: the pose is
+    // extrapolated over it and settling waits extend past it. About 0.25 s on
+    // robot 9 (2026-12-16 control-run traces). 0 disables.
+    double actuationLagSeconds{0.25};
 };
 
 // PROVISIONAL robot disc for configuration-space planning (#91): the radius

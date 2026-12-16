@@ -207,6 +207,14 @@ const std::array settings{
             return value.has_value();
         },
         [](const ApplicationConfig& config) { return std::string{config.visualControl.alignFinalHeading ? "true" : "false"}; }},
+    Setting{"visual_control.actuation_lag_s", "a finite duration from 0 to 1 second",
+        [](std::string_view text, ApplicationConfig& config) {
+            double value{};
+            if (!applyNonNegativeDouble(text, value) || value > 1.0) return false;
+            config.visualControl.actuationLagSeconds = value;
+            return true;
+        },
+        [](const ApplicationConfig& config) { return std::to_string(config.visualControl.actuationLagSeconds); }},
     Setting{"robot_footprint.radius_m", "a finite positive distance",
         [](std::string_view text, ApplicationConfig& config) { return applyPositiveDouble(text, config.robotFootprint.radiusMeters); },
         [](const ApplicationConfig& config) { return std::to_string(config.robotFootprint.radiusMeters); }},

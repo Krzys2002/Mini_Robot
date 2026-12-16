@@ -45,8 +45,18 @@ enough for the next forward move, then waits for a settled pose before moving
 forward. Bench arrival
 requires distinct observations after the settling interval. Precision moves
 use a shorter command validity, limited to 70 ms at the usual 50 ms loop period.
-The run export records the active minimums, the policy requests and the
-bounded speeds submitted by the control loop.
+The run export records the active minimums, the actuation lag (0 for path runs,
+which do not use it), the policy requests and the bounded speeds submitted by the
+control loop.
+
+The angular minimum is the level that keeps a turn going. When a request does
+not move the robot, the policy kicks it briefly above the request, up to the
+angular cap, so the cap must exceed the robot's breakaway turn (robot 9 stalled
+from rest at 2 rad/s). `visual_control.actuation_lag_s` sets the command-to-motion
+lag the policy predicts over and waits past. Kicks, lag prediction and reverse
+approach apply to point goals; path runs keep the earlier bench behaviour. The
+[goal-point controller](goal-point-controller.md#bench-behaviour-on-the-robot)
+describes this bench behaviour.
 
 CLion's **Micro Robot Desktop (Robot 9 Bench)** run configuration uses both
 minimums with the [bench settings](../../config/robot-9-visual-bench.ini). Enable

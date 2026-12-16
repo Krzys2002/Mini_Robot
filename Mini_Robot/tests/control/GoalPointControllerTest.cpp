@@ -12,6 +12,8 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace micro_robot;
@@ -310,6 +312,235 @@ TEST(GoalPointControllerTest, ConfiguredGainsAndLimitsRemainFiniteEvenAtExtremeF
     const auto turn = controller.evaluate({}, pose(-1, 0, 0));
     ASSERT_TRUE(turn);
     EXPECT_EQ(turn->command.angularRadiansPerSecond, c.maximumAngularRadiansPerSecond);
+}
+
+// Readings either side of the reverse-approach radius must not alternate between
+// reversing and turning around.
+TEST(GoalPointControllerTest, BenchReverseApproachHoldsAcrossTheRadiusBoundary)
+{
+    auto bench = config;
+    bench.positionTolerance = Meters{.01};
+    bench.positionExitTolerance = Meters{.02}; // Reverse approach radius 40 mm.
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.3, .3, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.26, .3, 0.), Timestamp{1s}};
+    for (int i = 0; i < 12; ++i) {
+        input.cycleAt = Timestamp{1s + i * 50ms};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose = pose(i % 2 ? .301 : .299, .3, 0.); // 39 and 41 mm from the goal behind.
+        const auto command = controller.calculate(input).value();
+        EXPECT_LT(command.linearMetersPerSecond, 0.) << "sample " << i;
+        EXPECT_DOUBLE_EQ(command.angularRadiansPerSecond, 0.) << "sample " << i;
+    }
+}
+
+// A robot held until the kicks reach the cap says nothing about the level that
+// starts it from rest: the next stall must not begin with a full-strength kick.
+TEST(GoalPointControllerTest, BenchKickAfterAHeldStallDoesNotStartAtTheCap)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.3, .3, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.3, .6, 0.), Timestamp{1s}};
+    const double ceiling = 1.5 * bench.bench.turnMinimumRadiansPerSecond;
+    auto at = 1000ms;
+    const auto turn = [&](double heading) {
+        at += 50ms;
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose = pose(.3, .3, heading);
+        return std::abs(controller.calculate(input).value().angularRadiansPerSecond);
+    };
+    double strongest = 0.;
+    while (at < 15000ms && strongest < bench.maximumAngularRadiansPerSecond) strongest = std::max(strongest, turn(0.));
+    ASSERT_DOUBLE_EQ(strongest, bench.maximumAngularRadiansPerSecond);
+    (void)turn(.1); // Released: the robot turns.
+    const auto nextKick = [&](double heading) {
+        for (const auto end = at + 3000ms; at < end;)
+            if (const double requested = turn(heading); requested > ceiling + 1e-9) return requested;
+        return 0.;
+    };
+    const double firstKick = nextKick(.1);
+    EXPECT_GT(firstKick, ceiling);
+    EXPECT_LE(firstKick, ceiling + .3 + 1e-9); // Nothing learned from the held stall.
+
+    // Once a level is known, a robot held to below the cap raises it by one step only.
+    (void)turn(.2); // The first kick started it: that level is learned.
+    double held = 0.;
+    while (held < firstKick + 3. * .3 - 1e-9) held = std::max(held, nextKick(.2));
+    ASSERT_LT(held, bench.maximumAngularRadiansPerSecond);
+    (void)turn(.3);
+    EXPECT_NEAR(nextKick(.3), firstKick + .3, 1e-9);
+}
+
+// Position pulses too weak to move the robot must strengthen instead of
+// repeating the same pulse indefinitely.
+TEST(GoalPointControllerTest, BenchPositionPulsesStrengthenWhileTheRobotStaysPut)
+{
+    auto bench = config;
+    bench.alignFinalHeading = false;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.215, .2, 0.), Timestamp{1s}};
+    std::vector<double> pulses;
+    for (auto at = 1000ms; at < 5000ms; at += 50ms) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        if (const double linear = controller.calculate(input).value().linearMetersPerSecond; linear != 0.)
+            pulses.push_back(linear);
+    }
+    ASSERT_GE(pulses.size(), 4u);
+    EXPECT_DOUBLE_EQ(pulses.front(), bench.bench.forwardMinimumMetersPerSecond);
+    EXPECT_GT(pulses[1], pulses[0]);
+    EXPECT_GE(pulses.back(), bench.bench.forwardMinimumMetersPerSecond + .03 - 1e-12);
+    EXPECT_LE(pulses.back(), bench.maximumLinearMetersPerSecond);
+
+    // A pulse that moved the robot lets the next one step back down.
+    const double raised = pulses.back();
+    input.robot.pose = pose(.203, .2, 0.);
+    double next = 0.;
+    for (auto at = 5000ms; at < 6000ms && next == 0.; at += 50ms) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        next = controller.calculate(input).value().linearMetersPerSecond;
+    }
+    EXPECT_NEAR(next, raised - .01, 1e-12);
+}
+
+// With the turning centre in place but the tracked point 25 mm ahead of it just
+// outside the tolerance, a heading error too small for pulses to resolve is
+// closed by approaching with the centre, not by turning toward the goal heading.
+TEST(GoalPointControllerTest, BenchSmallTrackedPointSwingIsClosedByApproachingWithTheCentre)
+{
+    auto bench = config;
+    bench.positionTolerance = Meters{.01};
+    bench.positionExitTolerance = Meters{.02};
+    bench.headingTolerance = Radians{.5};
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    constexpr double offset = .025; // Tracked point ahead of the turning centre.
+    const auto tracked = [&](double x, double y, double heading) {
+        return pose(x + offset * std::cos(heading), y + offset * std::sin(heading), heading);
+    };
+    ControlInput input{{RobotId{1}, Timestamp{}, tracked(.3, .3, 1.8), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.3, .3, 0.), Timestamp{1s}};
+    const auto observe = [&](std::chrono::milliseconds at, Pose2D measured, Pose2D target) {
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = input.cycleAt;
+        input.robot.pose = measured;
+        input.target = target;
+        return controller.calculate(input).value();
+    };
+    // In-place turns about (0.3, 0.3) with the goal on the tracked point: the
+    // policy only turns, and the captures give the 25 mm offset.
+    for (const auto& [at, heading] : {std::pair{1000ms, 1.8}, {1100ms, 1.2}, {1200ms, .6}}) {
+        auto goal = tracked(.3, .3, heading);
+        goal.heading = Radians{heading + 1.};
+        EXPECT_DOUBLE_EQ(observe(at, tracked(.3, .3, heading), goal).linearMetersPerSecond, 0.);
+    }
+    // Goal tracked point at (0.325, 0.3) facing 0: its turning centre is (0.3, 0.3).
+    // With the robot's centre on it, the heading is aligned.
+    (void)observe(1250ms, tracked(.3, .3, .6), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::AligningHeading);
+    // The robot's centre stands 9.9 mm from the goal's, inside the tolerance. A
+    // 0.25 rad heading error swings the tracked point 6.2 mm: it is turned out.
+    (void)observe(1300ms, tracked(.3, .3099, .25), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::AligningHeading);
+    // At 0.1 rad the swing is 2.5 mm, the tracked point 12.4 mm away.
+    (void)observe(1350ms, tracked(.3, .3099, .1), pose(.325, .3, 0.));
+    EXPECT_EQ(controller.controlState(), GoalControlState::TurningToPoint);
+}
+
+// Near the goal capture jitter moves the bearing across the precision limit on
+// alternate captures; bearing pulses that do not move the robot must still
+// strengthen instead of restarting with every flip to a position move.
+TEST(GoalPointControllerTest, BenchBearingPulsesStrengthenThroughBearingJitterNearTheGoal)
+{
+    auto bench = config;
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.alignFinalHeading = false;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, 0.), Timestamp{1s}};
+    std::vector<double> turns;
+    int sample = 0;
+    for (auto at = 1000ms; at < 6000ms; at += 50ms, ++sample) {
+        const double bearing = sample % 2 ? .39 : .46; // Either side of the 0.42 rad limit.
+        input.target = pose(.2 + .015 * std::cos(bearing), .2 + .015 * std::sin(bearing), 0.);
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        const auto command = controller.calculate(input).value();
+        if (command.angularRadiansPerSecond != 0.) turns.push_back(command.angularRadiansPerSecond);
+        EXPECT_DOUBLE_EQ(command.linearMetersPerSecond, 0.) << "sample " << sample;
+    }
+    ASSERT_GE(turns.size(), 4u);
+    EXPECT_GT(turns.back(), turns.front() + 2. * .28 - 1e-9);
+}
+
+// Jitter at the near-position radius must not alternate bearing pulses with
+// continuous turns, which restarts both the pulse and the kick escalation.
+TEST(GoalPointControllerTest, BenchNearGoalPulsesHoldThroughDistanceJitterAtTheRadius)
+{
+    auto bench = config; // Near-position radius 0.06 * 0.25 + 0.005 = 20 mm.
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.alignFinalHeading = false;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, 0.), Timestamp{1s}};
+    std::vector<double> pulses;
+    int sample = 0;
+    for (auto at = 1000ms; at < 6000ms; at += 50ms, ++sample) {
+        const double distance = sample % 2 ? .021 : .019;
+        input.target = pose(.2 + distance * std::cos(.6), .2 + distance * std::sin(.6), 0.);
+        input.cycleAt = Timestamp{at};
+        input.robot.poseUpdatedAt = Timestamp{at - 20ms};
+        const auto command = controller.calculate(input).value();
+        if (command.angularRadiansPerSecond == 0.) continue;
+        EXPECT_TRUE(controller.commandIsPulse()) << "continuous turn at sample " << sample;
+        pulses.push_back(command.angularRadiansPerSecond);
+    }
+    ASSERT_GE(pulses.size(), 4u);
+    EXPECT_GT(pulses.back(), pulses.front() + 2. * .28 - 1e-9);
+}
+
+// The configured heading band applies only after pulses have overshot the goal
+// heading in both directions.
+TEST(GoalPointControllerTest, BenchHeadingBandRelaxesOnlyAfterOvershootsBothWays)
+{
+    auto bench = config;
+    bench.headingTolerance = Radians{.05}; // Inner band 0.03 rad.
+    bench.maximumAngularRadiansPerSecond = 5.;
+    bench.bench = {.06, 1.5};
+    GoalPointController controller{bench};
+    ControlInput input{{RobotId{1}, Timestamp{}, pose(.2, .2, 0.), Timestamp{1s}, {}},
+        {TrackingStatus::Fresh, Duration::zero(), {}}, pose(.2, .2, .3), Timestamp{1s}};
+    const auto observe = [&](std::chrono::milliseconds cycle, double error) {
+        input.cycleAt = Timestamp{cycle};
+        input.robot.poseUpdatedAt = Timestamp{cycle - 20ms};
+        input.robot.pose = pose(.2, .2, .3 - error);
+        return controller.calculate(input).value().angularRadiansPerSecond;
+    };
+    EXPECT_DOUBLE_EQ(observe(1000ms, .04), 0.);
+    EXPECT_GT(observe(1200ms, .04), 0.);
+    EXPECT_DOUBLE_EQ(observe(1250ms, .04), 0.);
+    EXPECT_LT(observe(1450ms, -.04), 0.); // Overshot once.
+    EXPECT_DOUBLE_EQ(observe(1500ms, -.04), 0.);
+    EXPECT_LT(observe(1700ms, -.04), 0.) << "the band relaxed after one overshoot";
+    EXPECT_DOUBLE_EQ(observe(1750ms, -.04), 0.);
+    EXPECT_GT(observe(1950ms, .04), 0.); // Overshot back.
+    EXPECT_DOUBLE_EQ(observe(2000ms, .04), 0.);
+    EXPECT_DOUBLE_EQ(observe(2200ms, .04), 0.);
+    EXPECT_DOUBLE_EQ(observe(2400ms, .04), 0.);
+    EXPECT_DOUBLE_EQ(observe(2450ms, .04), 0.);
+    EXPECT_EQ(controller.controlState(), GoalControlState::Arrived);
 }
 
 TEST(GoalPointControllerTest, NoisyTrackingAndDelayedCommandsHoldHeadingAlignment)
