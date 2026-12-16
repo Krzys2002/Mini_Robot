@@ -138,7 +138,12 @@ bench behaviour, and its own no-progress timeout ends a stalled path.
   rather than breaking away, and once a level is known one stall raises it by at
   most one step.
   Position pulses near the goal that leave the robot in place (under 2 mm) are
-  each 0.01 m/s stronger, up to the linear cap, until one moves it.
+  each 0.01 m/s stronger, up to the linear cap, until one moves it. Near the
+  goal 1 mm of capture jitter moves the bearing by about 0.07 rad, so bearing
+  pulses, once started, continue until the bearing is 0.1 rad inside the 0.42 rad
+  limit, and a precision phase holds out to 5 mm beyond the near-goal radius.
+  Otherwise jitter alternates pulses with position moves or continuous turns on
+  every capture, and each switch restarts the escalation.
   Heading and bearing pulses escalate up to the angular cap rather than the turn
   minimum, keep their escalation when noise moves the robot between heading
   pulses and arrival confirmation, and stay near the lowest speed that moved it.
@@ -178,10 +183,11 @@ when it is 25 mm from the turning centre and the heading tolerance is 0.5 rad. A
 0.03 rad arrival is not required: the modelled smallest in-place turn from rest
 (about 0.1-0.15 rad) is coarser than that band. A disabled sweep varies the lag,
 gains and breakaway level across 200 random goals, half with the tracked point
-14 mm from the turning centre in a random direction. At 0.08 rad, 97 of 100
-arrive in each half with no spinning; at 0.03 rad about 60 of 100 confirm
-arrival within 40 s, the rest stopping within 10 mm while still correcting the
-heading. The model is a fit to traces, not a physical identification.
+14 mm from the turning centre in a random direction. At 0.08 rad, 98 and 99 of
+100 arrive, with no spinning. At 0.03 rad, 57 and 56 of 100 confirm arrival
+within 40 s, with one offset run counted as spinning; the rest are still
+correcting the heading at 40 s, nearly all within 10 mm. The model is a fit to
+traces, not a physical identification.
 
 ## Deterministic verification and limits
 
