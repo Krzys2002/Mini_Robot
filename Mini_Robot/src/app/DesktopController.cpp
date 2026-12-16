@@ -1,5 +1,6 @@
 #include "app/DesktopController.hpp"
 #include "calibration/WorkspaceProfile.hpp"
+#include "transport/BatteryLevel.hpp"
 #include <QCryptographicHash>
 
 #include <QMetaObject>
@@ -468,9 +469,13 @@ void DesktopController::receiveTelemetry(const RobotTelemetry& telemetry)
         if (!robots_.session(robotId_)->emergencyRequestedByOperator)
             emit manualStatusChanged(QStringLiteral("Robot fault/E-stop reported — drive disabled; physical stop unconfirmed"));
     }
-    const auto battery = telemetry.batteryVoltageVolts
-        ? QStringLiteral("%1 V").arg(*telemetry.batteryVoltageVolts, 0, 'f', 2)
-        : QStringLiteral("unknown battery");
+    // The percentage is a display estimate from the voltage (transport/BatteryLevel.hpp).
+    QString battery = QStringLiteral("unknown battery");
+    if (telemetry.batteryVoltageVolts) {
+        battery = QStringLiteral("%1 V").arg(*telemetry.batteryVoltageVolts, 0, 'f', 2);
+        if (const auto percent = estimatedBatteryPercent(*telemetry.batteryVoltageVolts))
+            battery += QStringLiteral(" (%1 %)").arg(*percent);
+    }
     const auto state = telemetry.operatingState == RobotOperatingState::Fault ? QStringLiteral("FAULT")
         : telemetry.operatingState == RobotOperatingState::EmergencyStop ? QStringLiteral("E-stop")
         : telemetry.operatingState == RobotOperatingState::Moving ? QStringLiteral("Moving")

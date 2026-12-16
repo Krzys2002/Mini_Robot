@@ -1,3 +1,4 @@
+#include "transport/BatteryLevel.hpp"
 #include "transport/TransportTypes.hpp"
 
 #include <gtest/gtest.h>
@@ -22,6 +23,32 @@ TEST(TransportDomainTest, DefaultsUseSupportedVersionAndUnassignedSequences)
     EXPECT_FALSE(telemetry.batteryVoltageVolts);
     EXPECT_FALSE(telemetry.linearMetersPerSecond);
     EXPECT_FALSE(telemetry.angularRadiansPerSecond);
+}
+
+TEST(BatteryLevelTest, UsesTheCodeCellLinearScale)
+{
+    EXPECT_EQ(estimatedBatteryPercent(3.9), 79);   // 3900 / 8 - 408.
+    EXPECT_EQ(estimatedBatteryPercent(3.7), 54);
+    EXPECT_EQ(estimatedBatteryPercent(3.264), 0);
+    EXPECT_EQ(estimatedBatteryPercent(4.064), 100);
+    EXPECT_EQ(estimatedBatteryPercent(3.9124), 81); // Rounded to the wire's 1 mV first.
+}
+
+TEST(BatteryLevelTest, ClampsToZeroAndHundredPercent)
+{
+    EXPECT_EQ(estimatedBatteryPercent(3.0), 0);
+    EXPECT_EQ(estimatedBatteryPercent(3.263), 0);
+    EXPECT_EQ(estimatedBatteryPercent(4.2), 100);
+    EXPECT_EQ(estimatedBatteryPercent(65.534), 100);
+}
+
+TEST(BatteryLevelTest, RejectsValuesThatAreNotAVoltage)
+{
+    EXPECT_FALSE(estimatedBatteryPercent(0.0));
+    EXPECT_FALSE(estimatedBatteryPercent(-3.7));
+    EXPECT_FALSE(estimatedBatteryPercent(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(estimatedBatteryPercent(std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(estimatedBatteryPercent(1e9));
 }
 
 TEST(TransportDomainTest, VersionSupportIsExplicitAndRejectsUnknownValues)

@@ -343,7 +343,7 @@ TEST(DesktopIntegrationTest, TransportEventsAndExplicitPoseUpdatesReachTheView)
     EXPECT_EQ(fixture.label("connectionStatus")->text(), QStringLiteral("Connected"));
     EXPECT_FALSE(fixture.button("connectRobot")->isEnabled());
     EXPECT_TRUE(fixture.button("disconnectRobot")->isEnabled());
-    EXPECT_TRUE(fixture.label("telemetryDescription")->text().contains(QStringLiteral("3.70 V")));
+    EXPECT_TRUE(fixture.label("telemetryDescription")->text().contains(QStringLiteral("3.70 V (54 %)")));
     EXPECT_FALSE(fixture.world.robot(RobotId{1})->pose);
     EXPECT_EQ(fixture.controller.applyPose(RobotId{1},
         {Meters{0.25}, Meters{0.15}, Radians{0.0}}, fixture.now), PoseUpdateResult::Applied);
@@ -559,6 +559,7 @@ TEST(DesktopIntegrationTest, AlternativeBackendsSupportPendingStatesAndCancellat
     transport.publishState(RobotId{1}, ConnectionState::Connected, Timestamp{4s});
     transport.publishTelemetry({RobotId{1}, Timestamp{4s}, std::nullopt, std::nullopt, std::nullopt});
     EXPECT_TRUE(label("telemetryDescription")->text().contains(QStringLiteral("unknown battery")));
+    EXPECT_FALSE(label("telemetryDescription")->text().contains(QStringLiteral("%")));
     const auto selectedTelemetry = label("telemetryDescription")->text();
     transport.publishState(RobotId{9}, ConnectionState::Disconnected, Timestamp{4s});
     transport.publishTelemetry({RobotId{9}, Timestamp{4s}, 5.0, 0.0, 0.0});

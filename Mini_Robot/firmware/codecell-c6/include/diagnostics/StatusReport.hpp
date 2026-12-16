@@ -17,6 +17,7 @@
 #include "runtime/RuntimeDiagnostics.hpp"
 #include "runtime/TaskTiming.hpp"
 #include "telemetry/BatteryMonitor.hpp"
+#include "telemetry/CodeCellPower.hpp"
 #include "telemetry/TelemetryDiagnostics.hpp"
 #include <array>
 #include <cstdarg>
@@ -149,6 +150,8 @@ struct TelemetryReport {
     bool batterySensor{false};
     std::optional<std::uint16_t> batteryRawMillivolts{};
     std::uint32_t batteryReadFailures{0};
+    // battery-bench image only, once a CodeCell power check has run (telemetry/CodeCellPower.hpp).
+    std::optional<telemetry::CodeCellPowerStatus> power{};
 };
 
 inline void appendOptional(ReportLine& line, const char* key, const std::optional<std::uint32_t>& value) noexcept
@@ -182,7 +185,18 @@ inline void appendOptional(ReportLine& line, const char* key, const std::optiona
     const std::optional<std::uint32_t> raw =
         r.batteryRawMillivolts ? std::optional<std::uint32_t>{*r.batteryRawMillivolts} : std::nullopt;
     appendOptional(line, "battery_raw_mv", raw);
-    appendf(line, " battery_read_failures=%lu velocity=unknown", ul(r.batteryReadFailures));
+    appendf(line, " battery_read_failures=%lu", ul(r.batteryReadFailures));
+    if (!r.power) appendf(line, " power_state=none battery_level=none");
+    else {
+        appendf(line, " power_state=%s battery_level=", telemetry::toString(r.power->state));
+        switch (r.power->level) {
+        case telemetry::kCodeCellLevelCharging: appendf(line, "charging"); break;
+        case telemetry::kCodeCellLevelUsb: appendf(line, "usb"); break;
+        case telemetry::kCodeCellLevelUnknown: appendf(line, "unknown"); break;
+        default: appendf(line, "%u", static_cast<unsigned>(r.power->level)); break;
+        }
+    }
+    appendf(line, " velocity=unknown");
     return line;
 }
 
