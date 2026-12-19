@@ -65,6 +65,15 @@ QGroupBox* createWorldModelPanel(DesktopController& controller, QWidget* parent)
     QObject::connect(&controller, &DesktopController::workspaceDescriptionChanged, workspaceDescription, &QLabel::setText);
     return worldGroup;
 }
+void wrapCameraDetail(QLabel* label)
+{
+    label->setWordWrap(true);
+    auto policy = label->sizePolicy();
+    policy.setHorizontalPolicy(QSizePolicy::Ignored);
+    policy.setVerticalPolicy(QSizePolicy::Minimum);
+    label->setSizePolicy(policy);
+}
+
 QScrollArea* scrollableSidebar(QWidget* content, QWidget* parent, bool fill = false)
 {
     auto* scroll = new QScrollArea(parent);
@@ -126,9 +135,8 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     split->setSpacing(16);
     sidebarPages_ = new QStackedWidget(splitWorkspace_);
     sidebarPages_->setObjectName(QStringLiteral("workspaceSidebar"));
-    sidebarPages_->setMinimumWidth(355);
-    sidebarPages_->setMaximumWidth(420);
-    split->addWidget(sidebarPages_, 2);
+    sidebarPages_->setFixedWidth(355);
+    split->addWidget(sidebarPages_);
     workspaceViews_ = new QStackedWidget(splitWorkspace_);
     workspaceViews_->setObjectName(QStringLiteral("workspaceViews"));
     split->addWidget(workspaceViews_, 5);
@@ -149,6 +157,7 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     cameraSelector_->setObjectName(QStringLiteral("cameraSelector"));
     cameraSelector_->setMinimumContentsLength(18);
     cameraSelector_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    cameraSelector_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     cameraSelector_->setPlaceholderText(QStringLiteral("Looking for cameras…"));
     cameraSelector_->setEnabled(false);
     cameraSelector_->setAccessibleName(QStringLiteral("Camera selection"));
@@ -156,20 +165,20 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     selectedCamera_->hide();
     selectedCamera_->setObjectName(QStringLiteral("selectedCamera"));
     selectedCamera_->setTextFormat(Qt::PlainText);
-    selectedCamera_->setWordWrap(true);
+    wrapCameraDetail(selectedCamera_);
     cameraLayout->addWidget(cameraSelector_);
     cameraLayout->addWidget(selectedCamera_);
     auto* activeCamera = new QLabel(QStringLiteral("No camera selected"), cameraGroup);
     activeCamera->setObjectName(QStringLiteral("activeCamera"));
     activeCamera->setTextFormat(Qt::PlainText);
-    activeCamera->setWordWrap(true);
+    wrapCameraDetail(activeCamera);
     activeCamera->hide();
     auto* cameraStatus = new QLabel(QStringLiteral("No camera selected"), cameraGroup);
     cameraStatus->setObjectName(QStringLiteral("cameraStatus"));
-    cameraStatus->setWordWrap(true);
+    wrapCameraDetail(cameraStatus);
     auto* frameDescription = new QLabel(QStringLiteral("No frames received"), cameraGroup);
     frameDescription->setObjectName(QStringLiteral("frameDescription"));
-    frameDescription->setWordWrap(true);
+    wrapCameraDetail(frameDescription);
     frameDescription->hide();
     auto* cameraButtons = new QHBoxLayout;
     startCamera_ = new QPushButton(QStringLiteral("Start camera"), cameraGroup);
@@ -567,6 +576,7 @@ void MainWindow::showSelectedCamera(const QString& id, const QString& descriptio
     selectedCameraId_ = id;
     cameraSelector_->setCurrentIndex(id.isEmpty() ? -1 : cameraSelector_->findData(id));
     selectedCamera_->setText(description);
+    cameraSelector_->setToolTip(id.isEmpty() ? QString{} : description);
     selectedCamera_->setVisible(!id.isEmpty());
 }
 

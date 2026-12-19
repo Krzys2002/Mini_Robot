@@ -85,6 +85,14 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     split->addWidget(imagePanel);
     split->setStretchFactor(1, 1);
     split->setSizes({360, 640});
+    const auto wrapSidebarText = [](QLabel* label) {
+        label->setWordWrap(true);
+        // Keep height-for-width when the sidebar is narrower than the text.
+        auto policy = label->sizePolicy();
+        policy.setHorizontalPolicy(QSizePolicy::Ignored);
+        policy.setVerticalPolicy(QSizePolicy::Minimum);
+        label->setSizePolicy(policy);
+    };
     const auto& target = controller.session().config().target;
     auto* instructions = new QLabel(QStringLiteral(
         "Chessboard: %1 × %2 inner corners (%3 × %4 squares), %5 mm per square.\n"
@@ -95,8 +103,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
         .arg(target.squareSizeMeters * MillimetersPerMeter), this);
     instructions->setObjectName(QStringLiteral("calibrationInstructions"));
     instructions->setTextFormat(Qt::PlainText);
-    instructions->setWordWrap(true);
-    instructions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(instructions);
     layout->addWidget(instructions);
     auto* helpToggle = new QToolButton(content);
     helpToggle->setObjectName(QStringLiteral("calibrationHelpToggle"));
@@ -108,8 +115,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     auto* help = new QLabel(content);
     help->setObjectName(QStringLiteral("calibrationHelp"));
     help->setTextFormat(Qt::PlainText);
-    help->setWordWrap(true);
-    help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(help);
     help->setText(QStringLiteral(
         "Target: inner corners are intersections inside the board, not squares. Measure adjacent-corner spacing "
         "(one square side) along both axes; it must match %1 mm. Print at 100% without fit-to-page, then check "
@@ -141,8 +147,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     guidance_ = new QLabel(content);
     guidance_->setObjectName(QStringLiteral("calibrationGuidance"));
     guidance_->setTextFormat(Qt::PlainText);
-    guidance_->setWordWrap(true);
-    guidance_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(guidance_);
     layout->addWidget(guidance_);
     preview_ = new CalibrationPreview(imagePanel);
     auto* imageTools = new QVBoxLayout;

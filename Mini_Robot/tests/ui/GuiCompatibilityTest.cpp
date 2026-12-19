@@ -225,6 +225,31 @@ TEST(GuiCompatibilityTest, MainWindowStartsOnTheRequestedPlatform)
     expectControlsUsable(fixture);
 }
 
+TEST(GuiCompatibilityTest, SelectingALongCameraNameKeepsTheSidebarAndPreviewWidths)
+{
+    GuiFixture fixture;
+    const auto name = QStringLiteral("High resolution tabletop camera ").repeated(5);
+    fixture.discovery.publish({{"camera-wide", name.toStdString()}});
+    ASSERT_TRUE(QTest::qWaitFor([&] { return fixture.selector()->findData("camera-wide") >= 0; }));
+    auto* sidebar = fixture.find<QWidget>("workspaceSidebar");
+    auto* preview = fixture.find<QWidget>("mainCameraPreview");
+    ASSERT_TRUE(sidebar && preview);
+    const auto sidebarWidth = sidebar->width();
+    const auto previewWidth = preview->width();
+
+    fixture.selection.selectCamera(QStringLiteral("camera-wide"));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return fixture.label("selectedCamera")->isVisible(); }));
+    EXPECT_EQ(sidebar->width(), sidebarWidth);
+    EXPECT_EQ(preview->width(), previewWidth);
+    EXPECT_LE(fixture.selector()->width(), sidebarWidth);
+    for (const char* label : {"selectedCamera", "activeCamera"}) {
+        const auto* detail = fixture.label(label);
+        ASSERT_TRUE(detail && detail->isVisible());
+        EXPECT_GE(detail->height(), detail->heightForWidth(detail->width()));
+        EXPECT_LE(detail->width(), sidebarWidth);
+    }
+}
+
 TEST(GuiCompatibilityTest, ResizedWindowKeepsControlsUsableAndRepaints)
 {
     GuiFixture fixture;

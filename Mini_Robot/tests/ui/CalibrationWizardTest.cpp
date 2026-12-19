@@ -2027,10 +2027,14 @@ TEST(CalibrationGuidanceUiTest, SmallWindowKeepsWrappedHelpAndControlsAccessible
     f.wizard->findChild<QToolButton*>("calibrationHelpToggle")->click();
     QApplication::processEvents();
     auto* scroll = f.wizard->findChild<QScrollArea*>("calibrationScroll");
+    auto* instructions = f.wizard->findChild<QLabel*>("calibrationInstructions");
     auto* help = f.wizard->findChild<QLabel*>("calibrationHelp");
-    ASSERT_TRUE(scroll); ASSERT_TRUE(help);
+    ASSERT_TRUE(scroll && instructions && help);
     EXPECT_GT(scroll->verticalScrollBar()->maximum(), 0);
-    EXPECT_GE(help->height(), help->heightForWidth(help->width()));
+    for (auto* text : {instructions, help}) {
+        EXPECT_TRUE(text->sizePolicy().hasHeightForWidth());
+        EXPECT_GE(text->height(), text->heightForWidth(text->width()));
+    }
     // Primary actions stay outside the scrolling help/preview content.
     const QPoint position = f.button("calibrationCapture")->mapTo(f.wizard.get(), QPoint{});
     EXPECT_TRUE(f.wizard->rect().contains(QRect{position, f.button("calibrationCapture")->size()}));
