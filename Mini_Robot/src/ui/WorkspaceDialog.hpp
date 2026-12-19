@@ -100,6 +100,11 @@ inline int runWorkspaceDialog(QDialog& dialog)
             child->setEnabled(false);
         }
     }
+    if (auto* connectionControls = window->findChild<QWidget*>(QStringLiteral("workspaceRobotConnectionControls"));
+        connectionControls && connectionControls->isEnabled()) {
+        covered.push_back(connectionControls);
+        connectionControls->setEnabled(false);
+    }
     Overlay overlay(host, window, dialog, loop);
     const auto flags = dialog.windowFlags();
     const auto oldTitle = dialog.windowTitle();

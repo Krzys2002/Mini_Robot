@@ -399,6 +399,30 @@ TEST(GuiCompatibilityTest, KeyboardSelectsCamerasAndActivatesFocusedButtons)
     EXPECT_EQ(fixture.label("connectionStatus")->text(), QStringLiteral("Connected"));
 }
 
+TEST(GuiCompatibilityTest, RobotConnectionControlsStayInTheBottomBarAcrossWorkspaces)
+{
+    GuiFixture fixture;
+    auto* bar = fixture.find<QWidget>("workspaceSafetyBar");
+    ASSERT_TRUE(bar);
+    const auto verify = [&] {
+        for (const char* name : {"robotSelector", "scanRobots", "connectRobot", "disconnectRobot",
+                                 "connectionStatus", "manualStop", "emergencyStop"}) {
+            auto* control = fixture.find<QWidget>(name);
+            ASSERT_TRUE(control && control->isVisible());
+            EXPECT_TRUE(bar->isAncestorOf(control));
+            EXPECT_TRUE(fixture.window.rect().contains(QRect{control->mapTo(&fixture.window, QPoint{}), control->size()}));
+        }
+    };
+    verify();
+    fixture.button("openRobotControl")->click();
+    QApplication::processEvents();
+    verify();
+    fixture.button("workspaceBack")->click();
+    fixture.button("openVisionDebug")->click();
+    QApplication::processEvents();
+    verify();
+}
+
 TEST(GuiCompatibilityTest, TabStaysWithinVisibleEnabledControlsIncludingBack)
 {
     if (QGuiApplication::styleHints()->tabFocusBehavior() != Qt::TabFocusAllControls) {

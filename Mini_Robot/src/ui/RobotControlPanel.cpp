@@ -24,6 +24,7 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     auto* layout = new QGridLayout(this);
     auto* selector = new QComboBox(this);
     selector->setObjectName(QStringLiteral("robotSelector"));
+    selector->setAccessibleName(QStringLiteral("Select robot"));
     selector->setMinimumContentsLength(safetyBar ? 13 : 25);
     selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto button = [this](const char* name, const QString& text) {
@@ -75,24 +76,31 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     emergency->setToolTip(QStringLiteral("Requests a latched emergency stop for every registered robot. Use explicit clear only after resolving the cause and confirming conditions are safe. Physical execution is unconfirmed."));
     if (safetyBar) {
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->addWidget(selector, 0, 0, 1, 2);
-        layout->addWidget(scan, 1, 0, 1, 2);
-        layout->addWidget(connectRobot, 2, 0);
-        layout->addWidget(disconnectRobot, 2, 1);
-        layout->addWidget(connection, 3, 0, 1, 2);
-        layout->addWidget(telemetry, 4, 0, 1, 2);
-        layout->addWidget(linear, 5, 0);
-        layout->addWidget(angular, 5, 1);
-        layout->addWidget(forward, 6, 0);
-        layout->addWidget(backward, 6, 1);
-        layout->addWidget(left, 7, 0);
-        layout->addWidget(right, 7, 1);
-        layout->addWidget(clearEmergency, 8, 0, 1, 2);
-        layout->addWidget(status, 9, 0, 1, 2);
+        layout->addWidget(telemetry, 0, 0, 1, 2);
+        layout->addWidget(linear, 1, 0);
+        layout->addWidget(angular, 1, 1);
+        layout->addWidget(forward, 2, 0);
+        layout->addWidget(backward, 2, 1);
+        layout->addWidget(left, 3, 0);
+        layout->addWidget(right, 3, 1);
+        layout->addWidget(clearEmergency, 4, 0, 1, 2);
+        layout->addWidget(status, 5, 0, 1, 2);
+
+        auto* connectionControls = new QWidget(safetyBar);
+        connectionControls->setObjectName(QStringLiteral("workspaceRobotConnectionControls"));
+        auto* connectionLayout = new QHBoxLayout(connectionControls);
+        connectionLayout->setContentsMargins(0, 0, 0, 0);
+        connectionLayout->addWidget(selector);
+        connectionLayout->addWidget(scan);
+        connectionLayout->addWidget(connectRobot);
+        connectionLayout->addWidget(disconnectRobot);
+        connection->setWordWrap(true);
+        connectionLayout->addWidget(connection, 1);
+        connect(&controller, &DesktopController::telemetryDescriptionChanged, connection, &QLabel::setToolTip);
 
         auto* safetyLayout = new QHBoxLayout(safetyBar);
         safetyLayout->setContentsMargins(0, 0, 0, 0);
-        safetyLayout->addStretch();
+        safetyLayout->addWidget(connectionControls, 1);
         safetyLayout->addWidget(stop);
         safetyLayout->addWidget(emergency);
     } else {

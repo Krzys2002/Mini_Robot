@@ -17,9 +17,7 @@ the camera or the visualizations for the current task. Mouse and keyboard input 
 `QWindow`, so Qt's platform event dispatch and device-pixel scaling apply as they do
 to native input.
 
-Connection status and the selected robot's telemetry tooltip stay beside the
-persistent Stop controls. Detailed robot and world-model information has its own
-submenu. Drag the divider to adjust the sidebar width. It stays stable when the camera source changes. At reduced
+Robot selection, Scan robots, Connect, Disconnect, and connection status stay in the bottom bar beside Stop and E-stop. Hover over the connection status for telemetry. Manual drive and detailed telemetry are in the Manual drive submenu. World-model information has its own submenu. Drag the divider to adjust the sidebar width. It stays stable when the camera source changes. At reduced
 window sizes or increased text size, forms may expose a horizontal scrollbar.
 
 File pickers and confirmation prompts are embedded to keep a single application

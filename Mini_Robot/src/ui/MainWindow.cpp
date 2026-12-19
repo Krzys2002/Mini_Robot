@@ -272,18 +272,10 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     auto* robotPanel = new RobotControlPanel(controller, this, safetyBar);
     auto* robotsSidebar = scrollableSidebar(robotPanel, sidebarPages_);
     sidebarPages_->addWidget(robotsSidebar);
-    connect(addWorkspaceAction(QStringLiteral("Robot connection and manual drive"), "openRobotControl"),
+    connect(addWorkspaceAction(QStringLiteral("Manual drive"), "openRobotControl"),
         &QPushButton::clicked, this, [this, robotsSidebar] {
             showWorkspace(QStringLiteral("Robot control"), robotsSidebar, cameraView_);
         });
-    auto* connectionSummary = new QLabel(QStringLiteral("Disconnected"), safetyBar);
-    connectionSummary->setObjectName(QStringLiteral("workspaceConnectionSummary"));
-    connectionSummary->setWordWrap(true);
-    static_cast<QHBoxLayout*>(safetyBar->layout())->insertWidget(0, connectionSummary, 1);
-    connect(&controller, &DesktopController::connectionStatusChanged, connectionSummary,
-        [connectionSummary](const QString& text, bool, bool) { connectionSummary->setText(text); });
-    connect(&controller, &DesktopController::telemetryDescriptionChanged,
-        connectionSummary, &QLabel::setToolTip);
     rootLayout->addWidget(safetyBar);
     connect(back_, &QPushButton::clicked, this, [this] {
         if (calibrationActive_) calibrationFlow_->navigateBack();
