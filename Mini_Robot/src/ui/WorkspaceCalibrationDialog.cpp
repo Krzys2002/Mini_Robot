@@ -574,7 +574,7 @@ void WorkspaceCalibrationDialog::changeUnit(int index)
         "Yes converts the numbers. No keeps the numbers and interprets them in the new unit, which clears dependent draft references when geometry changes.\n"
         "Cancel keeps the current unit.",
         QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Yes);
-    if (answer == QMessageBox::Cancel) {
+    if (answer != QMessageBox::Yes && answer != QMessageBox::No) {
         const QSignalBlocker block(units_);
         units_->setCurrentIndex(unit_ == WorkspaceLengthUnit::Centimeters ? 1 : 0);
         return;

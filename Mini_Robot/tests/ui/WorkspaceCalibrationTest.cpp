@@ -948,7 +948,14 @@ TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths
     font.setPointSize(16);
     dialog.setFont(font);
     dialog.resize(760, 640);
-    fits();
+    QApplication::processEvents();
+    auto* horizontal = scroll->horizontalScrollBar();
+    if (horizontal->maximum() > 0) {
+        EXPECT_TRUE(horizontal->isVisible());
+        horizontal->setValue(horizontal->maximum());
+    }
+    const auto edge = scroll->widget()->rect().topRight();
+    EXPECT_LT(scroll->widget()->mapTo(scroll->viewport(), edge).x(), scroll->viewport()->width());
 }
 
 TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalIdentityConfirmation)

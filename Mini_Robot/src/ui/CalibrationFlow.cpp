@@ -44,6 +44,8 @@ CalibrationFlow::CalibrationFlow(CalibrationController& camera, QWidget* parent)
 void CalibrationFlow::bindWorkspace(WorkspaceCalibrationController& workspace)
 {
     workspace_ = &workspace;
+    connect(&workspace, &WorkspaceCalibrationController::changed, this, &CalibrationFlow::workspaceChanged);
+    emit workspaceChanged();
     workspaceDialog_ = new WorkspaceCalibrationDialog(workspace, parent_);
     workspaceDialog_->setAttribute(Qt::WA_QuitOnClose, false);
     connect(workspaceDialog_, &QDialog::rejected, this, [this] { onPageRejected(workspaceDialog_); });
@@ -90,7 +92,6 @@ void CalibrationFlow::setWorkspaceHost(std::function<void(QString, QWidget*)> op
 {
     openWorkspace_ = std::move(open);
     leaveWorkspace_ = std::move(back);
-    parent_->window()->setProperty("singleWindowWorkspace", true);
     if (workspaceDialog_) workspaceDialog_->setToolHost([this](auto* page) { showTool(page); });
 }
 
@@ -193,7 +194,7 @@ void CalibrationFlow::showChooser()
         button->setObjectName(QString::fromLatin1(names[i]));
         const auto refresh = [this, stage, button] { button->setEnabled(canStart(stage)); };
         connect(&camera_, &CalibrationController::changed, button, refresh);
-        if (workspace_) connect(workspace_, &WorkspaceCalibrationController::changed, button, refresh);
+        connect(this, &CalibrationFlow::workspaceChanged, button, refresh);
         refresh();
         connect(button, &QPushButton::clicked, chooser, [this, chooser, stage] {
             if (!canStart(stage)) return;
@@ -227,7 +228,7 @@ void CalibrationFlow::showStage(Stage stage)
         current_ = workspaceDialog_;
         break;
     case Stage::Robot: {
-        auto* dialog = new ElevatedLocalizationDialog(*workspace_, parent_, true);
+        auto* dialog = new ElevatedLocalizationDialog(*workspace_, parent_, true, bool(openWorkspace_));
         dialog->setObjectName(QStringLiteral("robotCalibration"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setAttribute(Qt::WA_QuitOnClose, false);
@@ -361,7 +362,7 @@ void CalibrationFlow::openPreview()
         tabletop->setStage(WorkspaceCalibrationDialog::Stage::Tabletop);
         tabletop->showSampleFrame(frame);
         addPage(tabletop, QStringLiteral("Tabletop"));
-        addPage(new ElevatedLocalizationDialog(*workspace_, tabs, true), QStringLiteral("Robot"));
+        addPage(new ElevatedLocalizationDialog(*workspace_, tabs, true, bool(openWorkspace_)), QStringLiteral("Robot"));
         addPage(new ReferenceMarkersDialog(*workspace_, tabs, true), QStringLiteral("Surveyed references"));
     }
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
@@ -381,14 +382,18 @@ void CalibrationFlow::openPreview()
 bool CalibrationFlow::close()
 {
     const QScopedValueRollback closing(closing_, true);
-    if ((camera_.result() || (workspace_ && (workspace_->draftBounds() || workspace_->frozenFrame()
-         || workspace_->draftProfile() || workspace_->busy())))
-        && !confirmCalibrationLoss(parent_, "Close calibration session",
+    const bool confirmSession = camera_.result() || (workspace_ && (workspace_->draftBounds()
+        || workspace_->frozenFrame() || workspace_->draftProfile() || workspace_->busy()));
+    if (confirmSession && !confirmCalibrationLoss(parent_, "Close calibration session",
             "Any calibration work that has not been saved will be lost when the application closes.")) return false;
 #ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
     if (preview_ && preview_ != current_) preview_->close();
 #endif
-    return !current_ || !current_->isVisible() || current_->close();
+    if (!current_ || !current_->isVisible()) return true;
+    if (!confirmSession) return current_->close();
+    // Closing the application discards the session after the single confirmation.
+    current_->hide();
+    return true;
 }
 
 bool CalibrationFlow::confirmCameraChange()

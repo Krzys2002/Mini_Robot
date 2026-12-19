@@ -413,6 +413,7 @@ TEST(GuiCompatibilityTest, TabStaysWithinVisibleEnabledControlsIncludingBack)
     ASSERT_TRUE(back && back->isVisible() && connect && connect->isEnabled());
     back->setFocus(Qt::TabFocusReason);
     QSet<QWidget*> visited{back};
+    QList<QWidget*> focusOrder{back};
     QWidget* previous = nullptr;
     for (;;) {
         previous = fixture.window.focusWidget();
@@ -424,8 +425,22 @@ TEST(GuiCompatibilityTest, TabStaysWithinVisibleEnabledControlsIncludingBack)
         EXPECT_TRUE(current->isEnabled());
         ASSERT_FALSE(visited.contains(current)) << "Tab focus cycled without returning to Back";
         visited.insert(current);
+        focusOrder.push_back(current);
     }
-    EXPECT_TRUE(visited.contains(connect));
+    const auto selectorIndex = focusOrder.indexOf(fixture.find<QComboBox>("robotSelector"));
+    const auto scanIndex = focusOrder.indexOf(fixture.button("scanRobots"));
+    const auto connectIndex = focusOrder.indexOf(connect);
+    EXPECT_GT(selectorIndex, 0);
+    EXPECT_GT(scanIndex, selectorIndex);
+    EXPECT_GT(connectIndex, scanIndex);
+    for (const char* name : {"scanRobots", "connectRobot", "disconnectRobot", "manualForward",
+                             "manualBackward", "manualLeft", "manualRight", "clearEmergencyStop"}) {
+        auto* button = fixture.button(name);
+        ASSERT_TRUE(button && button->isVisibleTo(&fixture.window));
+        fixture.reveal(button);
+        EXPECT_TRUE(fixture.window.rect().contains(QRect{button->mapTo(&fixture.window, QPoint{}), button->size()}));
+        EXPECT_GE(button->width(), button->minimumSizeHint().width());
+    }
     QTest::keyClick(fixture.handle(), Qt::Key_Backtab, Qt::ShiftModifier);
     EXPECT_EQ(fixture.window.focusWidget(), previous);
 }

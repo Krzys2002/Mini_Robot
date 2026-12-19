@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "app/CalibrationController.hpp"
 #include "calibration/QtCalibrationProfileStore.hpp"
 #include "app/DesktopController.hpp"
@@ -511,6 +512,29 @@ TEST(CalibrationWizardTest, ShutdownDoesNotWaitForInFlightDetection)
     ASSERT_TRUE(processUntil([&] { return fixture.controller->isStopped(); }));
     EXPECT_TRUE(fixture.controller->session().views().empty());
 }
+TEST(CalibrationWizardTest, EmbeddedConfirmationCancelsOnEscapeOutsideTheOverlay)
+{
+    QWidget window;
+    QWidget host(&window);
+    host.setObjectName("workspaceDialogHost");
+    QPushButton covered(&host);
+    QPushButton safety(&window);
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* message = window.findChild<QMessageBox*>();
+        EXPECT_TRUE(message && message->isVisible());
+        EXPECT_FALSE(covered.isEnabled());
+        EXPECT_TRUE(safety.isEnabled());
+        safety.setFocus();
+        QTest::keyClick(&safety, Qt::Key_Escape);
+        if (message && message->isVisible()) message->reject();
+    });
+    const auto answer = workspaceMessage(&window, QMessageBox::Warning, "Change length unit",
+        "Recalculate the typed values?", QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+    EXPECT_EQ(answer, QMessageBox::Cancel);
+    EXPECT_TRUE(covered.isEnabled());
+}
+
 TEST(CalibrationWizardTest, EmbeddedCalibrationDismissesItsPickerAndCancelsOnClose)
 {
     QTemporaryDir directory;
@@ -699,7 +723,9 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
                 for (auto* scroll : page->findChildren<QScrollArea*>()) {
                     if (!scroll->isVisible()) continue;
                     auto* horizontal = scroll->horizontalScrollBar();
-                    if (preferredWidth) EXPECT_EQ(horizontal->maximum(), 0);
+                    if (preferredWidth) {
+                        EXPECT_EQ(horizontal->maximum(), 0);
+                    }
                     if (horizontal->maximum() == 0) continue;
                     EXPECT_TRUE(horizontal->isVisible());
                     horizontal->setValue(horizontal->maximum());

@@ -18,6 +18,7 @@ class WorkspaceCalibrationController;
 class WorkspaceCalibrationDialog;
 
 class CalibrationFlow final : public QObject {
+    Q_OBJECT
 public:
     CalibrationFlow(CalibrationController& camera, QWidget* parent);
     void bindWorkspace(WorkspaceCalibrationController& workspace);
@@ -30,6 +31,9 @@ public:
 #endif
     bool close();
     bool confirmCameraChange();
+
+signals:
+    void workspaceChanged();
 
 private:
     enum class Stage { Camera, Workspace, Tabletop, Robot, Other };

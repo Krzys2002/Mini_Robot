@@ -26,12 +26,17 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <array>
+#include <algorithm>
+#include <string_view>
 
 namespace micro_robot {
 namespace {
@@ -129,17 +134,20 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
 
     workspacePages_ = new QStackedWidget(host);
     hostLayout->addWidget(workspacePages_, 1);
-    splitWorkspace_ = new QWidget(workspacePages_);
-    auto* split = new QHBoxLayout(splitWorkspace_);
-    split->setContentsMargins(0, 0, 0, 0);
-    split->setSpacing(16);
-    sidebarPages_ = new QStackedWidget(splitWorkspace_);
+    auto* splitter = new QSplitter(Qt::Horizontal, workspacePages_);
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(12);
+    splitWorkspace_ = splitter;
+    sidebarPages_ = new QStackedWidget(splitter);
     sidebarPages_->setObjectName(QStringLiteral("workspaceSidebar"));
-    sidebarPages_->setFixedWidth(355);
-    split->addWidget(sidebarPages_);
-    workspaceViews_ = new QStackedWidget(splitWorkspace_);
+    sidebarPages_->setMinimumWidth(355);
+    sidebarPages_->setMaximumWidth(480);
+    splitter->addWidget(sidebarPages_);
+    workspaceViews_ = new QStackedWidget(splitter);
     workspaceViews_->setObjectName(QStringLiteral("workspaceViews"));
-    split->addWidget(workspaceViews_, 5);
+    splitter->addWidget(workspaceViews_);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({355, 790});
     workspacePages_->addWidget(splitWorkspace_);
 
     auto* content = new QWidget;
@@ -252,7 +260,9 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
     workspaceViews_->addWidget(worldView);
     auto* worldSidebar = scrollableSidebar(createWorldModelPanel(controller, nullptr), sidebarPages_);
     sidebarPages_->addWidget(worldSidebar);
-    connect(addWorkspaceAction(QStringLiteral("World model"), "openWorldView"), &QPushButton::clicked,
+    auto* openWorld = addWorkspaceAction(QStringLiteral("World model"), "openWorldView");
+    connect(&controller, &DesktopController::worldDescriptionChanged, openWorld, &QPushButton::setToolTip);
+    connect(openWorld, &QPushButton::clicked,
         this, [this, worldSidebar, worldView] {
             showWorkspace(QStringLiteral("World model"), worldSidebar, worldView);
         });
@@ -266,6 +276,14 @@ MainWindow::MainWindow(DesktopController& controller, QWidget* parent)
         &QPushButton::clicked, this, [this, robotsSidebar] {
             showWorkspace(QStringLiteral("Robot control"), robotsSidebar, cameraView_);
         });
+    auto* connectionSummary = new QLabel(QStringLiteral("Disconnected"), safetyBar);
+    connectionSummary->setObjectName(QStringLiteral("workspaceConnectionSummary"));
+    connectionSummary->setWordWrap(true);
+    static_cast<QHBoxLayout*>(safetyBar->layout())->insertWidget(0, connectionSummary, 1);
+    connect(&controller, &DesktopController::connectionStatusChanged, connectionSummary,
+        [connectionSummary](const QString& text, bool, bool) { connectionSummary->setText(text); });
+    connect(&controller, &DesktopController::telemetryDescriptionChanged,
+        connectionSummary, &QLabel::setToolTip);
     rootLayout->addWidget(safetyBar);
     connect(back_, &QPushButton::clicked, this, [this] {
         if (calibrationActive_) calibrationFlow_->navigateBack();
@@ -333,7 +351,18 @@ QPushButton* MainWindow::addWorkspaceAction(const QString& text, const char* nam
         "QPushButton:hover { border-color: palette(highlight); }"
         "QPushButton:focus { border-color: palette(highlight); }"
         "QPushButton:pressed { background: palette(mid); }"));
-    navigation_->addWidget(action);
+    constexpr std::array<std::string_view, 8> order{
+        "openCalibration", "openRobotControl", "openVisualControl", "openObstacles",
+        "openTopView", "openWorldView", "openVisionDebug", "openCalibrationUiPreview"};
+    const auto rank = [&](const QString& objectName) {
+        return std::ranges::find(order, objectName.toStdString());
+    };
+    int index = 0;
+    while (index < navigation_->count() && rank(navigation_->itemAt(index)->widget()->objectName()) < rank(action->objectName()))
+        ++index;
+    navigation_->insertWidget(index, action);
+    if (index > 0) setTabOrder(navigation_->itemAt(index - 1)->widget(), action);
+    if (index + 1 < navigation_->count()) setTabOrder(action, navigation_->itemAt(index + 1)->widget());
     return action;
 }
 
@@ -466,6 +495,8 @@ void MainWindow::bindVisualControl(LiveVisualController& control, VisionControll
             controlViews_->setCurrentWidget(viewForObstacleSection());
         });
     }
+    if (obstacleSections_ && pendingDetection_) bindObstacleDetection(*pendingDetection_);
+    if (obstacleSections_ && pendingKeepOuts_) bindRobotKeepOuts(*pendingKeepOuts_);
     connect(&vision, &VisionController::previewAvailable, visualControl_, &VisualControlPanel::presentPreview);
     connect(visualControl_, &VisualControlPanel::undistortedPreviewRequested,
         &vision, &VisionController::setUndistortedPreviewEnabled);
@@ -500,7 +531,11 @@ void MainWindow::bindPlanningMaps(const PlanningMapController& maps)
 
 void MainWindow::bindObstacleDetection(ObstacleDetectionController& detection)
 {
-    if (!obstacleSections_ || !controlViews_) return;
+    if (!obstacleSections_) {
+        pendingDetection_ = &detection;
+        return;
+    }
+    pendingDetection_ = nullptr;
     auto* panel = new ObstacleDetectionPanel(detection, obstacleSections_);
     detectionPreviews_ = panel->takePreviews();
     detectionSidebar_ = scrollableSidebar(panel, obstacleSections_);
@@ -510,7 +545,11 @@ void MainWindow::bindObstacleDetection(ObstacleDetectionController& detection)
 
 void MainWindow::bindRobotKeepOuts(RobotKeepOutController& keepOuts)
 {
-    if (!obstacleSections_) return;
+    if (!obstacleSections_) {
+        pendingKeepOuts_ = &keepOuts;
+        return;
+    }
+    pendingKeepOuts_ = nullptr;
     auto* panel = new RobotKeepOutPanel(keepOuts, obstacleSections_);
     keepOutSidebar_ = scrollableSidebar(panel, obstacleSections_);
     obstacleSections_->addTab(keepOutSidebar_, QStringLiteral("Keep-outs"));

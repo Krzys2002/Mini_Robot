@@ -33,6 +33,28 @@ bool nearColor(const QImage& image, QPoint point, const std::function<bool(QColo
 const auto cyan = [](QColor c) { return c.red() < 80 && c.green() > 170 && c.blue() > 170; };
 const auto green = [](QColor c) { return c.red() < 80 && c.green() > 170 && c.blue() < 160; };
 const auto yellow = [](QColor c) { return c.red() > 170 && c.green() > 170 && c.blue() < 80; };
+TEST(VisionDebugViewTest, BriefDropoutIncludesAnUnassignedTagInTheUndistortedView)
+{
+    VisionOverlay view;
+    view.show();
+    const auto now = MonotonicClock::now();
+    auto displayed = debugPreview(PixelFormat::Gray8, 320, 200, now - 20ms);
+    ASSERT_FALSE(displayed->markers.empty());
+    auto tag = displayed->markers.front();
+    ASSERT_TRUE(tag.geometry);
+    tag.robotId.reset();
+    displayed->undistorted = UndistortedVisionPreview{displayed->frame, {tag}};
+    view.present(displayed, true);
+
+    auto latest = debugPreview(PixelFormat::Gray8, 320, 200, now);
+    latest->undistorted = UndistortedVisionPreview{latest->frame, {}};
+    EXPECT_TRUE(view.shouldHoldForMarkerDropout(latest, true));
+    latest->undistorted->markers.push_back(tag);
+    EXPECT_FALSE(view.shouldHoldForMarkerDropout(latest, true));
+    latest->undistorted->markers.clear();
+    ++latest->inputGeneration;
+    EXPECT_FALSE(view.shouldHoldForMarkerDropout(latest, true));
+}
 TEST(VisionDebugViewTest, ImageAndMultipleOverlaysAlignAfterWideAndTallResizingForAllFormats)
 {
     for (auto format : {PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8}) {

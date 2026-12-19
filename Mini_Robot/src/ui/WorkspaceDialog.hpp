@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QApplication>
+#include <QAbstractButton>
 #include <QDialog>
 #include <QEvent>
 #include <QEventLoop>
@@ -17,7 +18,7 @@ namespace micro_robot {
 
 inline bool usesSingleWindowWorkspace(const QWidget* widget)
 {
-    return widget && widget->window()->property("singleWindowWorkspace").toBool();
+    return widget && widget->window()->findChild<QWidget*>(QStringLiteral("workspaceDialogHost"));
 }
 
 inline int runWorkspaceDialog(QDialog& dialog)
@@ -27,8 +28,7 @@ inline int runWorkspaceDialog(QDialog& dialog)
 
     auto* window = parent->window();
     auto* host = window->findChild<QWidget*>(QStringLiteral("workspaceDialogHost"));
-    if (!host) host = window;
-    if (!host->isVisible()) return QDialog::Rejected;
+    if (!host || !host->isVisible() || host->findChild<QWidget*>(QStringLiteral("workspaceDialogOverlay"))) return QDialog::Rejected;
 
     QEventLoop loop;
     const QPointer priorFocus = QApplication::focusWidget();
@@ -56,7 +56,7 @@ inline int runWorkspaceDialog(QDialog& dialog)
             }
             if (event->type() != QEvent::KeyPress || QApplication::activePopupWidget()) return false;
             auto* focus = qobject_cast<QWidget*>(watched);
-            if (!focus || !isAncestorOf(focus)) return false;
+            if (!focus || focus->window() != window_) return false;
             const auto* key = static_cast<QKeyEvent*>(event);
             if (key->key() == Qt::Key_Escape) {
                 dialog_.reject();
@@ -84,7 +84,7 @@ inline int runWorkspaceDialog(QDialog& dialog)
         void hideEvent(QHideEvent* event) override
         {
             QWidget::hideEvent(event);
-            loop_.exit(QDialog::Rejected);
+            if (!event->spontaneous() && !window_->isMinimized()) loop_.exit(QDialog::Rejected);
         }
 
     private:
@@ -93,6 +93,13 @@ inline int runWorkspaceDialog(QDialog& dialog)
         QEventLoop& loop_;
     };
 
+    QList<QPointer<QWidget>> covered;
+    for (auto* child : host->findChildren<QWidget*>(Qt::FindDirectChildrenOnly)) {
+        if (!child->isWindow() && child->isEnabled()) {
+            covered.push_back(child);
+            child->setEnabled(false);
+        }
+    }
     Overlay overlay(host, window, dialog, loop);
     const auto flags = dialog.windowFlags();
     const auto oldTitle = dialog.windowTitle();
@@ -130,6 +137,7 @@ inline int runWorkspaceDialog(QDialog& dialog)
     dialog.hide();
     dialog.setParent(parent, flags);
     overlay.hide();
+    for (auto& child : covered) if (child) child->setEnabled(true);
     if (priorFocus && priorFocus->isVisible()) priorFocus->setFocus(Qt::OtherFocusReason);
     return result;
 }
@@ -140,7 +148,11 @@ inline QMessageBox::StandardButton workspaceMessage(QWidget* parent, QMessageBox
 {
     QMessageBox dialog(icon, title, message, buttons, parent);
     dialog.setDefaultButton(fallback);
-    return static_cast<QMessageBox::StandardButton>(runWorkspaceDialog(dialog));
+    auto* cancel = dialog.button(QMessageBox::Cancel);
+    if (cancel) dialog.setEscapeButton(cancel);
+    const auto answer = static_cast<QMessageBox::StandardButton>(runWorkspaceDialog(dialog));
+    if (dialog.button(answer)) return answer;
+    return dialog.standardButton(dialog.escapeButton());
 }
 
 inline QString selectWorkspaceFile(QFileDialog& dialog)

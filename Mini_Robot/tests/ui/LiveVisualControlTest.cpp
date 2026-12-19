@@ -1241,7 +1241,13 @@ TEST_F(LiveVisualControlTest, WorkspacePreviewStaysInTheSameWindowAndChangesTool
     EXPECT_FALSE(controls->beginPathEditing());
     controls->setObstacleWorkspaceActive(false);
     EXPECT_TRUE(draw->isVisible());
-    EXPECT_TRUE(controls->beginPathEditing());
+    ASSERT_TRUE(controls->beginPathEditing());
+    controls->setObstacleWorkspaceActive(true);
+    auto* cancel = preview->findChild<QPushButton*>("pathEditorCancel");
+    ASSERT_TRUE(cancel && cancel->isVisible() && cancel->isEnabled());
+    cancel->click();
+    EXPECT_FALSE(cancel->isVisible());
+    EXPECT_FALSE(draw->isVisible());
 }
 
 TEST_F(LiveVisualControlTest, FullScreenPreviewKeepsAspectAndSharesSmoothedDragWithEmbeddedEditor)

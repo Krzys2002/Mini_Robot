@@ -17,6 +17,16 @@ the camera or the visualizations for the current task. Mouse and keyboard input 
 `QWindow`, so Qt's platform event dispatch and device-pixel scaling apply as they do
 to native input.
 
+Connection status and the selected robot's telemetry tooltip stay beside the
+persistent Stop controls. Detailed robot and world-model information has its own
+submenu. Drag the divider to adjust the sidebar width. It stays stable when the camera source changes. At reduced
+window sizes or increased text size, forms may expose a horizontal scrollbar.
+
+File pickers and confirmation prompts are embedded to keep a single application
+window. Covered controls are disabled while a prompt is open. Stop and E-stop
+remain available, and Escape cancels a confirmation. Standalone widget tests
+also exercise the reusable Qt views outside the main window.
+
 | Case | Checks |
 | --- | --- |
 | `MainWindowStartsOnTheRequestedPlatform` | The requested platform plugin is active, the window is exposed, startup state is shown, and the camera controls can be reached at their minimum usable size. Prints platform, device-pixel ratio, screen, and window sizes. |
@@ -24,7 +34,7 @@ to native input.
 | `ScrollingAMenuKeepsTheCameraAndSafetyControlsInPlace` | The left menu scrolls independently while the camera, Stop, and E-stop stay fixed. |
 | `MouseClicksDriveCameraAndRobotControls` | Clicks one logical pixel inside button corners, clicks on disabled buttons, press-and-release outside a button, and camera start/stop by mouse. |
 | `KeyboardSelectsCamerasAndActivatesFocusedButtons` | Arrow keys on the closed camera drop-down select cameras; Space activates the focused button. |
-| `TabStaysWithinVisibleEnabledControlsIncludingBack` | Tab and Shift+Tab move through visible, enabled controls, including Back in the robot submenu. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
+| `TabStaysWithinVisibleEnabledControlsIncludingBack` | Tab and Shift+Tab reach visible, enabled controls in the robot submenu. The test verifies Back, robot selection, Scan, and Connect in their visual sequence, plus the geometry of the robot controls. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
 | `CalibrationUsesTheMainWindowAndBackReturnsToCamera` | Calibration puts capture controls on the left and the preview on the right. Back restores the camera workspace, and closing the main window closes the calibration page. |
 | `ScaleFactorSetsTheDevicePixelRatio` | The device-pixel ratio matches `QT_SCALE_FACTOR` (exactly on offscreen) and the layout remains in logical pixels. |
 

@@ -345,6 +345,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(view_, &VisionOverlay::imagePicked, this, [this, x, y, h, updatePathButtons](double u, double v) {
         const auto preview = view_->preview();
         if (!preview) return;
+        if (obstacleWorkspaceActive_ && (pathEditing_ || control_.running())) return;
         if (obstacleToolActive()) {
             // The obstacle tool owns this click: never fall through to targets or paths.
             if (!obstacles_->draftActive()) {
@@ -447,7 +448,6 @@ void VisualControlPanel::setObstacleWorkspaceActive(bool active)
     if (obstacleWorkspaceActive_ == active) return;
     finishStroke();
     obstacleWorkspaceActive_ = active;
-    pathTools_->setVisible(!active);
     refreshPathControls();
 }
 
@@ -627,6 +627,9 @@ void VisualControlPanel::invalidatePathScopeIfChanged()
 void VisualControlPanel::refreshPathControls()
 {
     const bool editing = pathEditing_;
+    pathTools_->setVisible(!obstacleWorkspaceActive_ || editing);
+    for (auto* button : {pathBeginButton_, pathUndoButton_, pathClearButton_, followPathButton_})
+        button->setVisible(!obstacleWorkspaceActive_);
     const bool previewCanEdit = currentPreviewCanEditPath();
     fullScreenButton_->setEnabled(fullScreen_ || (view_->hasImage() && !control_.running()));
     const bool obstacleTool = obstacleToolActive();
@@ -642,7 +645,7 @@ void VisualControlPanel::refreshPathControls()
     QString instruction;
     if (obstacleWorkspaceActive_) {
         if (editing) instruction = QStringLiteral("Finish or cancel the path drawing to edit obstacles.");
-        else if (control_.running()) instruction = QStringLiteral("Pause visual control to edit obstacles.");
+        else if (control_.running()) instruction = QStringLiteral("Stop the robot or return to Visual control to pause before editing obstacles.");
         else if (obstacleTool) instruction = QStringLiteral("Click the calibrated image to edit obstacles.");
         else instruction = QStringLiteral("Select an obstacle tool to edit the calibrated image.");
     } else if (obstacleTool) {

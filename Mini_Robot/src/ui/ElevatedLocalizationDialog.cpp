@@ -51,7 +51,7 @@ struct RobotCalibrationInputState {
 
 } // namespace
 
-ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationController& controller, QWidget* parent, bool guided)
+ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationController& controller, QWidget* parent, bool guided, bool embedded)
     : QDialog(parent)
 {
     setWindowTitle(QStringLiteral("Robot calibration"));
@@ -59,7 +59,7 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
     auto* shell = new QVBoxLayout(this);
     auto* controls = new QWidget(this);
     QStackedWidget* diagrams = nullptr;
-    if (usesSingleWindowWorkspace(parent)) {
+    if (embedded) {
         auto* split = new QSplitter(Qt::Horizontal, this);
         split->setChildrenCollapsible(false);
         shell->addWidget(split);

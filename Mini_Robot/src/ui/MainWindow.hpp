@@ -96,6 +96,8 @@ private:
     QWidget* obstacleMap_{};
     QWidget* detectionPreviews_{};
     ObstacleEditorPanel* obstaclePanel_{};
+    ObstacleDetectionController* pendingDetection_{};
+    RobotKeepOutController* pendingKeepOuts_{};
     const PlanningMapController* planningMaps_{};
     bool calibrationActive_{};
     CalibrationFlow* calibrationFlow_{};

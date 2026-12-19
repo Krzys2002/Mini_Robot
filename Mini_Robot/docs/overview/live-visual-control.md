@@ -108,18 +108,21 @@ single preview click handler routes accepted clicks to waypoint editing, so a
 waypoint cannot set a goal. Letterbox clicks are ignored. **Draw path** is enabled
 only for a fresh preview matching the active camera, resolution, calibration
 revision and workspace, with a registered selected robot and both image mapping
-adapters installed. Each accepted click then uses the same guards as goal
-mapping and stores only a `WorldPoint2D` in metres in the Qt-free `MetricPath`
+adapters installed. Each accepted click uses a calibrated preview within the configured observation age
+and stores only a `WorldPoint2D` in metres in the Qt-free `MetricPath`
 model. Points outside the calibrated travel bounds are rejected. Drag with the
 left mouse button to sketch a continuous stroke. On release the editor smooths
 the interior samples, keeps the endpoints and drops interior waypoints that are
 less than 2 cm from the previous waypoint or the endpoint. Leaving the valid
 preview or travel bounds ends the stroke at its last valid sample.
 
-The embedded preview fills the available width. Its height follows the current
-frame's aspect ratio as the window is resized or the camera format changes.
-Select **Full screen** to enlarge the same preview and path controls, then press
-**Esc** or select **Exit full screen** to return. The path coordinates stay in metres.
+The preview and path tools stay on the right. Camera correction can make the displayed
+frame older than the latest tracking sample. Path editing, obstacle clicks and target
+overlay projection accept that frame while its age, camera identity and calibration
+remain valid. Setting a point target from the image also requires a frame at least as
+recent as the latest tracking sample. Marker overlay dropout can briefly hold a matched
+image and overlay when a detected tag disappears, including an unassigned tag identified
+by family and ID. This display grace period does not change tracking freshness.
 
 When editing an existing path in the same scope, **Draw path** starts from a copy
 of the finished path. **Undo waypoint** removes the last draft point. **Clear
@@ -135,7 +138,9 @@ adapter. The drawing is kept for the current session.
 ### Follow a finished path
 
 Select **Follow path** after finishing a drawing with at least two distinct
-waypoints. The robot approaches the first waypoint, then follows the path in
+waypoints. Starting a saved path requires current motion readiness and matching path
+scope. It can start while the preview is unavailable. The robot approaches the first
+waypoint, then follows the path in
 drawing order using camera-based pose feedback and pure pursuit. The panel
 shows distance along the path and marks the current lookahead point in the
 preview. The controller aims up to 6 cm ahead by default and shortens its lookahead on
