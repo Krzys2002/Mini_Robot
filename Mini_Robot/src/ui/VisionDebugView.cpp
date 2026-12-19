@@ -64,9 +64,10 @@ bool missesDisplayedMarker(const VisionDebugFrame& displayed, const VisionDebugF
     const auto& previousMarkers = undistorted ? displayed.undistorted->markers : displayed.markers;
     const auto& latestMarkers = undistorted ? latest.undistorted->markers : latest.markers;
     return std::any_of(previousMarkers.begin(), previousMarkers.end(), [&](const auto& marker) {
-        return marker.robotId && marker.geometry
+        return marker.geometry
             && std::none_of(latestMarkers.begin(), latestMarkers.end(), [&](const auto& current) {
-                return current.robotId == marker.robotId && current.geometry;
+                return current.marker.family == marker.marker.family
+                    && current.marker.id == marker.marker.id && current.geometry;
             });
     });
 }
@@ -279,26 +280,31 @@ void VisionOverlay::paintImageOverlay(QPainter& painter)
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(Qt::black, 4));
         paintCameraPoint(painter, center, 7, targetLabel_, {11, -9});
-        painter.setPen(QPen(QColor{255, 215, 72}, 2));
+        const QColor targetColor{255, 215, 72};
+        painter.setPen(QPen(targetColor, 2));
         paintCameraPoint(painter, center, 7, targetLabel_, {11, -9});
-        painter.drawLine(center - QPointF{3, 0}, center + QPointF{3, 0});
-        painter.drawLine(center - QPointF{0, 3}, center + QPointF{0, 3});
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(targetColor);
+        painter.drawEllipse(center, 2.5, 2.5);
         painter.restore();
     }
 }
 
-VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
+VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent, QWidget* sidebar)
     : QDialog(parent), vision_(vision)
 {
+    if (sidebar) setWindowFlags(Qt::Widget);
     setObjectName(QStringLiteral("visionDebugDialog"));
     setWindowTitle(QStringLiteral("Vision debug — raw image coordinates"));
     setAttribute(Qt::WA_QuitOnClose, false);
     resize(900, 680);
     auto* layout = new QVBoxLayout(this);
+    auto* options = sidebar ? new QVBoxLayout(sidebar) : layout;
+    if (sidebar) options->setContentsMargins(0, 0, 0, 0);
     auto* legend = new QLabel(QStringLiteral("Green: assigned robot · orange dashed: rejected tag · cyan: center · yellow: front. "
         "Raw pixels (+u right, +v down); headings are provisional, not world poses. Compare feature toggles under identical commissioned conditions; rates are measurements, not acceptance."), this);
     legend->setWordWrap(true);
-    layout->addWidget(legend);
+    options->addWidget(legend);
     auto* controls=new QFormLayout;
     auto* debug=new QCheckBox(QStringLiteral("Prepare debug overlays"),this); debug->setChecked(vision.debugEnabled());
     auto* logging=new QCheckBox(QStringLiteral("Per-frame debug logging calls"),this); logging->setChecked(vision.frameLoggingEnabled());
@@ -319,7 +325,7 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     };
     connect(edge, &QDoubleSpinBox::editingFinished, this, gates);
     connect(age, &QDoubleSpinBox::editingFinished, this, gates);
-    layout->addLayout(controls);
+    options->addLayout(controls);
     overlay_ = new VisionOverlay(this);
     overlay_->setPointPickingEnabled(false);
     auto* imageTools = new QHBoxLayout;
@@ -336,15 +342,20 @@ VisionDebugDialog::VisionDebugDialog(VisionController& vision, QWidget* parent)
     diagnostics_->setObjectName(QStringLiteral("visionDiagnostics"));
     diagnostics_->setReadOnly(true);
     diagnostics_->setMaximumHeight(170);
-    layout->addWidget(diagnostics_);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    auto* copy = buttons->addButton(QStringLiteral("Copy snapshot"), QDialogButtonBox::ActionRole);
+    options->addWidget(diagnostics_);
+    auto* copy = new QPushButton(QStringLiteral("Copy snapshot"), this);
     connect(copy, &QPushButton::clicked, this, [this] {
         refreshDiagnostics();
         QApplication::clipboard()->setText(diagnostics_->toPlainText());
     });
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
-    layout->addWidget(buttons);
+    if (sidebar) {
+        options->addWidget(copy);
+    } else {
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        buttons->addButton(copy, QDialogButtonBox::ActionRole);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
+        layout->addWidget(buttons);
+    }
     connect(&vision, &VisionController::previewAvailable, this,
         [this](const QString& source, VisionDebugFramePtr preview) { present(source, std::move(preview)); });
     connect(&vision,&VisionController::metricObservationsAvailable,this,[this](const QString&,MetricObservationBatchPtr batch) {

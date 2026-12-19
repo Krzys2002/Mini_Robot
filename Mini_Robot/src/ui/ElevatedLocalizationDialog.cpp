@@ -1,4 +1,8 @@
 #include "ui/ElevatedLocalizationDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
+#include "ui/WorkspaceDialog.hpp"
+#include <QSplitter>
+#include <QStackedWidget>
 #include "ui/CalibrationForm.hpp"
 #include "ui/ProfileFileDialog.hpp"
 #include "ui/RobotMountEditor.hpp"
@@ -52,7 +56,37 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
 {
     setWindowTitle(QStringLiteral("Robot calibration"));
     resize(860, 800);
-    auto* outer = new QVBoxLayout(this);
+    auto* shell = new QVBoxLayout(this);
+    auto* controls = new QWidget(this);
+    QStackedWidget* diagrams = nullptr;
+    if (usesSingleWindowWorkspace(parent)) {
+        auto* split = new QSplitter(Qt::Horizontal, this);
+        split->setChildrenCollapsible(false);
+        shell->addWidget(split);
+        auto* scroll = new QScrollArea(split);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(controls);
+        auto* views = new QTabWidget(split);
+        auto* camera = new QWidget(views);
+        auto* cameraLayout = new QVBoxLayout(camera);
+        livePreview_ = new CameraImageView(camera);
+        livePreview_->setObjectName(QStringLiteral("robotCalibrationLivePreview"));
+        livePreview_->setEmptyMessage(QStringLiteral("Waiting for a live camera frame"));
+        livePreview_->setImageAppearance(QColor{25, 28, 33}, true);
+        cameraLayout->addWidget(livePreview_->createControls(camera));
+        cameraLayout->addWidget(livePreview_, 1);
+        views->addTab(camera, QStringLiteral("Live camera"));
+        diagrams = new QStackedWidget(views);
+        views->addTab(diagrams, QStringLiteral("Robot geometry"));
+        split->addWidget(scroll);
+        split->addWidget(views);
+        split->setStretchFactor(1, 1);
+        split->setSizes({400, 600});
+    } else {
+        shell->addWidget(controls);
+    }
+    auto* outer = new QVBoxLayout(controls);
+    outer->setContentsMargins(0, 0, 0, 0);
     auto* intro = new QLabel(QStringLiteral("Measure each robot, then estimate and review its geometry using the camera survey from Tabletop."), this);
     intro->setWordWrap(true);
     outer->addWidget(intro);
@@ -63,7 +97,7 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
     auto* robotPage = new QScrollArea(tabs);
     robotPage->setWidgetResizable(true);
     const auto& initial = controller.draftProfile();
-    auto* mounts = new RobotMountEditor(initial && initial->localization ? initial->localization->mounts : std::vector<RobotMount>{}, robotPage);
+    auto* mounts = new RobotMountEditor(initial && initial->localization ? initial->localization->mounts : std::vector<RobotMount>{}, robotPage, diagrams);
     robotPage->setWidget(mounts);
     const int robotTab = tabs->addTab(robotPage, QStringLiteral("Robot geometry"));
 
@@ -116,7 +150,7 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
     auto* next = button("Accept and next", "robotCalibrationNext", 0, 1);
     auto* save = button("Save to library", "robotCalibrationSave", 1, 0);
     auto* saveFile = button("Save as…", "robotCalibrationSaveFile", 1, 1);
-    auto* close = button("Close", "robotCalibrationClose", 0, 2);
+    auto* close = button("Close", "robotCalibrationClose", 2, 0);
     for (auto* action : {save, saveFile, next}) action->setVisible(guided);
 
     const auto snapshot = [mounts] { return mounts->snapshot(); };
@@ -230,6 +264,11 @@ ElevatedLocalizationDialog::ElevatedLocalizationDialog(WorkspaceCalibrationContr
             && canAccept())
             controller.save();
     });
+}
+
+void ElevatedLocalizationDialog::showLiveFrame(FramePtr frame)
+{
+    if (livePreview_) livePreview_->setFrame(std::move(frame));
 }
 
 void ElevatedLocalizationDialog::reject()

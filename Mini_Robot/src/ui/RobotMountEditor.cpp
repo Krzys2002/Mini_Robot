@@ -8,6 +8,8 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QPainter>
+#include <QPointer>
+#include <QGridLayout>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QStackedWidget>
@@ -47,8 +49,9 @@ protected:
         paint.fillRect(rect(), palette().base());
         const QSizeF measured = geometry_ ? QSizeF(geometry_->lengthMeters, geometry_->widthMeters) : QSizeF(1.6, 1);
         const double maxWidth = std::max(1, width() - 152);
-        const auto footprintSize = measured.scaled(QSizeF(maxWidth, 86), Qt::KeepAspectRatio);
-        const QRectF footprint(QPointF((width() - footprintSize.width()) / 2, 38), footprintSize);
+        const auto footprintSize = measured.scaled(QSizeF(maxWidth, std::max(1, height() - 84)), Qt::KeepAspectRatio);
+        const QRectF footprint(QPointF((width() - footprintSize.width()) / 2,
+                                      (height() - footprintSize.height()) / 2 - 4), footprintSize);
         paint.setPen(QPen(palette().mid().color(), 2));
         paint.setBrush(palette().alternateBase());
         paint.drawRoundedRect(footprint, 4, 4);
@@ -85,7 +88,7 @@ protected:
         paint.setBrush(palette().highlight());
         paint.drawEllipse(center, 4, 4);
         paint.setPen(palette().text().color());
-        paint.drawText(QRectF(0, 147, width(), 20), Qt::AlignCenter,
+        paint.drawText(QRectF(0, height() - 23, width(), 20), Qt::AlignCenter,
                        QStringLiteral("□ AprilTag   ·   ● Tracked point"));
     }
 
@@ -99,7 +102,7 @@ enum Field {
 
 class RobotMountFields final : public QWidget {
 public:
-    RobotMountFields(const RobotMount* mount, QWidget* parent) : QWidget(parent)
+    RobotMountFields(const RobotMount* mount, QWidget* parent, QStackedWidget* diagramStack) : QWidget(parent)
     {
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
@@ -107,9 +110,14 @@ public:
         form_ = new CalibrationForm(this);
         // Keep the axis guide next to the required measurements when there is room.
         dimensionsLayout_ = new QBoxLayout(QBoxLayout::TopToBottom);
-        dimensionsLayout_->addWidget(diagram_, 2);
+        if (diagramStack) {
+            diagram_->setMaximumHeight(QWIDGETSIZE_MAX);
+            diagramStack->addWidget(diagram_);
+        } else {
+            dimensionsLayout_->addWidget(diagram_, 2);
+        }
         auto* dimensions = makeGroup(dimensionsLayout_, "Dimensions");
-        dimensionsLayout_->setStretch(1, 3);
+        if (!diagramStack) dimensionsLayout_->setStretch(1, 3);
         root->addLayout(dimensionsLayout_);
         addField(*dimensions, Id, "robotMountId", "Robot ID");
         addField(*dimensions, Length, "robotMountLength", "X · length, rear to front (mm)");
@@ -139,6 +147,8 @@ public:
         connect(legacyToggle_, &QCheckBox::toggled, this, [this] { updateGeometry(); });
         updateGeometry();
     }
+
+    ~RobotMountFields() override { delete diagram_.data(); }
 
     void onEdited(RobotMountEditor* editor)
     {
@@ -303,7 +313,7 @@ private:
 
     CalibrationForm* form_{};
     QCheckBox* legacyToggle_{};
-    RobotMeasurementDiagram* diagram_{};
+    QPointer<RobotMeasurementDiagram> diagram_;
     QBoxLayout* dimensionsLayout_{};
     std::array<QLineEdit*, FieldCount> fields_{};
     std::array<std::pair<QString, double>, FieldCount> originalValues_{};
@@ -312,27 +322,30 @@ private:
 
 } // namespace
 
-RobotMountEditor::RobotMountEditor(const std::vector<RobotMount>& mounts, QWidget* parent) : QWidget(parent)
+RobotMountEditor::RobotMountEditor(const std::vector<RobotMount>& mounts, QWidget* parent,
+                                   QStackedWidget* diagramStack)
+    : QWidget(parent), diagramStack_(diagramStack)
 {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
-    auto* row = new QHBoxLayout;
+    auto* row = new QGridLayout;
     robots_ = new QComboBox(this);
     robots_->setObjectName(QStringLiteral("robotMountSelector"));
     robots_->setAccessibleName(QStringLiteral("Robot to edit"));
-    row->addWidget(robots_, 1);
+    row->addWidget(robots_, 0, 0, 1, 2);
     add_ = new QPushButton(QStringLiteral("Add robot"), this);
     add_->setObjectName(QStringLiteral("robotMountAdd"));
     remove_ = new QPushButton(QStringLiteral("Remove robot"), this);
     remove_->setObjectName(QStringLiteral("robotMountRemove"));
     for (auto* button : {add_, remove_}) {
         button->setAutoDefault(false);
-        row->addWidget(button);
+        row->addWidget(button, 1, button == add_ ? 0 : 1);
     }
     root->addLayout(row);
     pages_ = new QStackedWidget(this);
     root->addWidget(pages_);
     connect(robots_, &QComboBox::currentIndexChanged, pages_, &QStackedWidget::setCurrentIndex);
+    if (diagramStack_) connect(robots_, &QComboBox::currentIndexChanged, diagramStack_, &QStackedWidget::setCurrentIndex);
     connect(add_, &QPushButton::clicked, this, [this] {
         if (pages_->count() >= static_cast<int>(MaximumRobotMounts)) return;
         addRobot();
@@ -344,8 +357,9 @@ RobotMountEditor::RobotMountEditor(const std::vector<RobotMount>& mounts, QWidge
         const int index = robots_->currentIndex();
         auto* page = pages_->widget(index);
         pages_->removeWidget(page);
-        robots_->removeItem(index);
         delete page;
+        robots_->removeItem(index);
+        if (diagramStack_) diagramStack_->setCurrentIndex(robots_->currentIndex());
         updateActions();
         emit edited();
     });
@@ -357,7 +371,7 @@ RobotMountEditor::RobotMountEditor(const std::vector<RobotMount>& mounts, QWidge
 
 void RobotMountEditor::addRobot(const RobotMount* mount)
 {
-    auto* fields = new RobotMountFields(mount, pages_);
+    auto* fields = new RobotMountFields(mount, pages_, diagramStack_);
     const auto label = [fields] {
         const auto id = fields->identityField()->text();
         return id.isEmpty() ? QStringLiteral("New robot") : QStringLiteral("Robot %1").arg(id);

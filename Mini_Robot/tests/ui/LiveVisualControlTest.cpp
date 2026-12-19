@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QFile>
+#include <QHBoxLayout>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1037,6 +1038,13 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
         profile.intrinsics.width, profile.intrinsics.height, now));
     QApplication::processEvents();
 
+    // Tracking can publish a newer sample before the corrected preview arrives.
+    now += 20ms;
+    sample(0, 0);
+    auto* draw = panel.findChild<QPushButton*>("pathEditorBegin");
+    ASSERT_TRUE(draw);
+    EXPECT_TRUE(draw->isEnabled());
+
     const auto commandCount = transport.commands.size();
     EXPECT_FALSE(follow->isEnabled());
     ASSERT_TRUE(panel.beginPathEditing());
@@ -1196,6 +1204,44 @@ TEST_F(LiveVisualControlTest, EmbeddedPreviewHeightFollowsWindowWidthAndFrameAsp
     EXPECT_LT(overlay->height(), standardHeight);
     showFrame(480, 640);
     EXPECT_GT(overlay->height(), standardHeight);
+}
+
+TEST_F(LiveVisualControlTest, WorkspacePreviewStaysInTheSameWindowAndChangesToolsWithContext)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    QWidget window;
+    auto* layout = new QHBoxLayout(&window);
+    auto* controls = new VisualControlPanel(visual, &window);
+    auto* preview = controls->takePreviewPanel();
+    layout->addWidget(controls);
+    layout->addWidget(preview, 1);
+    window.resize(980, 620);
+    window.show();
+    controls->presentPreview("camera-a", debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+
+    ASSERT_TRUE(preview->isVisible());
+    EXPECT_EQ(controls->previewView()->window(), &window);
+    EXPECT_EQ(controls->findChild<VisionOverlay*>(), nullptr);
+    auto* expand = preview->findChild<QPushButton*>("controlPreviewFullScreen");
+    auto* draw = preview->findChild<QPushButton*>("pathEditorBegin");
+    ASSERT_TRUE(expand && draw);
+    EXPECT_FALSE(expand->isVisible());
+    expand->click();
+    EXPECT_EQ(window.findChild<QDialog*>("controlPreviewFullScreenWindow"), nullptr);
+    EXPECT_TRUE(draw->isVisible());
+    EXPECT_TRUE(draw->isEnabled());
+    EXPECT_NEAR(controls->previewView()->imageRect().width() / controls->previewView()->imageRect().height(),
+        static_cast<double>(profile.intrinsics.width) / profile.intrinsics.height, 1e-9);
+
+    controls->setObstacleWorkspaceActive(true);
+    EXPECT_FALSE(draw->isVisible());
+    EXPECT_FALSE(controls->beginPathEditing());
+    controls->setObstacleWorkspaceActive(false);
+    EXPECT_TRUE(draw->isVisible());
+    EXPECT_TRUE(controls->beginPathEditing());
 }
 
 TEST_F(LiveVisualControlTest, FullScreenPreviewKeepsAspectAndSharesSmoothedDragWithEmbeddedEditor)

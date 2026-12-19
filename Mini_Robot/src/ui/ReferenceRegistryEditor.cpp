@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "ui/ReferenceRegistryEditor.hpp"
 
 #include "ui/CalibrationForm.hpp"
@@ -116,9 +117,8 @@ ReferenceRegistryEditor::ReferenceRegistryEditor(QWidget* parent) : QWidget(pare
     };
     add_ = button("Add marker…", "addReferenceMarker", 0, 0);
     edit_ = button("Edit selected…", "editReferenceMarker", 0, 1);
-    remove_ = button("Remove selected", "removeReferenceMarker", 0, 2);
-    auto* import = button("Import survey rows…", "importReferenceMarkers", 1, 0);
-    actions->setColumnStretch(3, 1);
+    remove_ = button("Remove selected", "removeReferenceMarker", 1, 0);
+    auto* import = button("Import survey rows…", "importReferenceMarkers", 1, 1);
     connect(add_, &QPushButton::clicked, this, [this] { editMarker(-1); });
     connect(edit_, &QPushButton::clicked, this, [this] { editMarker(list_->currentRow()); });
     connect(remove_, &QPushButton::clicked, this, [this] {
@@ -346,7 +346,7 @@ void ReferenceRegistryEditor::editMarker(int row)
         dialog.accept();
     });
     role->setFocus();
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (runWorkspaceDialog(dialog) != QDialog::Accepted) return;
     const int selected = updating ? row : static_cast<int>(markers_.size());
     if (updating) markers_[static_cast<std::size_t>(row)] = std::move(entry);
     else markers_.push_back(std::move(entry));
@@ -393,7 +393,7 @@ void ReferenceRegistryEditor::importRows()
         imported = std::move(*parsed);
         dialog.accept();
     });
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (runWorkspaceDialog(dialog) != QDialog::Accepted) return;
     setMarkers(std::move(imported));
     emit edited();
 }

@@ -22,6 +22,8 @@ class ObstacleDetectionPanel final : public QGroupBox {
     Q_OBJECT
 public:
     explicit ObstacleDetectionPanel(ObstacleDetectionController& detection, QWidget* parent = nullptr);
+    // The workspace layout adopts the image views. Detection controls stay here.
+    [[nodiscard]] QWidget* takePreviews();
     // Debug colour of one evidence kind (transparent for Free).
     [[nodiscard]] static QColor evidenceColor(CellEvidenceKind kind);
 
@@ -32,6 +34,7 @@ private:
     QPushButton* capture_{};
     QPushButton* clear_{};
     QLabel* status_{};
+    QWidget* previews_{};
     QLabel* foreground_{};
     QLabel* evidence_{};
 };

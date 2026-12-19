@@ -1,4 +1,6 @@
 #include "ui/CalibrationImageView.hpp"
+#include "ui/WorkspaceDialog.hpp"
+#include <QShortcut>
 
 #include <QDialog>
 #include <QGridLayout>
@@ -27,25 +29,25 @@ CameraImageView::CameraImageView(QWidget* parent) : QWidget(parent)
     setAccessibleName(QStringLiteral("Camera image"));
 }
 
-QWidget* CameraImageView::createControls(QWidget* parent, bool includeFlip)
+QWidget* CameraImageView::createControls(QWidget* parent, bool includeFlip, const QString& namePrefix)
 {
     auto* controls = new QWidget(parent);
     auto* layout = new QGridLayout(controls);
     layout->setContentsMargins(0, 0, 0, 0);
-    const auto button = [controls, layout](int row, int column, const char* name, const char* text,
+    const auto button = [controls, layout, &namePrefix](int row, int column, const char* name, const char* text,
                                          const char* tooltip, bool checkable = false) {
         auto* control = new QPushButton(text, controls);
-        control->setObjectName(name);
+        control->setObjectName(namePrefix + QString::fromLatin1(name));
         control->setToolTip(tooltip);
         control->setCheckable(checkable);
         control->setAutoDefault(false);
         layout->addWidget(control, row, column);
         return control;
     };
-    auto* zoomIn = button(0, 0, "workspaceImageZoomIn", "Zoom in", "Zoom about the centre. Use the wheel to zoom about the cursor.");
-    auto* zoomOut = button(0, 1, "workspaceImageZoomOut", "Zoom out", "Zoom about the centre. Use the wheel to zoom about the cursor.");
-    auto* fit = button(0, 2, "workspaceImageFit", "Fit image", "Fit the image and centre it.");
-    auto* pan = button(includeFlip ? 1 : 0, includeFlip ? 0 : 3, "workspaceImagePan", "Pan image",
+    auto* zoomIn = button(0, 0, "ZoomIn", "Zoom in", "Zoom about the centre. Use the wheel to zoom about the cursor.");
+    auto* zoomOut = button(0, 1, "ZoomOut", "Zoom out", "Zoom about the centre. Use the wheel to zoom about the cursor.");
+    auto* fit = button(0, 2, "Fit", "Fit image", "Fit the image and centre it.");
+    auto* pan = button(1, 0, "Pan", "Pan image",
                        "Drag to move the image. Middle drag always pans.", true);
     connect(zoomIn, &QPushButton::clicked, this, [this] { setZoom(zoom_ * ZoomStep, QRectF(rect()).center()); });
     connect(zoomOut, &QPushButton::clicked, this, [this] { setZoom(zoom_ / ZoomStep, QRectF(rect()).center()); });
@@ -56,8 +58,8 @@ QWidget* CameraImageView::createControls(QWidget* parent, bool includeFlip)
         updateCursor();
     });
     if (includeFlip) {
-        auto* horizontal = button(1, 1, "workspaceImageFlipHorizontal", "Flip horizontal", "Mirror the displayed image left to right.", true);
-        auto* vertical = button(1, 2, "workspaceImageFlipVertical", "Flip vertical", "Mirror the displayed image top to bottom.", true);
+        auto* horizontal = button(1, 1, "FlipHorizontal", "Flip horizontal", "Mirror the displayed image left to right.", true);
+        auto* vertical = button(1, 2, "FlipVertical", "Flip vertical", "Mirror the displayed image top to bottom.", true);
         horizontal->setChecked(horizontalFlip_);
         vertical->setChecked(verticalFlip_);
         connect(horizontal, &QPushButton::toggled, this, [this](bool active) {
@@ -435,27 +437,35 @@ WorkspaceImageEditor::WorkspaceImageEditor(QWidget* parent) : QWidget(parent)
     panel_ = new QWidget(this);
     auto* panelLayout = new QVBoxLayout(panel_);
     panelLayout->setContentsMargins(0, 0, 0, 0);
-    auto* tools = new QHBoxLayout;
+    auto* tools = new QVBoxLayout;
     canvas_ = new WorkspaceImageView(panel_);
-    tools->addWidget(canvas_->createControls(panel_), 1);
+    tools->addWidget(canvas_->createControls(panel_));
     fullScreenButton_ = new QPushButton(QStringLiteral("Full screen"), panel_);
     fullScreenButton_->setObjectName(QStringLiteral("workspaceImageFullScreen"));
     fullScreenButton_->setToolTip(QStringLiteral("Open the editor full screen. Press Esc to return."));
     fullScreenButton_->setAutoDefault(false);
     fullScreenButton_->setEnabled(false);
-    tools->addWidget(fullScreenButton_);
+    tools->addWidget(fullScreenButton_, 0, Qt::AlignLeft);
     panelLayout->addLayout(tools);
     panelLayout->addWidget(canvas_, 1);
     layout_->addWidget(panel_);
     connect(fullScreenButton_, &QPushButton::clicked, this, &WorkspaceImageEditor::toggleFullScreen);
     connect(canvas_, &WorkspaceImageView::frameAvailabilityChanged, this, [this](bool available) {
         hasFrame_ = available;
-        fullScreenButton_->setEnabled(available || fullScreen_);
+        fullScreenButton_->setEnabled(available || fullScreen_ || expanded_);
     });
+    restoreShortcut_ = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    restoreShortcut_->setContext(Qt::WidgetWithChildrenShortcut);
+    restoreShortcut_->setEnabled(false);
+    connect(restoreShortcut_, &QShortcut::activated, this, [this] { setExpanded(false); });
 }
 
 void WorkspaceImageEditor::toggleFullScreen()
 {
+    if (expand_ && usesSingleWindowWorkspace(this)) {
+        if (hasFrame_ || expanded_) setExpanded(!expanded_);
+        return;
+    }
     if (fullScreen_) {
         fullScreen_->reject();
         return;
@@ -482,8 +492,29 @@ void WorkspaceImageEditor::toggleFullScreen()
     dialog->showFullScreen();
 }
 
+void WorkspaceImageEditor::setExpanded(bool expanded)
+{
+    if (expanded == expanded_) return;
+    expanded_ = expanded;
+    expand_(expanded_);
+    fullScreenButton_->setText(expanded_ ? QStringLiteral("Restore controls") : QStringLiteral("Expand preview"));
+    fullScreenButton_->setEnabled(hasFrame_ || expanded_);
+    restoreShortcut_->setEnabled(expanded_);
+    if (expanded_) fullScreenButton_->setFocus(Qt::OtherFocusReason);
+}
+
+void WorkspaceImageEditor::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (expand_ && usesSingleWindowWorkspace(this)) {
+        fullScreenButton_->setText(QStringLiteral("Expand preview"));
+        fullScreenButton_->setToolTip(QStringLiteral("Expand the preview within this window. Press Esc to restore the controls."));
+    }
+}
+
 void WorkspaceImageEditor::hideEvent(QHideEvent* event)
 {
+    if (expanded_) setExpanded(false);
     if (fullScreen_) fullScreen_->reject();
     QWidget::hideEvent(event);
 }

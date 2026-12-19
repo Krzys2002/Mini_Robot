@@ -85,10 +85,11 @@ QImage renderTopView(const Frame& frame, const WorkspaceBounds& bounds, const Wo
     return result;
 }
 
-TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorter, QWidget* parent)
+TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorter, QWidget* parent, bool embedded)
     : QDialog(parent), undistorter_(std::move(undistorter))
 {
     if (!undistorter_) throw std::invalid_argument("Top View requires an undistorter.");
+    if (embedded) setWindowFlags(Qt::Widget);
     setWindowTitle(QStringLiteral("Top View"));
     setObjectName(QStringLiteral("topViewDialog"));
     setAttribute(Qt::WA_QuitOnClose, false);
@@ -100,16 +101,18 @@ TopViewDialog::TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorte
     layout->addWidget(status_);
     image_ = new CameraImageView(this);
     image_->setObjectName(QStringLiteral("topViewImage"));
-    image_->setMinimumSize(300, 220);
+    image_->setMinimumSize(embedded ? QSize{220, 160} : QSize{300, 220});
     image_->setImageAppearance(QColor{25, 28, 33}, true);
     layout->addWidget(image_->createControls(this, false));
     layout->addWidget(image_, 1);
     auto* caption = new QLabel(QStringLiteral("Tabletop preview · +X right · +Y up. Objects above the table can appear distorted."), this);
     caption->setWordWrap(true);
     layout->addWidget(caption);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    if (!embedded) {
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+    }
     workerContext_ = new QObject;
     workerContext_->moveToThread(&worker_);
     connect(&worker_, &QThread::finished, workerContext_, &QObject::deleteLater);

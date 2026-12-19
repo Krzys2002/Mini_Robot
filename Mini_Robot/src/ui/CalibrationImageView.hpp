@@ -19,6 +19,7 @@
 class QDialog;
 class QPainter;
 class QPushButton;
+class QShortcut;
 class QVBoxLayout;
 
 namespace micro_robot {
@@ -32,7 +33,8 @@ class CameraImageView : public QWidget {
     Q_OBJECT
 public:
     explicit CameraImageView(QWidget* parent = nullptr);
-    QWidget* createControls(QWidget* parent, bool includeFlip = true);
+    QWidget* createControls(QWidget* parent, bool includeFlip = true,
+                            const QString& namePrefix = QStringLiteral("workspaceImage"));
     void setFrame(FramePtr frame);
     void setImage(QImage image);
     void setImageRegion(QRectF nativeEdges);
@@ -129,15 +131,18 @@ class WorkspaceImageEditor final : public QWidget {
 public:
     explicit WorkspaceImageEditor(QWidget* parent = nullptr);
     [[nodiscard]] WorkspaceImageView& canvas() const { return *canvas_; }
+    void setEmbeddedExpansion(std::function<void(bool)> expand) { expand_ = std::move(expand); }
 #ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
     void addSampleReset(std::function<void()> reset);
 #endif
 
 protected:
     void hideEvent(QHideEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     void toggleFullScreen();
+    void setExpanded(bool expanded);
 
     QVBoxLayout* layout_{};
     QWidget* panel_{};
@@ -145,6 +150,9 @@ private:
     WorkspaceImageView* canvas_{};
     QPointer<QDialog> fullScreen_;
     bool hasFrame_{};
+    bool expanded_{};
+    QShortcut* restoreShortcut_{};
+    std::function<void(bool)> expand_;
 };
 
 } // namespace micro_robot

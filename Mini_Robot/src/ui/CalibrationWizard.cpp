@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QHBoxLayout>
 #include <QGridLayout>
+#include <QSplitter>
 #include <QScrollArea>
 #include <QToolButton>
 #include <QLabel>
@@ -27,8 +28,8 @@ public:
     explicit CalibrationPreview(QWidget* parent) : CameraImageView(parent)
     {
         setObjectName(QStringLiteral("calibrationPreview"));
-        setMinimumSize(400, 260);
         setEmptyMessage(QStringLiteral("Waiting for camera frames"));
+        setImageAppearance(QColor{25, 28, 33}, true);
     }
 
     void present(FramePtr frame, const std::vector<ImageCorner>& corners, bool accepted, bool approximate)
@@ -64,13 +65,34 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     resize(900, 740);
     setMinimumSize(480, 420);
     auto* outer = new QVBoxLayout(this);
-    auto* scroll = new QScrollArea(this);
+    auto* split = new QSplitter(Qt::Horizontal, this);
+    split->setChildrenCollapsible(false);
+    outer->addWidget(split);
+    auto* sidebar = new QWidget(split);
+    auto* sidebarLayout = new QVBoxLayout(sidebar);
+    sidebarLayout->setContentsMargins(0, 0, 0, 0);
+    auto* scroll = new QScrollArea(sidebar);
+    sidebarLayout->addWidget(scroll);
     scroll->setObjectName(QStringLiteral("calibrationScroll"));
     scroll->setWidgetResizable(true);
     auto* content = new QWidget(scroll);
     auto* layout = new QVBoxLayout(content);
     scroll->setWidget(content);
-    outer->addWidget(scroll);
+    auto* imagePanel = new QWidget(split);
+    auto* imageLayout = new QVBoxLayout(imagePanel);
+    imageLayout->setContentsMargins(0, 0, 0, 0);
+    split->addWidget(sidebar);
+    split->addWidget(imagePanel);
+    split->setStretchFactor(1, 1);
+    split->setSizes({360, 640});
+    const auto wrapSidebarText = [](QLabel* label) {
+        label->setWordWrap(true);
+        // Keep height-for-width when the sidebar is narrower than the text.
+        auto policy = label->sizePolicy();
+        policy.setHorizontalPolicy(QSizePolicy::Ignored);
+        policy.setVerticalPolicy(QSizePolicy::Minimum);
+        label->setSizePolicy(policy);
+    };
     const auto& target = controller.session().config().target;
     auto* instructions = new QLabel(QStringLiteral(
         "Chessboard: %1 × %2 inner corners (%3 × %4 squares), %5 mm per square.\n"
@@ -81,8 +103,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
         .arg(target.squareSizeMeters * MillimetersPerMeter), this);
     instructions->setObjectName(QStringLiteral("calibrationInstructions"));
     instructions->setTextFormat(Qt::PlainText);
-    instructions->setWordWrap(true);
-    instructions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(instructions);
     layout->addWidget(instructions);
     auto* helpToggle = new QToolButton(content);
     helpToggle->setObjectName(QStringLiteral("calibrationHelpToggle"));
@@ -94,8 +115,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     auto* help = new QLabel(content);
     help->setObjectName(QStringLiteral("calibrationHelp"));
     help->setTextFormat(Qt::PlainText);
-    help->setWordWrap(true);
-    help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(help);
     help->setText(QStringLiteral(
         "Target: inner corners are intersections inside the board, not squares. Measure adjacent-corner spacing "
         "(one square side) along both axes; it must match %1 mm. Print at 100% without fit-to-page, then check "
@@ -127,18 +147,17 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     guidance_ = new QLabel(content);
     guidance_->setObjectName(QStringLiteral("calibrationGuidance"));
     guidance_->setTextFormat(Qt::PlainText);
-    guidance_->setWordWrap(true);
-    guidance_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    wrapSidebarText(guidance_);
     layout->addWidget(guidance_);
-    preview_ = new CalibrationPreview(content);
-    auto* imageTools = new QHBoxLayout;
-    imageTools->addWidget(preview_->createControls(content), 1);
-    undistorted_ = new CameraFrameModeControl(content);
+    preview_ = new CalibrationPreview(imagePanel);
+    auto* imageTools = new QVBoxLayout;
+    imageTools->addWidget(preview_->createControls(imagePanel), 1);
+    undistorted_ = new CameraFrameModeControl(imagePanel);
     undistorted_->setObjectName(QStringLiteral("calibrationUndistorted"));
     undistorted_->setToolTip(QStringLiteral("For preview. Capture uses original pixels. Black borders are expected. Corner overlays follow the displayed image."));
     imageTools->addWidget(undistorted_);
-    layout->addLayout(imageTools);
-    layout->addWidget(preview_, 1);
+    imageLayout->addLayout(imageTools);
+    imageLayout->addWidget(preview_, 1);
     message_ = new QLabel(this);
     message_->setObjectName(QStringLiteral("calibrationMessage"));
     message_->setWordWrap(true);
@@ -166,19 +185,19 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     profileStatus_->setWordWrap(true);
     profileStatus_->setTextFormat(Qt::PlainText);
     layout->addWidget(profileStatus_);
-    auto* profiles = new QGridLayout;
+    auto* profiles = new QVBoxLayout;
     saveProfile_ = new QPushButton(QStringLiteral("Save to app library"), this);
     saveProfile_->setObjectName(QStringLiteral("calibrationSaveProfile"));
-    profiles->addWidget(saveProfile_, 0, 0);
+    profiles->addWidget(saveProfile_);
     reloadProfile_ = new QPushButton(QStringLiteral("Load from app library"), this);
     reloadProfile_->setObjectName(QStringLiteral("calibrationReloadProfile"));
-    profiles->addWidget(reloadProfile_, 0, 1);
+    profiles->addWidget(reloadProfile_);
     saveFile_ = new QPushButton(QStringLiteral("Save profile as…"), this);
     saveFile_->setObjectName(QStringLiteral("calibrationSaveFile"));
-    profiles->addWidget(saveFile_, 1, 0);
+    profiles->addWidget(saveFile_);
     loadFile_ = new QPushButton(QStringLiteral("Load profile from file…"), this);
     loadFile_->setObjectName(QStringLiteral("calibrationLoadFile"));
-    profiles->addWidget(loadFile_, 1, 1);
+    profiles->addWidget(loadFile_);
     layout->addLayout(profiles);
     connect(saveProfile_, &QPushButton::clicked, this, [this] {
         if (confirmCalibrationLoss(this, "Save camera profile", "Saving may replace the profile stored for this camera and resolution."))
@@ -206,6 +225,8 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     overlayOptions->addWidget(new QLabel(QStringLiteral("Live preview:"), this));
     overlayMode_ = new QComboBox(this);
     overlayMode_->setObjectName(QStringLiteral("calibrationOverlayMode"));
+    overlayMode_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    overlayMode_->setMinimumContentsLength(12);
     overlayMode_->addItem(QStringLiteral("Hold until next detection"));
     overlayMode_->addItem(QStringLiteral("Track between detections"));
     overlayMode_->addItem(QStringLiteral("Matched image and corners (up to 5 Hz)"));
@@ -214,20 +235,20 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     layout->addLayout(overlayOptions);
     connect(overlayMode_, &QComboBox::currentIndexChanged, this,
         [this](int index) { controller_.setLivePreviewMode(static_cast<CalibrationLivePreviewMode>(index)); });
-    auto* review = new QGridLayout;
+    auto* review = new QVBoxLayout;
     views_ = new QComboBox(this);
     views_->setObjectName(QStringLiteral("calibrationViews"));
     views_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    review->addWidget(views_, 0, 0, 1, 2);
+    review->addWidget(views_);
     auto* live = new QPushButton(QStringLiteral("Live view"), this);
     live->setObjectName(QStringLiteral("calibrationLive"));
-    review->addWidget(live, 1, 0);
+    review->addWidget(live);
     remove_ = new QPushButton(QStringLiteral("Remove / recapture selected"), this);
     remove_->setObjectName(QStringLiteral("calibrationRemove"));
-    review->addWidget(remove_, 1, 1);
+    review->addWidget(remove_);
     layout->addLayout(review);
     auto* actions = new QGridLayout;
-    restart_ = new QPushButton(QStringLiteral("Start / restart capture"), this);
+    restart_ = new QPushButton(QStringLiteral("Start / restart"), this);
     restart_->setObjectName(QStringLiteral("calibrationRestart"));
     actions->addWidget(restart_, 0, 0);
     capture_ = new QPushButton(QStringLiteral("Capture view"), this);
@@ -242,7 +263,7 @@ CalibrationWizard::CalibrationWizard(CalibrationController& controller, QWidget*
     next_->setObjectName(QStringLiteral("cameraCalibrationNext"));
     next_->hide();
     actions->addWidget(next_, 2, 0, 1, 2);
-    outer->addLayout(actions);
+    sidebarLayout->insertLayout(0, actions);
     connect(next_, &QPushButton::clicked, this, [this] {
         if (controller_.pendingResult()) {
             if (controller_.profile() && !confirmCalibrationLoss(this, "Replace camera calibration",

@@ -11,7 +11,7 @@ class DesktopController;
 class RobotControlPanel final : public QWidget {
     Q_OBJECT
 public:
-    explicit RobotControlPanel(DesktopController& controller, QWidget* parent = nullptr);
+    explicit RobotControlPanel(DesktopController& controller, QWidget* parent = nullptr, QWidget* safetyBar = nullptr);
     ~RobotControlPanel() override;
 protected:
     void showEvent(QShowEvent* event) override;
