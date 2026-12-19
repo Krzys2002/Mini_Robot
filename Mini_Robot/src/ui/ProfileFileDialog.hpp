@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/WorkspaceDialog.hpp"
 #include <QFileDialog>
 
 namespace micro_robot {
@@ -16,13 +17,13 @@ inline QString chooseProfileFile(QWidget* parent, ProfileFileKind kind, QFileDia
                         : QStringLiteral("Load %1 from file").arg(type);
     if (!camera) title += QStringLiteral(" (keep any linked .acquisition file beside it)");
     QFileDialog dialog(parent, title);
+    if (usesSingleWindowWorkspace(parent)) dialog.setOption(QFileDialog::DontUseNativeDialog);
     dialog.setAcceptMode(mode);
     dialog.setFileMode(saving ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
     const auto filter = QStringLiteral("%1 (*.%2)").arg(type, suffix);
     dialog.setNameFilter(saving ? filter : filter + QStringLiteral(";;All files (*)"));
     if (saving) dialog.setDefaultSuffix(suffix);
-    if (dialog.exec() != QDialog::Accepted) return {};
-    return dialog.selectedFiles().value(0);
+    return selectWorkspaceFile(dialog);
 }
 
 } // namespace micro_robot

@@ -21,7 +21,7 @@ class CameraImageView;
 class TopViewDialog final : public QDialog {
     Q_OBJECT
 public:
-    explicit TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorter, QWidget* parent = nullptr);
+    explicit TopViewDialog(std::unique_ptr<ICalibrationUndistorter> undistorter, QWidget* parent = nullptr, bool embedded = false);
     ~TopViewDialog() override;
 
     void setCalibration(const std::optional<WorkspaceCalibrationProfile>& profile);

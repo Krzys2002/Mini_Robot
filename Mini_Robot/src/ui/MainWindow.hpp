@@ -6,8 +6,8 @@
 #include <memory>
 
 class QVBoxLayout;
-class QHBoxLayout;
-class QDialog;
+class QStackedWidget;
+class QTabWidget;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -15,7 +15,6 @@ class QPushButton;
 namespace micro_robot {
 
 class VisionController;
-class VisionDebugDialog;
 class CalibrationFlow;
 class CalibrationController;
 class WorkspaceCalibrationController;
@@ -28,7 +27,7 @@ class RobotKeepOutController;
 class ObstacleEditorPanel;
 class PlanningMapController;
 class ICalibrationUndistorter;
-class TopViewDialog;
+class VisualControlPanel;
 struct CameraChoiceItem;
 
 class MainWindow final : public QMainWindow {
@@ -72,17 +71,34 @@ private:
     void showCameraChoices(const QList<CameraChoiceItem>& cameras);
     void showSelectedCamera(const QString& id, const QString& description);
 
-    // Non-owning; the Qt parent owns the widgets.
-    QVBoxLayout* contentLayout_{};
-    CalibrationFlow* calibrationFlow_{};
-    VisionDebugDialog* visionDebug_{};
+    QPushButton* addWorkspaceAction(const QString& text, const char* name);
+    void showWorkspace(const QString& title, QWidget* sidebar, QWidget* view);
+    void showHome();
+    void showCalibrationPage(const QString& title, QWidget* page);
+    void showControlWorkspace(bool obstacles);
+    [[nodiscard]] QWidget* viewForObstacleSection() const;
+
+    QVBoxLayout* navigation_{};
+    QLabel* workspaceTitle_{};
+    QPushButton* back_{};
+    QWidget* splitWorkspace_{};
+    QStackedWidget* workspacePages_{};
+    QStackedWidget* sidebarPages_{};
+    QStackedWidget* workspaceViews_{};
+    QWidget* homeSidebar_{};
+    QWidget* cameraView_{};
+    VisualControlPanel* visualControl_{};
+    QTabWidget* controlViews_{};
+    QTabWidget* obstacleSections_{};
+    QWidget* obstacleEditSidebar_{};
+    QWidget* detectionSidebar_{};
+    QWidget* keepOutSidebar_{};
+    QWidget* obstacleMap_{};
+    QWidget* detectionPreviews_{};
     ObstacleEditorPanel* obstaclePanel_{};
     const PlanningMapController* planningMaps_{};
-    TopViewDialog* topView_{};
-    QDialog* worldView_{};
-    QHBoxLayout* viewActions_{};
-    QPushButton* worldViewAction_{};
-    QPushButton* visionAction_{};
+    bool calibrationActive_{};
+    CalibrationFlow* calibrationFlow_{};
     QComboBox* cameraSelector_{};
     QLabel* selectedCamera_{};
     QPushButton* startCamera_{};

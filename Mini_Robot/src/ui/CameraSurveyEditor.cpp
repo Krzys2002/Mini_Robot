@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "ui/CameraSurveyEditor.hpp"
 
 #include "app/WorkspaceCalibrationController.hpp"
@@ -394,7 +395,7 @@ void CameraSurveyEditor::importTabletopPoints()
                                     : heightHelp + QStringLiteral(" You can also import Check-only placements."));
     const auto binding = tabletopProfileBinding(*draft);
     const auto inputs = snapshot();
-    if (QMessageBox::question(this, QStringLiteral("Import tabletop survey points"), message,
+    if (workspaceMessage(this, QMessageBox::Question, QStringLiteral("Import tabletop survey points"), message,
                              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if (contextChanged_ || acquisition != controller_.draftAcquisition() || !draft ||

@@ -75,6 +75,8 @@ public:
     // The controller must outlive this panel.
     explicit ObstacleEditorPanel(ObstacleEditorController& editor, QWidget* parent = nullptr);
     [[nodiscard]] ObstacleWorldView* worldView() const noexcept { return view_; }
+    // The workspace layout adopts this view. The editor keeps its controls.
+    [[nodiscard]] ObstacleWorldView* takeWorldView();
     // Enables the "Planning map" layer and its status line for these maps, which
     // must outlive this panel.
     void bindPlanningMaps(const PlanningMapController& maps);

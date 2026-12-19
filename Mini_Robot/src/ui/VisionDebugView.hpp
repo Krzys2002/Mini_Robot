@@ -61,7 +61,8 @@ private:
 class VisionDebugDialog final : public QDialog {
     Q_OBJECT
 public:
-    explicit VisionDebugDialog(VisionController& vision, QWidget* parent = nullptr);
+    explicit VisionDebugDialog(VisionController& vision, QWidget* parent = nullptr,
+                               QWidget* sidebar = nullptr);
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;

@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "calibration/WorkspaceProfile.hpp"
 #include <QCryptographicHash>
 #include "ui/WorkspaceDistanceDialog.hpp"
@@ -14,6 +15,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSplitter>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -103,12 +105,21 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     setWindowTitle("Measure tabletop distance");
     resize(1000, 800);
     auto* outer = new QVBoxLayout(this);
-    auto* scroll = new QScrollArea(this);
+    auto* split = new QSplitter(Qt::Horizontal, this);
+    split->setChildrenCollapsible(false);
+    outer->addWidget(split);
+    auto* scroll = new QScrollArea(split);
     scroll->setWidgetResizable(true);
     auto* body = new QWidget(scroll);
     auto* layout = new QVBoxLayout(body);
     scroll->setWidget(body);
-    outer->addWidget(scroll, 1);
+    auto* visual = new QWidget(split);
+    auto* visualLayout = new QVBoxLayout(visual);
+    visualLayout->setContentsMargins(0, 0, 0, 0);
+    split->addWidget(scroll);
+    split->addWidget(visual);
+    split->setStretchFactor(1, 1);
+    split->setSizes({400, 600});
     identity_ = new QLabel(body);
     identity_->setObjectName("distanceIdentity");
     identity_->setWordWrap(true);
@@ -116,7 +127,7 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     layout->addWidget(identity_);
     auto* limits=new QLabel("Tabletop distance and conditional intervals do not measure elevated axle/body separation or certify ±5 mm per-axis robot localization (#270/#271/#272).",body);
     limits->setWordWrap(true); layout->addWidget(limits);
-    auto* viewRow = new QHBoxLayout;
+    auto* viewRow = new QVBoxLayout;
     viewMode_ = new QComboBox(body);
     viewMode_->setObjectName("distanceViewMode");
     viewMode_->addItems({"Frozen undistorted camera", "World Model View (+Y up)"});
@@ -125,12 +136,12 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     target_->addItems({"Pick / replace A", "Pick / replace B"});
     viewRow->addWidget(viewMode_);
     viewRow->addWidget(target_);
-    layout->addLayout(viewRow);
+    visualLayout->addLayout(viewRow);
     view_ = new WorkspaceDistanceView(body);
     view_->setObjectName("distanceView");
     auto* imageTools = view_->createControls(body);
-    layout->addWidget(imageTools);
-    layout->addWidget(view_, 1);
+    visualLayout->addWidget(imageTools);
+    visualLayout->addWidget(view_, 1);
     auto* instructions =
         new QLabel("Click to set the selected endpoint. World coordinates persist when switching views. "
                    "Re-freezing or changing active calibration clears picks. Edit mapped-world coordinates "
@@ -142,7 +153,7 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
         auto& c = controls_[i];
         const auto name = QString::number(i);
         auto* row = new QGridLayout;
-        row->addWidget(new QLabel(i == 0 ? "A" : "B", body), 0, 0);
+        row->addWidget(new QLabel(i == 0 ? "Endpoint A" : "Endpoint B", body), 0, 0, 1, 2);
         auto coordinate = [&](const char* axis) {
             auto* spin = new QDoubleSpinBox(body);
             spin->setObjectName("distance" + name + axis);
@@ -154,36 +165,37 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
         };
         c.x = coordinate("X");
         c.y = coordinate("Y");
-        row->addWidget(c.x, 0, 1);
-        row->addWidget(c.y, 0, 2);
+        row->addWidget(c.x, 1, 0);
+        row->addWidget(c.y, 1, 1);
         c.apply = new QPushButton("Apply coordinates", body);
         c.apply->setObjectName("distance" + name + "Apply");
-        row->addWidget(c.apply, 0, 3);
+        row->addWidget(c.apply, 2, 0);
         auto* clear = new QPushButton("Clear", body);
         clear->setObjectName("distance" + name + "Clear");
-        row->addWidget(clear, 0, 4);
+        row->addWidget(clear, 2, 1);
         c.known = new QCheckBox("Selection disk bound known", body);
         c.known->setObjectName("distance" + name + "Known");
-        row->addWidget(c.known, 1, 0, 1, 2);
+        row->addWidget(c.known, 3, 0, 1, 2);
         c.space = new QComboBox(body);
         c.space->setObjectName("distance" + name + "Space");
         c.space->addItems({"Native undistorted pixels", "World millimetres"});
-        row->addWidget(c.space, 1, 2);
+        row->addWidget(c.space, 4, 0);
         c.radius = new QDoubleSpinBox(body);
         c.radius->setObjectName("distance" + name + "Radius");
         c.radius->setDecimals(WorkspaceDistanceCoordinateDecimals);
         c.radius->setRange(0, MaximumWorkspaceSelectionRadiusPixels);
-        row->addWidget(c.radius, 1, 3);
+        row->addWidget(c.radius, 4, 1);
         c.native = new QLabel(body);
         c.native->setObjectName("distance" + name + "Native");
         c.native->setTextFormat(Qt::PlainText);
-        row->addWidget(c.native, 3, 1, 1, 4);
+        c.native->setWordWrap(true);
+        row->addWidget(c.native, 6, 0, 1, 2);
         c.justification = new QLineEdit(body);
         c.justification->setObjectName("distance" + name + "Method");
         c.justification->setMaxLength(static_cast<int>(MaximumWorkspaceSelectionMethodBytes));
         c.justification->setPlaceholderText(
             "Maximum selection-disk justification (required for ±; zero needs exact-endpoint evidence)");
-        row->addWidget(c.justification, 2, 1, 1, 4);
+        row->addWidget(c.justification, 5, 0, 1, 2);
         layout->addLayout(row);
         connect(c.justification, &QLineEdit::textEdited, this, [this, i] { selectionEdited(i); });
         connect(c.apply, &QPushButton::clicked, this, [this, i] {
@@ -208,18 +220,18 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     distance_->setObjectName("distanceValue");
     distance_->setTextFormat(Qt::PlainText);
     distance_->setWordWrap(true);
-    outer->addWidget(distance_);
+    layout->addWidget(distance_);
     uncertainty_ = new QLabel(this);
     uncertainty_->setObjectName("distanceUncertainty");
     uncertainty_->setTextFormat(Qt::PlainText);
     uncertainty_->setWordWrap(true);
-    outer->addWidget(uncertainty_);
+    layout->addWidget(uncertainty_);
     status_ = new QLabel(this);
     status_->setObjectName("distanceStatus");
     status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
-    outer->addWidget(status_);
-    auto* actions = new QHBoxLayout;
+    layout->addWidget(status_);
+    auto* actions = new QVBoxLayout;
     freeze_ = new QPushButton("Freeze measurement frame", this);
     freeze_->setObjectName("distanceFreeze");
     auto* clearAll = new QPushButton("Clear both", this);
@@ -229,11 +241,11 @@ WorkspaceDistanceDialog::WorkspaceDistanceDialog(WorkspaceCalibrationController&
     actions->addWidget(clearAll);
     export_=new QPushButton("Export result…",this); export_->setObjectName("distanceExport"); actions->addWidget(export_);
     connect(export_,&QPushButton::clicked,this,[this] {
-        const auto path=QFileDialog::getSaveFileName(this,"Export selected tabletop distance",{},"Distance result (*.json)");
+        const auto path=chooseWorkspaceSaveFile(this,"Export selected tabletop distance","Distance result (*.json)");
         if (!path.isEmpty()) controller_.exportMeasurement(path);
     });
     actions->addWidget(close);
-    outer->addLayout(actions);
+    layout->insertLayout(0, actions);
     connect(freeze_, &QPushButton::clicked, &controller_, &WorkspaceDistanceController::freeze);
     connect(clearAll, &QPushButton::clicked, this, [this] { controller_.clear(); });
     connect(close, &QPushButton::clicked, this, &QDialog::close);
