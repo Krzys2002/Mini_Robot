@@ -28,6 +28,22 @@
       }
     },
     {
+      "name": "production",
+      "displayName": "Production desktop (Release, every feature, no tests)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF",
+        "MICRO_ROBOT_BUILD_DESKTOP": "ON",
+        "MICRO_ROBOT_BUILD_BLE": "ON",
+        "MICRO_ROBOT_BUILD_REPLAY": "ON",
+        "MICRO_ROBOT_BUILD_VISION": "ON",
+        "MICRO_ROBOT_BUILD_CALIBRATION": "ON",
+        "MICRO_ROBOT_BUILD_MARKER_TOOLS": "ON",
+        "MICRO_ROBOT_ENABLE_FIRMWARE_TOOLS": "OFF"
+      }
+    },
+    {
       "name": "macos",
       "displayName": "macOS (Apple Clang, Debug)",
       "inherits": "base",
@@ -103,6 +119,11 @@
       "name": "desktop",
       "configurePreset": "desktop",
       "targets": ["micro_robot_desktop"]
+    },
+    {
+      "name": "production",
+      "configurePreset": "production",
+      "targets": ["micro_robot_desktop", "micro_robot_print_markers", "micro_robot_camera_replay"]
     },
     {
       "name": "macos",

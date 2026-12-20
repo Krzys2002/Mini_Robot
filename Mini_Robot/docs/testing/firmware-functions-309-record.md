@@ -135,7 +135,21 @@ sampling after the wake with one ADC warm-up conversion in `setup()`, and an ADC
   C13 paused-reader case (C13 stall tracked separately in #315);
 - the BLE-only `--battery-present` pass on the `battery-bench` image (LiPo only, USB
   unplugged): plausible voltage in every frame, consistent `batteryLow`, B10 periodic spacing;
-- a meter comparison of the conversion and the `batteryLow` transition (#238).
+- a recorded meter comparison of the conversion (paired app-versus-meter readings) and of the
+  `batteryLow` transition (#238).
+
+**Meter comparison (operator-reported, 2026-12-16).** The operator compared the app's battery
+voltage with a multimeter at the battery leads (LiPo only) and reports that they matched. The
+paired readings, meter model and uncertainty were not recorded here, so this is an
+operator attestation rather than retained evidence.
+
+**Release decision (operator, PR #352).** On the strength of that attestation the operator
+chose the `battery-bench` image as the production firmware: `tools/build-production.sh`
+builds it by default and `--standard-firmware` selects the battery-unknown default image.
+The `platformio.ini` comment records the same decision. This does not make the evidence
+meter-verified: the constants stay named provisional until paired values are recorded,
+`batteryLow` is informational and untested at the 3350/3450 mV transition, and the pack's
+protection is unresolved.
 
 ## Operator steps for the physical rows
 
