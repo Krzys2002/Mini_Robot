@@ -175,16 +175,16 @@ static_assert(2 + provisioning::kAdvertisedNameCapacity - 1 <= kMaxLegacyAdverti
               "the longest name, MR-4294967295, fits a legacy scan response");
 
 // ---- Link parameters ------------------------------------------------------------------
-// Requested after connecting (ble-gatt.md, link parameters): interval 7.5-30 ms, peripheral
-// latency 0, supervision timeout 400 ms. These are hints, never safety guarantees: the
+// Requested after connecting (ble-gatt.md, link parameters): interval 15-30 ms, peripheral
+// latency 0, supervision timeout 6000 ms. These are hints, never safety guarantees: the
 // central may refuse them, and macOS manages its own. The command validity window and the
 // stop on disconnect bound motion whatever is negotiated.
 inline constexpr std::chrono::microseconds kConnectionIntervalUnit{1250};
 inline constexpr std::chrono::milliseconds kSupervisionTimeoutUnit{10};
-inline constexpr std::chrono::microseconds kRequestedMinConnectionInterval{7500};
+inline constexpr std::chrono::microseconds kRequestedMinConnectionInterval{15000};
 inline constexpr std::chrono::microseconds kRequestedMaxConnectionInterval{timing::kRequestedMaxConnectionInterval};
 inline constexpr std::uint16_t kRequestedPeripheralLatency = 0;
-inline constexpr std::chrono::milliseconds kRequestedSupervisionTimeout{400};
+inline constexpr std::chrono::milliseconds kRequestedSupervisionTimeout{6000};
 
 // Values in Link Layer units: interval in 1.25 ms, supervision timeout in 10 ms.
 struct LinkParameterRequest {

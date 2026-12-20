@@ -125,17 +125,17 @@ TEST(BleGattProfileTest, ScanResponseIsTheCompleteLocalNameMrRobotId)
 
 TEST(BleGattProfileTest, LinkParameterRequestIsTheDocumentedHint)
 {
-    EXPECT_EQ(kLinkParameterRequest.minIntervalUnits, 6);       // 7.5 ms
+    EXPECT_EQ(kLinkParameterRequest.minIntervalUnits, 12);      // 15 ms
     EXPECT_EQ(kLinkParameterRequest.maxIntervalUnits, 24);      // 30 ms
     EXPECT_EQ(kLinkParameterRequest.latency, 0);
-    EXPECT_EQ(kLinkParameterRequest.supervisionTimeoutUnits, 40);  // 400 ms
+    EXPECT_EQ(kLinkParameterRequest.supervisionTimeoutUnits, 600);  // 6 s
     EXPECT_EQ(connectionInterval({24, 0, 40}), 30ms);
     EXPECT_EQ(supervisionTimeout({24, 0, 40}), 400ms);
-    EXPECT_TRUE(withinRequest({6, 0, 40}, kLinkParameterRequest));
-    EXPECT_TRUE(withinRequest({24, 0, 40}, kLinkParameterRequest));
-    EXPECT_FALSE(withinRequest({36, 0, 40}, kLinkParameterRequest));  // 45 ms, as a central may choose
-    EXPECT_FALSE(withinRequest({24, 1, 40}, kLinkParameterRequest));
-    EXPECT_FALSE(withinRequest({24, 0, 500}, kLinkParameterRequest));
+    EXPECT_TRUE(withinRequest({12, 0, 600}, kLinkParameterRequest));
+    EXPECT_TRUE(withinRequest({24, 0, 600}, kLinkParameterRequest));
+    EXPECT_FALSE(withinRequest({36, 0, 600}, kLinkParameterRequest));  // 45 ms, as a central may choose
+    EXPECT_FALSE(withinRequest({24, 1, 600}, kLinkParameterRequest));
+    EXPECT_FALSE(withinRequest({24, 0, 72}, kLinkParameterRequest));
 }
 
 TEST(BleGattProfileTest, RobotInfoIsTheProvisionedRecordWithTheImageFirmwareVersion)

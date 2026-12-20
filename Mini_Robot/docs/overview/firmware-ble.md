@@ -133,7 +133,7 @@ notification channel yet (v1):
 
 ## Link parameters
 
-After each owner connection the robot requests 7.5–30 ms, latency 0 and 400 ms supervision
+After each owner connection the robot requests 15–30 ms, latency 0 and 6000 ms supervision
 timeout (`kLinkParameterRequest`). These are hints only. The request outcome
 (`link_request=requested|refused`) and the values the stack reports for the owner
 (`negotiated=interval_us=… latency=… timeout_ms=… in_request=…`) are printed on the `BLE`
