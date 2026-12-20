@@ -548,9 +548,9 @@ void setup()
 #endif
     if (!motorsAttached) logLine("DRIVE attach=failed");
     const auto& boot = configuration.bootState();
-    logf("PROVISIONING state=%s reason=%s generation=%lu pending=%s", provisioning::toString(boot.state),
+    logf("PROVISIONING state=%s reason=%s generation=%lu schema=%u pending=%s", provisioning::toString(boot.state),
          provisioning::toString(boot.reason), static_cast<unsigned long>(boot.generation.value_or(0)),
-         provisioning::toString(boot.pending));
+         static_cast<unsigned>(boot.schemaVersion), provisioning::toString(boot.pending));
     if (const auto error = firmwareRuntime.configError())
         logf("RUNTIME config_error=%u", static_cast<unsigned>(*error));
 }

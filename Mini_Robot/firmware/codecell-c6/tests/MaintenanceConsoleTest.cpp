@@ -203,3 +203,39 @@ TEST(MaintenanceConsoleTest, RestartClearsIntentFirst)
     EXPECT_EQ(rig.target.entered, 1);
     EXPECT_EQ(rig.target.restarts, 1);
 }
+
+TEST(MaintenanceConsoleTest, SchemaOneRecordGivesACompleteDraftAndCommitsAsSchemaTwo)
+{
+    ConsoleRig rig;
+    rig.storage.put(Slot::A, encodeV1(validConfig(8), 6));
+    rig.send("status");
+    EXPECT_TRUE(rig.output.contains("PROV state=Provisioned reason=None generation=6 slot=A schema=1"));
+    EXPECT_TRUE(rig.output.contains("CONFIG min_output_percent=0"));
+    EXPECT_TRUE(rig.output.contains("CONFIG stop_mode=0"));
+    rig.send("maintenance");
+    rig.send("set min_output_percent 30");
+    EXPECT_EQ(rig.output.last(), "OK min_output_percent=30");
+    rig.send("set stop_mode 1");
+    EXPECT_EQ(rig.output.last(), "OK stop_mode=1");
+    rig.send("commit 8");
+    EXPECT_TRUE(rig.output.contains("OK committed robot_id=8 generation=7 slot=B"));
+    const auto stored = rig.store.load();
+    ASSERT_TRUE(stored.armable());
+    EXPECT_EQ(stored.schemaVersion, kSchemaVersion);
+    EXPECT_EQ(stored.config->minDriveOutputPercent(), 30);
+    EXPECT_EQ(stored.config->stopMode(), StopMode::Brake);
+}
+
+TEST(MaintenanceConsoleTest, MinimumAtTheBoundAndUnknownStopModeAreRejected)
+{
+    for (const auto& [line, error] : {std::pair{"set min_output_percent 40", "MinOutputOutOfRange"},
+                                      std::pair{"set stop_mode 2", "UnsupportedStopMode"}}) {
+        ConsoleRig rig;
+        rig.send("maintenance");
+        rig.setAll(validConfig(5));  // max_output_percent 40.
+        rig.send(line);
+        rig.send("commit 5");
+        EXPECT_TRUE(rig.output.contains(std::string{"ERR commit outcome=RejectedInvalid error="} + error)) << line;
+        EXPECT_EQ(rig.storage.mutations(), 0) << line;
+    }
+}

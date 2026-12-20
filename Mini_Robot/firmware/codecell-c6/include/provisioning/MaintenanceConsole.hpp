@@ -64,6 +64,8 @@ enum class ConfigField : std::uint8_t {
     MaxAngularMradS,
     MaxValidityMs,
     TelemetryPeriodMs,
+    MinOutputPercent,  // Schema 2.
+    StopMode,          // Schema 2.
     Count_,
 };
 
@@ -92,6 +94,8 @@ inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
     {ConfigField::MaxAngularMradS, "max_angular_mrad_s", kU16Max},
     {ConfigField::MaxValidityMs, "max_validity_ms", kU16Max},
     {ConfigField::TelemetryPeriodMs, "telemetry_period_ms", kU16Max},
+    {ConfigField::MinOutputPercent, "min_output_percent", kU8Max},
+    {ConfigField::StopMode, "stop_mode", kU8Max},
 }};
 
 [[nodiscard]] constexpr std::uint32_t fieldValue(const RobotConfig& c, ConfigField field) noexcept
@@ -109,6 +113,8 @@ inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
     case ConfigField::MaxAngularMradS: return c.maxAngularMilliradiansPerSecond;
     case ConfigField::MaxValidityMs: return c.maxCommandValidityMilliseconds;
     case ConfigField::TelemetryPeriodMs: return c.telemetryPeriodMilliseconds;
+    case ConfigField::MinOutputPercent: return c.minDriveOutputPercent;
+    case ConfigField::StopMode: return c.stopMode;
     case ConfigField::Count_: break;
     }
     return 0;
@@ -132,6 +138,8 @@ constexpr void setFieldValue(RobotConfig& c, ConfigField field, std::uint32_t va
     case ConfigField::MaxAngularMradS: c.maxAngularMilliradiansPerSecond = u16; break;
     case ConfigField::MaxValidityMs: c.maxCommandValidityMilliseconds = u16; break;
     case ConfigField::TelemetryPeriodMs: c.telemetryPeriodMilliseconds = u16; break;
+    case ConfigField::MinOutputPercent: c.minDriveOutputPercent = u8; break;
+    case ConfigField::StopMode: c.stopMode = u8; break;
     case ConfigField::Count_: break;
     }
 }
@@ -220,9 +228,11 @@ private:
     void status() noexcept
     {
         const auto stored = store_.load();
-        printLine("PROV state=%s reason=%s generation=%lu slot=%s pending=%s maintenance=%d", toString(stored.state),
-               toString(stored.reason), static_cast<unsigned long>(stored.generation.value_or(0)),
-               stored.newestSlot ? toString(*stored.newestSlot) : "-", toString(stored.pending), maintenance_ ? 1 : 0);
+        printLine("PROV state=%s reason=%s generation=%lu slot=%s schema=%u pending=%s maintenance=%d",
+               toString(stored.state), toString(stored.reason),
+               static_cast<unsigned long>(stored.generation.value_or(0)),
+               stored.newestSlot ? toString(*stored.newestSlot) : "-", static_cast<unsigned>(stored.schemaVersion),
+               toString(stored.pending), maintenance_ ? 1 : 0);
         if (stored.config) {
             const auto name = advertisedName(stored.config->robotId());
             printLine("PROV robot_id=%lu name=%s", static_cast<unsigned long>(stored.config->robotId()), name.data());

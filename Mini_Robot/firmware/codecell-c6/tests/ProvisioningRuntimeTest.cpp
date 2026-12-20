@@ -99,7 +99,7 @@ TEST(ProvisioningRuntimeTest, MissingOrBadConfigurationNeverArmsOutputs)
          [](FakeRecordStorage& s) {
              const auto record = encode(validConfig(), 1);
              auto bytes = std::vector<std::uint8_t>(record.begin(), record.end());
-             bytes[4] = 2;
+             bytes[4] = codecell::provisioning::fakes::kUnsupportedSchemaVersion;
              const auto crc = crc32(std::span<const std::uint8_t>{bytes}.first(bytes.size() - 4));
              for (std::size_t i = 0; i < 4; ++i) bytes[bytes.size() - 4 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
              s.put(Slot::A, bytes);

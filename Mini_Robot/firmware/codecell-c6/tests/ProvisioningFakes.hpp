@@ -33,6 +33,25 @@ inline RobotConfig validConfig(RobotId id = 7)
     return c;
 }
 
+// A schema version this image does not understand (the first one after kSchemaVersion).
+inline constexpr std::uint8_t kUnsupportedSchemaVersion = kSchemaVersion + 1;
+
+// A schema 1 record as images before schema 2 stored it: the schema 2 bytes without the
+// two schema 2 fields, with version 1, the schema 1 length and a fresh CRC. The schema 2
+// fields of `config` are dropped, as schema 1 cannot hold them.
+inline std::vector<std::uint8_t> encodeV1(const RobotConfig& config, std::uint32_t generation)
+{
+    const auto v2 = encode(config, generation);
+    std::vector<std::uint8_t> bytes(v2.begin(), v2.begin() + static_cast<std::ptrdiff_t>(detail::kChecksumV1At));
+    bytes[detail::kVersionAt] = kSchemaVersionV1;
+    bytes[detail::kVersionAt + 1] = 0;
+    bytes[detail::kLengthAt] = static_cast<std::uint8_t>(kRecordV1Bytes);
+    bytes[detail::kLengthAt + 1] = 0;
+    const auto crc = crc32(bytes);
+    for (std::size_t i = 0; i < kChecksumBytes; ++i) bytes.push_back(static_cast<std::uint8_t>(crc >> (8 * i)));
+    return bytes;
+}
+
 class FakeRecordStorage final : public IRecordStorage {
 public:
     std::array<std::optional<std::vector<std::uint8_t>>, kSlots.size()> slots{};
