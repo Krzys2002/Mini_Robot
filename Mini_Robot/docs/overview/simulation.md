@@ -184,15 +184,17 @@ cmake --build --preset core --target path_simulation
 build/core/Mini_Robot/src/path_simulation --robots 5 > trajectories.csv
 ```
 
-The default run has one robot. Select 1–256 robots with `--robots`. Each robot
-follows its own four-waypoint path in a separate lane. Adjacent lanes bend in
-opposite directions. Each production path tracker receives its robot's ideal
-pose every 20 ms of simulated time. The plant integrates the requested body
-velocity with the no-slip unicycle model. The CSV records each pose and the
+The default run has one robot. Select 1–256 robots with `--robots`. Each lane uses one of five distinct eight-waypoint routes, cycling for larger fleets.
+Each tracker receives its simulated pose every 20 ms. The plant converts the
+body command to wheel speeds using a 12 mm wheel radius and 55 mm track. It
+scales each wheel independently by a uniform random factor from 0.90 to 1.10
+each tick before integrating the resulting body velocity. Each robot has a
+repeatable random stream seeded with 2026 plus its zero-based lane index.
+The CSV records each pose and the
 command for the following interval, keyed by simulation time and robot ID.
 
 A successful run ends when every robot arrives within 5 mm of its endpoint
-with zero commanded linear and angular velocity. A stall or 60-second timeout
+with zero commanded linear and angular velocity. A stall or 120-second timeout
 returns a failure status. This scenario exercises controller behavior with ideal
 feedback. Transport, sensing errors, robot interactions and collision avoidance
 are outside its scope.
