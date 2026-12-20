@@ -4,9 +4,10 @@
 //
 // Each normal step converts the body velocity to wheel speed intent, saturates both wheels
 // together, applies the per-wheel rate and reversal limits, maps the result through the
-// provisional linear actuator map and quantizes it with exact enforcement of the approved
-// per-motor bound. There is no startup boost: no step can raise the output above what the
-// limited intent maps to. disable() is the immediate path (coast, no ramp) and resets the
+// provisional actuator map with its deadband compensation and quantizes it with exact
+// enforcement of the approved per-motor bound. A nonzero limited intent starts at the
+// provisioned minimum output; no step can raise the output above what the limited intent maps
+// to, or above the bound. disable() is the immediate path (coast, no ramp) and resets the
 // ramps, so re-enabling always starts from zero.
 //
 // Thread contract: ActuatorGate calls command(), rampToStop(), disable() and powerDown()

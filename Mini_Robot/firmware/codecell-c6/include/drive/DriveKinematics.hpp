@@ -48,13 +48,25 @@ struct MotorDuty {
     return {wheels.leftMetresPerSecond * scale, wheels.rightMetresPerSecond * scale};
 }
 
-// Initial bounded actuator map (PROVISIONAL, #167 calibrates it): linear and open loop,
-// the provisioned wheel speed maps to the approved output bound and zero maps to zero.
-// The result never exceeds the bound in magnitude, whatever the input.
+// A wheel share at or below this magnitude is zero intent. It absorbs floating-point residue
+// (for example the stationary wheel of a pivot, v - omega b / 2 that should be exactly 0),
+// which deadband compensation would otherwise raise to the minimum output.
+inline constexpr double kZeroIntentShare = 1e-9;
+
+// Bounded actuator map (PROVISIONAL, #167 calibrates it): open loop and linear in the share
+// of the provisioned wheel speed, with deadband compensation. Zero intent maps to zero; any
+// other share s maps to sign(s) * (min + (max - min) * |s|), so the smallest nonzero command
+// starts at the provisioned minimum and the provisioned wheel speed reaches the approved
+// bound. With min = 0 this is the plain linear map. The result never exceeds the bound in
+// magnitude, whatever the input.
 [[nodiscard]] inline double outputFractionFor(double wheelSpeedMetresPerSecond, const DriveProfile& profile) noexcept
 {
     const double share = std::clamp(wheelSpeedMetresPerSecond / profile.maxWheelSpeedMetresPerSecond, -1.0, 1.0);
-    return share * profile.maxOutputFraction;
+    const double magnitude = std::abs(share);
+    if (magnitude <= kZeroIntentShare) return 0.0;
+    const double output =
+        profile.minOutputFraction + (profile.maxOutputFraction - profile.minOutputFraction) * magnitude;
+    return std::copysign(output, share);
 }
 
 // Quantization with exact final enforcement: the result is within the profile's duty

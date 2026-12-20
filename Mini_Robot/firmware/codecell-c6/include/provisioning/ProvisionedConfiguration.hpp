@@ -18,7 +18,8 @@
 
 namespace codecell::provisioning {
 
-// The record stores the output bound in DriveCell percent; the drive uses a fraction.
+// The record stores the output bound and the deadband minimum in DriveCell percent; the
+// drive uses fractions.
 [[nodiscard]] constexpr drive::DriveProfile driveProfileFor(const ValidatedRobotConfig& config) noexcept
 {
     drive::DriveProfile profile{};
@@ -26,6 +27,8 @@ namespace codecell::provisioning {
     profile.maxWheelSpeedMetresPerSecond = config.maxWheelSpeedMetresPerSecond();
     profile.maxOutputFraction =
         static_cast<double>(config.maxDriveOutputPercent()) / static_cast<double>(kDriveOutputPercentFullScale);
+    profile.minOutputFraction =
+        static_cast<double>(config.minDriveOutputPercent()) / static_cast<double>(kDriveOutputPercentFullScale);
     profile.maxLinearMetresPerSecond = config.maxLinearMetresPerSecond();
     profile.maxAngularRadiansPerSecond = config.maxAngularRadiansPerSecond();
     profile.leftReversed = config.leftWheelReversed();

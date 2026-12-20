@@ -54,6 +54,9 @@ struct DriveProfile {
     double trackWidthMetres{0.0};              // Wheel-centre distance.
     double maxWheelSpeedMetresPerSecond{0.0};  // Wheel surface speed intent mapped to maxOutputFraction.
     double maxOutputFraction{0.0};             // Approved per-motor |output| bound at the write, (0, 1].
+    // Deadband compensation: |output| of the smallest nonzero wheel command, [0, maxOutputFraction).
+    // Zero keeps the plain linear map.
+    double minOutputFraction{0.0};
     double maxLinearMetresPerSecond{0.0};      // Body command acceptance bound (advertised maxLinear).
     double maxAngularRadiansPerSecond{0.0};    // Body command acceptance bound (advertised maxAngular).
     bool leftReversed{false};                  // Wiring correction: positive wheel intent drives M- high.
@@ -66,6 +69,7 @@ enum class DriveProfileError : std::uint8_t {
     TrackWidthNotPositive,
     WheelSpeedNotPositive,
     OutputBoundOutOfRange,       // Must be within (0, 1] and at least one duty count.
+    MinOutputOutOfRange,         // Must be within [0, maxOutputFraction).
     LinearLimitOutOfRange,       // Must be within (0, maxWheelSpeed]: straight motion.
     AngularLimitOutOfRange,      // Must be within (0, 2 maxWheelSpeed / track]: rotation on the spot.
 };
@@ -78,6 +82,7 @@ enum class DriveProfileError : std::uint8_t {
     case DriveProfileError::TrackWidthNotPositive: return "TrackWidthNotPositive";
     case DriveProfileError::WheelSpeedNotPositive: return "WheelSpeedNotPositive";
     case DriveProfileError::OutputBoundOutOfRange: return "OutputBoundOutOfRange";
+    case DriveProfileError::MinOutputOutOfRange: return "MinOutputOutOfRange";
     case DriveProfileError::LinearLimitOutOfRange: return "LinearLimitOutOfRange";
     case DriveProfileError::AngularLimitOutOfRange: return "AngularLimitOutOfRange";
     }
@@ -100,14 +105,16 @@ enum class DriveProfileError : std::uint8_t {
 [[nodiscard]] constexpr DriveProfileError validate(const DriveProfile& profile) noexcept
 {
     for (const double value : {profile.trackWidthMetres, profile.maxWheelSpeedMetresPerSecond,
-                               profile.maxOutputFraction, profile.maxLinearMetresPerSecond,
-                               profile.maxAngularRadiansPerSecond}) {
+                               profile.maxOutputFraction, profile.minOutputFraction,
+                               profile.maxLinearMetresPerSecond, profile.maxAngularRadiansPerSecond}) {
         if (!isFiniteValue(value)) return DriveProfileError::NonFinite;
     }
     if (profile.trackWidthMetres <= 0.0) return DriveProfileError::TrackWidthNotPositive;
     if (profile.maxWheelSpeedMetresPerSecond <= 0.0) return DriveProfileError::WheelSpeedNotPositive;
     if (profile.maxOutputFraction <= 0.0 || profile.maxOutputFraction > 1.0 || dutyBoundCounts(profile) < 1)
         return DriveProfileError::OutputBoundOutOfRange;
+    if (profile.minOutputFraction < 0.0 || profile.minOutputFraction >= profile.maxOutputFraction)
+        return DriveProfileError::MinOutputOutOfRange;
     const double wheelLimit = profile.maxWheelSpeedMetresPerSecond * (1.0 + kLimitRelativeTolerance);
     if (profile.maxLinearMetresPerSecond <= 0.0 || profile.maxLinearMetresPerSecond > wheelLimit)
         return DriveProfileError::LinearLimitOutOfRange;

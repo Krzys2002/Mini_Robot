@@ -27,6 +27,9 @@ constexpr int kFullScaleSteps =
     static_cast<int>(kNormalFullScaleRampTime / kPeriod);  // 10 steps.
 constexpr int kStopSteps = static_cast<int>(kStopFullScaleRampTime / kPeriod);
 
+// Deadband compensation test value only, not a measured motor threshold.
+constexpr double kTestMinimum = 0.25;
+
 std::int16_t left(const MotorDuty& duty) { return kLeftWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
 std::int16_t right(const MotorDuty& duty) { return kRightWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
 
@@ -207,3 +210,29 @@ TEST(BoundedDriveOutputTest, RefusedMotorWriteIsReported)
     EXPECT_FALSE(rig.command({0.1, 0.0}));
     EXPECT_EQ(rig.ramp(), StopRampStep::Refused);
 }
+
+TEST(BoundedDriveOutputTest, DeadbandMinimumIsTheFirstStepAndTheBoundStillHolds)
+{
+    auto profile = kProfile;
+    profile.minOutputFraction = kTestMinimum;
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({0.15, 0.0}, now));
+    // The rate limiter still allows one step of intent, but that step now starts at the minimum.
+    const auto first = static_cast<int>(
+        std::lround((kTestMinimum + (0.4 - kTestMinimum) * (kStepSpeed / 0.2)) * kDutyFullScale));
+    EXPECT_EQ(left(*motors.lastWrite()), first);
+    EXPECT_EQ(right(*motors.lastWrite()), -first);
+    for (double v = -1.0; v <= 1.0; v += 0.01) {
+        for (double w = -10.0; w <= 10.0; w += 0.5) {
+            now += Instant{kPeriod};
+            ASSERT_TRUE(drive.command({v, w}, now));
+            EXPECT_LE(std::abs(motors.lastWrite()->m1), dutyBoundCounts(profile));
+            EXPECT_LE(std::abs(motors.lastWrite()->m2), dutyBoundCounts(profile));
+        }
+    }
+}
+
