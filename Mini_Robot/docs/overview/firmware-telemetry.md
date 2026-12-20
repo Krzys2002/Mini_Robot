@@ -204,8 +204,9 @@ reference-meter evidence the [hardware record](../testing/codecell-c6-hardware-1
 for. The operator reports that the published voltage matched a multimeter at the battery
 leads (2026-12-16, [#309 record](../testing/firmware-functions-309-record.md)), but the paired
 values and meter uncertainty were not recorded; the `batteryLow` transition is not checked
-and the pack's protection is unresolved. The production build (`tools/build-production.sh`)
-ships this image.
+and the pack's protection is unresolved. By operator decision the production build
+(`tools/build-production.sh`) builds this image; `--standard-firmware` selects the
+battery-unknown default image. The decision does not change the provisional status.
 `batteryLow` is informational: neither the firmware nor the desktop acts on it, and the
 firmware has no low-battery protection. With USB connected the battery node reads the USB
 rail (about 4.42 V on the bench), above the plausible range, so the image reports `unknown`
