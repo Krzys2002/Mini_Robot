@@ -192,7 +192,7 @@ values** restores startup values for the selected tab.
 | Bearing gain | Turn response to bearing error during point approaches and in-place path turns |
 | Final heading gain | Turn response during final heading alignment for a point goal |
 | Turn-in-place angle | Bearing error in degrees above which the robot rotates with zero forward speed |
-| Distance tolerance | Arrival radius in millimetres. If it reaches the configured exit radius, the exit radius becomes twice the arrival radius for that run. |
+| Distance tolerance | Arrival radius in millimetres. The panel accepts up to 100 mm (or the launch value if larger). Exit radius scales with the startup ratio, normally 2× tolerance. With bench compensation the default reverse-approach radius is twice that exit radius; an explicit reverse radius stays fixed. |
 | Angle tolerance | Heading tolerance in degrees for final target alignment. Paths finish on position alone. |
 | Path lookahead | Distance ahead on the sketch used to steer |
 | Forward and turn speed caps | Additional visual-control limits bounded by the launch and advertised limits. Blank uses those limits. |

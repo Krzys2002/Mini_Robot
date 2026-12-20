@@ -13,6 +13,20 @@
 
 namespace micro_robot {
 namespace {
+// Operator edits cover the near-goal region of a tabletop robot. Retain larger
+// launch settings as the upper bound when a deployment explicitly supplies one.
+constexpr double MaximumPanelToleranceMeters = .1;
+
+GoalPointControllerConfig withDistanceTolerance(GoalPointControllerConfig goal, double meters)
+{
+    if (meters == goal.positionTolerance.value) return goal;
+    // A zero exit radius selects the controller's default ratio. Otherwise
+    // retain the hysteresis ratio established by the launch configuration.
+    goal.positionExitTolerance.value *= meters / goal.positionTolerance.value;
+    goal.positionTolerance = Meters{meters};
+    return goal;
+}
+
 QString operationalStateLabel(ControlOperationalState state)
 {
     switch (state) {
@@ -434,8 +448,15 @@ QString LiveVisualController::applyTuning(const VisualControllerTuning& tuning, 
     if (const auto minimum = tuning.benchAngularMinimumRadiansPerSecond; minimum && *minimum != 0.0 && !positive(*minimum))
         return QStringLiteral("Enter zero or a positive, finite minimum in-place turn speed.");
 
-    if (!positive(tuning.distanceToleranceMeters) || !std::isfinite(4.0 * tuning.distanceToleranceMeters))
-        return QStringLiteral("Enter a positive, finite distance tolerance.");
+    const double maximumTolerance = std::max(MaximumPanelToleranceMeters, settings_.goal.positionTolerance.value);
+    if (!positive(tuning.distanceToleranceMeters) || tuning.distanceToleranceMeters > maximumTolerance)
+        return QStringLiteral("Distance tolerance must be greater than zero and at most %1 mm.")
+            .arg(maximumTolerance * 1000.);
+    try {
+        (void)GoalPointController{withDistanceTolerance(settings_.goal, tuning.distanceToleranceMeters)};
+    } catch (const std::invalid_argument&) {
+        return QStringLiteral("Distance tolerance is incompatible with the configured exit radius.");
+    }
     if (!positive(tuning.angleToleranceRadians) || tuning.angleToleranceRadians > std::numbers::pi)
         return QStringLiteral("Angle tolerance must be greater than zero and at most 180°.");
     (mode == VisualControlMode::Target ? targetTuning_ : pathTuning_) = tuning;
@@ -468,11 +489,8 @@ void LiveVisualController::prepareControllerForRun(const VisualControllerTuning&
     else
         loopConfig.inPlaceAngularMinimumRadiansPerSecond.reset();
 
-    auto goal = settings_.goal;
-    goal.positionTolerance = Meters{tuning.distanceToleranceMeters};
+    auto goal = withDistanceTolerance(settings_.goal, tuning.distanceToleranceMeters);
     goal.headingTolerance = Radians{tuning.angleToleranceRadians};
-    if (goal.positionExitTolerance.value <= goal.positionTolerance.value)
-        goal.positionExitTolerance = Meters{2.0 * goal.positionTolerance.value};
     goal.positionGainPerSecond = tuning.positionGainPerSecond;
     goal.bearingGainPerSecond = tuning.bearingGainPerSecond;
     goal.finalHeadingGainPerSecond = tuning.finalHeadingGainPerSecond;

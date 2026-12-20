@@ -84,10 +84,10 @@ public:
     [[nodiscard]] bool canAcknowledgeControllerFault() const;
     [[nodiscard]] QString description() const { return description_; }
     [[nodiscard]] QString commandDescription() const;
-    [[nodiscard]] const VisualControllerTuning& tuning(VisualControlMode mode = VisualControlMode::Target) const
+    [[nodiscard]] const VisualControllerTuning& tuning(VisualControlMode mode) const
     { return mode == VisualControlMode::Target ? targetTuning_ : pathTuning_; }
     // Apply for the next explicit run. A nonempty error leaves the settings unchanged.
-    [[nodiscard]] QString applyTuning(const VisualControllerTuning& tuning, VisualControlMode mode = VisualControlMode::Target);
+    [[nodiscard]] QString applyTuning(const VisualControllerTuning& tuning, VisualControlMode mode);
     [[nodiscard]] std::optional<ControlCycle> lastCycle() const;
     [[nodiscard]] QString workspaceCalibrationRevision() const;
     [[nodiscard]] QString imageSource() const { return source_; }
