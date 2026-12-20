@@ -49,7 +49,7 @@ QWidget* createTuningEditor(LiveVisualController& control, VisualControlMode mod
     const auto addField = [&](const QString& name, const QString& label, const QString& unit,
                               const QString& help, std::optional<double> value) {
         auto* edit = new QLineEdit(editor);
-        edit->setObjectName(path && name != "visualPathLookahead" ? name + "Path" : name);
+        edit->setObjectName(path ? name + "Path" : name);
         edit->setAlignment(Qt::AlignRight);
         edit->setMaximumWidth(edit->fontMetrics().horizontalAdvance(QStringLiteral("000.000000000000")) + 16);
         edit->setToolTip(help);
@@ -86,7 +86,7 @@ QWidget* createTuningEditor(LiveVisualController& control, VisualControlMode mod
     auto* turnAngle = addField("visualTurnInPlaceAngle", "Turn-in-place angle", "°",
         "Bearing error at which the robot stops driving forward and turns in place.",
         startup.turnInPlaceRadians / RadiansPerDegree);
-    auto* lookahead = !path ? nullptr : addField("visualPathLookahead", "Path lookahead", "m",
+    auto* lookahead = !path ? nullptr : addField("visualLookahead", "Path lookahead", "m",
         "Distance ahead on the sketch used to steer. Short drawings can use less.", startup.pathLookaheadMeters);
     auto* distanceTolerance = addField("visualDistanceTolerance", "Distance tolerance", "mm",
         "Position error accepted at the destination.", startup.distanceToleranceMeters * 1000.);

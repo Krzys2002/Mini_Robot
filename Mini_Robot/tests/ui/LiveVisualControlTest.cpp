@@ -976,9 +976,9 @@ TEST_F(LiveVisualControlTest, TuningPanelAppliesGainsAndCapsToTheNextRun)
     const double originalTurn = visual.lastCycle()->bounded->angularRadiansPerSecond;
     EXPECT_FALSE(bearing->isEnabled());
     EXPECT_FALSE(apply->isEnabled());
-    auto draft = visual.tuning();
+    auto draft = visual.tuning(VisualControlMode::Target);
     draft.bearingGainPerSecond = 1.5;
-    EXPECT_FALSE(visual.applyTuning(draft).isEmpty());
+    EXPECT_FALSE(visual.applyTuning(draft, VisualControlMode::Target).isEmpty());
     visual.pause();
     ASSERT_TRUE(bearing->isEnabled());
 
@@ -986,7 +986,7 @@ TEST_F(LiveVisualControlTest, TuningPanelAppliesGainsAndCapsToTheNextRun)
     bearing->setText("0.5");
     apply->click();
     EXPECT_TRUE(feedback->text().contains("greater than forward gain"));
-    EXPECT_DOUBLE_EQ(visual.tuning().bearingGainPerSecond, 3.0);
+    EXPECT_DOUBLE_EQ(visual.tuning(VisualControlMode::Target).bearingGainPerSecond, 3.0);
     bearing->setText("1.5");
     cap->setText("0.3");
     apply->click();
@@ -1025,12 +1025,19 @@ TEST_F(LiveVisualControlTest, TargetToleranceControlsArrivalAndPathTuningIsIndep
     pathDistance->setText("8");
     pathApply->click();
     EXPECT_DOUBLE_EQ(visual.tuning(VisualControlMode::Path).distanceToleranceMeters, .008);
-    const auto initial = visual.tuning();
+    const auto initial = visual.tuning(VisualControlMode::Target);
     distance->setText("25");
     angle->setText("181");
     apply->click();
-    EXPECT_EQ(visual.tuning().distanceToleranceMeters, initial.distanceToleranceMeters);
+    EXPECT_EQ(visual.tuning(VisualControlMode::Target).distanceToleranceMeters, initial.distanceToleranceMeters);
+    const auto* feedback = panel.findChild<QLabel*>("visualTuningStatus");
+    ASSERT_NE(feedback, nullptr);
+    EXPECT_TRUE(feedback->text().contains("180°"));
     angle->setText("15");
+    distance->setText("101");
+    apply->click();
+    EXPECT_TRUE(feedback->text().contains("100 mm"));
+    distance->setText("25");
     apply->click();
     ASSERT_TRUE(visual.setTarget(.020, 0, .20));
     ASSERT_TRUE(visual.start());
@@ -1096,7 +1103,7 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     ASSERT_NE(cancel, nullptr);
     auto* start = panel.findChild<QPushButton*>("startVisualControl");
     auto* tuning = panel.findChild<QToolButton*>("visualTuningToggle");
-    auto* lookahead = panel.findChild<QLineEdit*>("visualPathLookahead");
+    auto* lookahead = panel.findChild<QLineEdit*>("visualLookaheadPath");
     auto* apply = panel.findChild<QPushButton*>("applyVisualTuningPath");
     ASSERT_TRUE(overlay && follow && pause && start && tuning && lookahead && apply);
     tuning->click();
@@ -1105,9 +1112,15 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     modes->setCurrentIndex(1);
     auto* pathCap = panel.findChild<QLineEdit*>("visualLinearCapPath");
     ASSERT_NE(pathCap, nullptr);
+    auto* pathDistance = panel.findChild<QLineEdit*>("visualDistanceTolerancePath");
+    ASSERT_NE(pathDistance, nullptr);
+    pathDistance->setText("20");
     pathCap->setText("0.015");
     lookahead->setText("0.03");
     apply->click();
+    auto target = visual.tuning(VisualControlMode::Target);
+    target.distanceToleranceMeters = .002;
+    ASSERT_TRUE(visual.applyTuning(target, VisualControlMode::Target).isEmpty());
     tuning->click();
     panel.presentPreview("camera-a", debugPreview(PixelFormat::Gray8,
         profile.intrinsics.width, profile.intrinsics.height, now));
@@ -1187,7 +1200,7 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     EXPECT_NEAR(std::hypot(visual.pathAimPoint()->x.value - .10, visual.pathAimPoint()->y.value - .05), .03, 1e-5);
     for (int step = 0; step < 25 && visual.running(); ++step) {
         now += 50ms;
-        sample(.25, .12, 1.2);
+        sample(.235, .12, 1.2); // 15 mm from the endpoint, inside only the path tolerance.
     }
     EXPECT_FALSE(visual.running());
     EXPECT_TRUE(visual.description().contains("Path complete"));
@@ -1572,9 +1585,9 @@ TEST_F(LiveVisualControlTest, ControllerFaultNeedsExplicitAcknowledgementBeforeR
     visual.refresh();
     EXPECT_FALSE(visual.running());
     EXPECT_EQ(visual.operationalState(), ControlOperationalState::Fault);
-    auto tuning = visual.tuning();
+    auto tuning = visual.tuning(VisualControlMode::Target);
     tuning.maximumAngularRadiansPerSecond = .2;
-    EXPECT_TRUE(visual.applyTuning(tuning).isEmpty());
+    EXPECT_TRUE(visual.applyTuning(tuning, VisualControlMode::Target).isEmpty());
     EXPECT_FALSE(visual.start());
     EXPECT_FALSE(panel.findChild<QPushButton*>("startVisualControl")->isEnabled());
     EXPECT_FALSE(acknowledge->isEnabled());
@@ -1632,6 +1645,9 @@ TEST_F(LiveVisualControlTest, ExperimentRunExportsReconstructableJsonLinesAndCon
             metadata->status = MetricObservationStatus::Valid;
             metadata->measurements.push_back({RobotId{1}, {}, now, 1, 20, {}});
             recorded.receiveMeasurements(metadata);
+            auto tuned = recorded.tuning(VisualControlMode::Target);
+            tuned.distanceToleranceMeters = .002;
+            ASSERT_TRUE(recorded.applyTuning(tuned, VisualControlMode::Target).isEmpty());
             ASSERT_TRUE(recorded.setTarget(1, 0, 0));
             ASSERT_TRUE(recorded.start());
             recorded.refresh();
@@ -1651,7 +1667,7 @@ TEST_F(LiveVisualControlTest, ExperimentRunExportsReconstructableJsonLinesAndCon
     EXPECT_EQ(header["schema_version"].toInt(), 1);
     EXPECT_EQ(header["coordinate_units"].toString(), QStringLiteral("metres; radians"));
     EXPECT_EQ(header["position_gain_per_s"].toDouble(), simulationVisualSettings().goal.positionGainPerSecond);
-    EXPECT_EQ(header["position_exit_tolerance_m"].toDouble(), simulationVisualSettings().goal.positionExitTolerance.value);
+    EXPECT_DOUBLE_EQ(header["position_exit_tolerance_m"].toDouble(), .004);
     EXPECT_EQ(header["target_x_m"].toDouble(), 1.0);
     const auto sample = QJsonDocument::fromJson(lines[1]).object();
     EXPECT_EQ(sample["type"].toString(), QStringLiteral("sample"));
