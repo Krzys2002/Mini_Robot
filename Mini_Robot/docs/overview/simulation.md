@@ -173,3 +173,26 @@ int main()
     assert(transport.connectionState(id) == ConnectionState::Disconnected);
 }
 ```
+
+## Headless path-following simulation
+
+From the repository root, build and run the simulator with the core preset.
+
+```sh
+cmake --preset core
+cmake --build --preset core --target path_simulation
+build/core/Mini_Robot/src/path_simulation --robots 5 > trajectories.csv
+```
+
+The default run has one robot. Select 1–256 robots with `--robots`. Each robot
+follows its own four-waypoint path in a separate lane. Adjacent lanes bend in
+opposite directions. Each production path tracker receives its robot's ideal
+pose every 20 ms of simulated time. The plant integrates the requested body
+velocity with the no-slip unicycle model. The CSV records each pose and the
+command for the following interval, keyed by simulation time and robot ID.
+
+A successful run ends when every robot arrives within 5 mm of its endpoint
+with zero commanded linear and angular velocity. A stall or 60-second timeout
+returns a failure status. This scenario exercises controller behavior with ideal
+feedback. Transport, sensing errors, robot interactions and collision avoidance
+are outside its scope.

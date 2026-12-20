@@ -465,3 +465,7 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     )
     micro_robot_target_defaults(micro_robot_desktop)
 endif()
+
+add_executable(path_simulation simulation/PathSimulationMain.cpp)
+target_link_libraries(path_simulation PRIVATE micro_robot_control_loop micro_robot_control)
+micro_robot_target_defaults(path_simulation)
