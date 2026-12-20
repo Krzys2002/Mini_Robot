@@ -12,7 +12,10 @@
 //   shutdown also power the drive stage down (IDriveOutput::powerDown, #162);
 // - normal stop (Stop, expiry, session end or replacement, a refused snapshot): the gate records the
 //   stop decision and each later control step can only move the commanded output toward
-//   zero (IDriveOutput::rampToStop); at zero it disables. The supervisor faults and
+//   zero (IDriveOutput::rampToStop); at zero it rests. Rest is the disable, unless the profile
+//   brakes at rest (drive::ZeroOutput::Brake) and the runtime is ready and neither E-stopped
+//   nor faulted: then the bridges brake (IDriveOutput::brakeAtRest). The immediate paths above
+//   never brake. The supervisor faults and
 //   disables if the output is not at zero within kStopEnforcementLimit of the decision,
 //   and a stalled control task faults as before (B7). No ramp step ever uses an old
 //   setpoint, and an immediate disable during a ramp ends it at once.
@@ -37,6 +40,7 @@ struct RuntimeStatus {
     bool outputEnabled{false};   // The drive is enabled: a permitted command or a stop ramp, not a disable.
     bool maintenance{false};     // Motion refused until reset (#159).
     bool stopRamp{false};        // A normal stop ramp is in progress (#160).
+    bool braking{false};         // At normal rest with the bridges braking (profile ZeroOutput::Brake).
     bool sessionReady{false};    // A session is open (#162); Velocity needs its token.
     bool commandExpired{false};  // v1 telemetry flag (#162): the watchdog ended motion.
 };
@@ -64,7 +68,9 @@ public:
     // profile to the drive adapter. False means the adapter refused it.
     [[nodiscard]] bool configureDrive(const drive::DriveProfile& profile, milliseconds controlPeriod) noexcept
     {
-        return drive_.configure(profile, controlPeriod);
+        if (!drive_.configure(profile, controlPeriod)) return false;
+        brakeAtRest_ = profile.zeroOutput == drive::ZeroOutput::Brake;
+        return true;
     }
 
     void markReady(Instant now) noexcept
@@ -173,6 +179,7 @@ public:
         lastControlUpdate_ = now;
         if (snapshot && safety_.permits(snapshot->generation, now)) {
             stopping_ = false;
+            braking_ = false;
             if (drive_.command(snapshot->velocity, now)) {
                 outputEnabled_ = true;
                 return;
@@ -216,16 +223,16 @@ public:
         CriticalSectionGuard guard(section_);
         return {safety_.state(),        safety_.fault(),        safety_.ready(),
                 outputEnabled_,         safety_.maintenance(),  stopping_,
-                safety_.sessionReady(), safety_.commandExpired()};
+                braking_,               safety_.sessionReady(), safety_.commandExpired()};
     }
 
 private:
-    // Normal stop decision. A drive that is off simply stays off (immediate disable); an
-    // enabled one starts the ramp, keeping the earliest decision time when one runs.
+    // Normal stop decision. A drive that is off simply stays at rest; an enabled one starts
+    // the ramp, keeping the earliest decision time when one runs.
     void beginStopLocked(Instant now) noexcept
     {
         if (!outputEnabled_) {
-            disableLocked();
+            restLocked();
             return;
         }
         if (stopping_) return;
@@ -237,10 +244,34 @@ private:
     {
         switch (drive_.rampToStop(now)) {
         case StopRampStep::Ramping: return;
-        case StopRampStep::AtRest: disableLocked(); return;
+        case StopRampStep::AtRest: restLocked(); return;
         case StopRampStep::Refused: faultLocked(FaultCode::DriveWriteFailed); return;
         }
         faultLocked(FaultCode::DriveWriteFailed);  // Unknown step result: fail safe.
+    }
+
+    // Braking at rest only while normal operation is possible: ready (so configured, not in
+    // maintenance or shut down) and neither E-stopped nor faulted. A latched E-stop therefore
+    // keeps coasting on every control step, and boot coasts until the runtime is ready.
+    [[nodiscard]] bool restMayBrakeLocked() const noexcept
+    {
+        return brakeAtRest_ && safety_.ready() && safety_.state() != MotionState::EmergencyStop
+            && safety_.state() != MotionState::Fault;
+    }
+
+    // Normal rest: brake when the profile asks for it and it is allowed, otherwise the
+    // immediate disable. A refused brake write is a drive write failure: fault, disable and
+    // power down, as for any refused write.
+    void restLocked() noexcept
+    {
+        if (!restMayBrakeLocked()) {
+            disableLocked();
+            return;
+        }
+        outputEnabled_ = false;
+        stopping_ = false;
+        braking_ = drive_.brakeAtRest();
+        if (!braking_) faultLocked(FaultCode::DriveWriteFailed);
     }
 
     // Immediate disable: no ramp, ends any running stop ramp. An unconfirmed disable is a
@@ -249,6 +280,7 @@ private:
     {
         outputEnabled_ = false;
         stopping_ = false;
+        braking_ = false;
         if (drive_.disable()) return true;
         safety_.enterFault(FaultCode::DriveDisableFailed);
         drive_.powerDown();
@@ -272,5 +304,7 @@ private:
     Instant stopDecision_{};
     bool outputEnabled_{false};
     bool stopping_{false};
+    bool braking_{false};
+    bool brakeAtRest_{false};  // From the configured profile; fixed after start-up.
 };
 } // namespace codecell::runtime

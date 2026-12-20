@@ -83,7 +83,7 @@ struct RuntimeReport {
 {
     using runtime::Counter;
     const auto& s = r.status;
-    const char* output = s.stopRamp ? "stop_ramp" : (s.outputEnabled ? "enabled" : "disabled");
+    const char* output = s.stopRamp ? "stop_ramp" : (s.outputEnabled ? "enabled" : (s.braking ? "braked" : "disabled"));
     ReportLine line;
     appendf(line, "RUNTIME uptime_ms=%lu start=%s ready=%d state=%s output=%s duty_m1=%d duty_m2=%d fault=%s ",
             ul(r.uptimeMilliseconds), r.running ? "running" : "faulted", s.ready ? 1 : 0, runtime::toString(s.state),

@@ -473,8 +473,8 @@ bool changed(const ble::LinkStatus& a, const ble::LinkStatus& b)
 bool changed(const runtime::RuntimeStatus& a, const runtime::RuntimeStatus& b)
 {
     return a.state != b.state || a.fault != b.fault || a.ready != b.ready || a.outputEnabled != b.outputEnabled
-        || a.maintenance != b.maintenance || a.stopRamp != b.stopRamp || a.sessionReady != b.sessionReady
-        || a.commandExpired != b.commandExpired;
+        || a.maintenance != b.maintenance || a.stopRamp != b.stopRamp || a.braking != b.braking
+        || a.sessionReady != b.sessionReady || a.commandExpired != b.commandExpired;
 }
 
 // Fixed-size, non-blocking line reader; an overlong line is discarded whole.

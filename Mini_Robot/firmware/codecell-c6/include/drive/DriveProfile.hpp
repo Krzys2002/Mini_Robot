@@ -46,6 +46,14 @@ static_assert(kStopFullScaleRampTime <= timing::kStopRampMax, "B6: the stop ramp
 static_assert(kNormalFullScaleRampTime >= kStopFullScaleRampTime,
               "normal deceleration must never be faster than the stop ramp");
 
+// What a channel does while its duty is zero during normal rest: idle, the end of a stop
+// ramp, or a wheel commanded to zero while the other moves. The immediate disable (E-stop,
+// faults, maintenance, shutdown, boot) always coasts, whatever this says (IMotorDriver::coast).
+enum class ZeroOutput : std::uint8_t {
+    Coast,  // Both inputs low: outputs high-impedance, the wheel turns freely.
+    Brake,  // Both inputs high: the bridge shorts the motor through its low side.
+};
+
 // Relative tolerance for the reachability checks. The record (#159) checks the same
 // rules exactly in integers; its SI conversion may differ from them by rounding only.
 inline constexpr double kLimitRelativeTolerance = 1e-9;
@@ -57,6 +65,7 @@ struct DriveProfile {
     // Deadband compensation: |output| of the smallest nonzero wheel command, [0, maxOutputFraction).
     // Zero keeps the plain linear map.
     double minOutputFraction{0.0};
+    ZeroOutput zeroOutput{ZeroOutput::Coast};  // Zero duty at normal rest.
     double maxLinearMetresPerSecond{0.0};      // Body command acceptance bound (advertised maxLinear).
     double maxAngularRadiansPerSecond{0.0};    // Body command acceptance bound (advertised maxAngular).
     bool leftReversed{false};                  // Wiring correction: positive wheel intent drives M- high.
@@ -72,6 +81,7 @@ enum class DriveProfileError : std::uint8_t {
     MinOutputOutOfRange,         // Must be within [0, maxOutputFraction).
     LinearLimitOutOfRange,       // Must be within (0, maxWheelSpeed]: straight motion.
     AngularLimitOutOfRange,      // Must be within (0, 2 maxWheelSpeed / track]: rotation on the spot.
+    ZeroOutputUnknown,           // Not a ZeroOutput value.
 };
 
 [[nodiscard]] constexpr const char* toString(DriveProfileError error) noexcept
@@ -85,6 +95,7 @@ enum class DriveProfileError : std::uint8_t {
     case DriveProfileError::MinOutputOutOfRange: return "MinOutputOutOfRange";
     case DriveProfileError::LinearLimitOutOfRange: return "LinearLimitOutOfRange";
     case DriveProfileError::AngularLimitOutOfRange: return "AngularLimitOutOfRange";
+    case DriveProfileError::ZeroOutputUnknown: return "ZeroOutputUnknown";
     }
     return "Unknown";
 }
@@ -115,6 +126,8 @@ enum class DriveProfileError : std::uint8_t {
         return DriveProfileError::OutputBoundOutOfRange;
     if (profile.minOutputFraction < 0.0 || profile.minOutputFraction >= profile.maxOutputFraction)
         return DriveProfileError::MinOutputOutOfRange;
+    if (profile.zeroOutput != ZeroOutput::Coast && profile.zeroOutput != ZeroOutput::Brake)
+        return DriveProfileError::ZeroOutputUnknown;
     const double wheelLimit = profile.maxWheelSpeedMetresPerSecond * (1.0 + kLimitRelativeTolerance);
     if (profile.maxLinearMetresPerSecond <= 0.0 || profile.maxLinearMetresPerSecond > wheelLimit)
         return DriveProfileError::LinearLimitOutOfRange;

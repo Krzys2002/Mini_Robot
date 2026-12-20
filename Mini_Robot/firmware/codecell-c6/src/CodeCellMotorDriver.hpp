@@ -14,7 +14,16 @@
 //   BNO085 and VCNL4040 sensors.
 // DRV8837 IN/IN control: IN1 = IN2 = 0 coasts (outputs high-impedance), IN1 PWM with IN2 = 0
 // drives OUT1 (M+) high, IN2 PWM with IN1 = 0 drives OUT2 (M-) high, and IN1 = IN2 = 1
-// brakes. This adapter never brakes: zero and disable both coast.
+// brakes (both outputs low). coast() and a zero duty with ZeroOutput::Coast coast; a zero
+// duty with ZeroOutput::Brake brakes, which the drive writes only at normal rest with a
+// braking profile. The PWM off-phase of a driven channel always coasts.
+//
+// Transitions are ordered so that no intermediate input pair drives against the motion:
+// into a direction the opposite input is lowered first, and into brake the driving input is
+// raised first. Each write applies from the next PWM period, so an intermediate pair lasts
+// at most one period (50 us). From coast into brake, or from brake into coast, one
+// intermediate pair can drive one way for at most that period; this is source analysis,
+// not a measurement (#238).
 //
 // These are source facts, not measurements: pin levels during reset/boot, coasting,
 // output timing and the polarity of the installed motors are physical checks (#238).
@@ -48,6 +57,9 @@ inline constexpr std::uint8_t kBridgeWakePin = 18;
 inline constexpr std::uint32_t kPwmFrequencyHz = 20000;
 inline constexpr std::uint8_t kPwmResolutionBits = 8;
 static_assert((1 << kPwmResolutionBits) - 1 == drive::kDutyFullScale, "duty counts must match the LEDC resolution");
+// A held-high input for braking. Arduino-ESP32 3.x ledcWrite() turns the all-ones duty into
+// the full-on value (esp32-hal-ledc.c), so the input stays high for the whole period.
+inline constexpr std::uint32_t kInputHighDuty = drive::kDutyFullScale;
 
 class CodeCellMotorDriver final : public drive::IMotorDriver {
 public:
@@ -79,14 +91,15 @@ public:
         if (!attached_) return false;
         bool ok = true;
         for (const auto pin : kInputPins) ok = ledcWrite(pin, 0) && ok;
+        channels_.fill(ChannelState::Coast);
         return ok;
     }
 
     [[nodiscard]] bool write(const drive::MotorDuty& duty) noexcept override
     {
         if (!attached_) return false;
-        const bool m1 = writeChannel(kM1In1Pin, kM1In2Pin, duty.m1);
-        const bool m2 = writeChannel(kM2In1Pin, kM2In2Pin, duty.m2);
+        const bool m1 = writeChannel(channels_[0], kM1In1Pin, kM1In2Pin, duty.m1, duty.zero);
+        const bool m2 = writeChannel(channels_[1], kM2In1Pin, kM2In2Pin, duty.m2, duty.zero);
         return m1 && m2;
     }
 
@@ -99,17 +112,39 @@ public:
     static void IRAM_ATTR sleepBridgesFromIsr() noexcept { gpio_ll_set_level(&GPIO, kBridgeWakePin, 0); }
 
 private:
-    // The input that must be low is written first, so both inputs are never high together.
-    [[nodiscard]] static bool writeChannel(std::uint8_t in1, std::uint8_t in2, std::int16_t duty) noexcept
+    // Last input pair written per channel, for the transition order (see the header).
+    enum class ChannelState : std::uint8_t { Coast, Forward, Reverse, Brake };
+
+    // Into a direction the input that must be low is written first; into brake the input that
+    // was driving is raised first. State is updated only when both writes succeeded.
+    [[nodiscard]] static bool writeChannel(ChannelState& state, std::uint8_t in1, std::uint8_t in2,
+                                           std::int16_t duty, drive::ZeroOutput zero) noexcept
     {
         const int magnitude = std::abs(static_cast<int>(duty));
         if (magnitude > drive::kDutyFullScale) return false;
         const auto counts = static_cast<std::uint32_t>(magnitude);
-        if (duty >= 0) return ledcWrite(in2, 0) && ledcWrite(in1, counts);
-        return ledcWrite(in1, 0) && ledcWrite(in2, counts);
+        bool ok = false;
+        ChannelState next = ChannelState::Coast;
+        if (duty > 0) {
+            ok = ledcWrite(in2, 0) && ledcWrite(in1, counts);
+            next = ChannelState::Forward;
+        } else if (duty < 0) {
+            ok = ledcWrite(in1, 0) && ledcWrite(in2, counts);
+            next = ChannelState::Reverse;
+        } else if (zero == drive::ZeroOutput::Brake) {
+            ok = state == ChannelState::Reverse ? ledcWrite(in2, kInputHighDuty) && ledcWrite(in1, kInputHighDuty)
+                                                : ledcWrite(in1, kInputHighDuty) && ledcWrite(in2, kInputHighDuty);
+            next = ChannelState::Brake;
+        } else {
+            ok = state == ChannelState::Reverse ? ledcWrite(in2, 0) && ledcWrite(in1, 0)
+                                                : ledcWrite(in1, 0) && ledcWrite(in2, 0);
+        }
+        if (ok) state = next;
+        return ok;
     }
 
     static constexpr std::array<std::uint8_t, 4> kInputPins{kM1In1Pin, kM1In2Pin, kM2In1Pin, kM2In2Pin};
+    std::array<ChannelState, 2> channels_{ChannelState::Coast, ChannelState::Coast};  // M1, M2.
     bool attached_{false};
 };
 } // namespace codecell::esp

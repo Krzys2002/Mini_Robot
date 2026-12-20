@@ -29,6 +29,7 @@ namespace codecell::provisioning {
         static_cast<double>(config.maxDriveOutputPercent()) / static_cast<double>(kDriveOutputPercentFullScale);
     profile.minOutputFraction =
         static_cast<double>(config.minDriveOutputPercent()) / static_cast<double>(kDriveOutputPercentFullScale);
+    profile.zeroOutput = config.stopMode() == StopMode::Brake ? drive::ZeroOutput::Brake : drive::ZeroOutput::Coast;
     profile.maxLinearMetresPerSecond = config.maxLinearMetresPerSecond();
     profile.maxAngularRadiansPerSecond = config.maxAngularRadiansPerSecond();
     profile.leftReversed = config.leftWheelReversed();

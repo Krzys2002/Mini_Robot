@@ -18,7 +18,8 @@ public:
     // coast (high-impedance outputs). Idempotent. False means it could not be confirmed.
     [[nodiscard]] virtual bool coast() noexcept = 0;
     // Writes both channels. |duty| <= kDutyFullScale; the caller has already enforced the
-    // profile's tighter bound. Never brakes (both inputs high). False means refused.
+    // profile's tighter bound. A zero channel coasts, or brakes (both inputs high) when
+    // duty.zero is ZeroOutput::Brake. False means refused.
     [[nodiscard]] virtual bool write(const MotorDuty& duty) noexcept = 0;
     // Puts both bridges to sleep (#162): outputs high-impedance whatever the inputs are,
     // independent of the PWM peripheral. Last resort for faults and shutdown; only a reset

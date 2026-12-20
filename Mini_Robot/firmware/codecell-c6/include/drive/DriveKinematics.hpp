@@ -21,10 +21,12 @@ struct WheelSpeeds {
 };
 
 // Signed PWM duty per H-bridge channel in counts of kDutyFullScale. Positive drives the
-// channel's OUT1 (M+) high, negative drives OUT2 (M-) high, zero coasts the channel.
+// channel's OUT1 (M+) high, negative drives OUT2 (M-) high. A channel at zero coasts or
+// brakes as `zero` says; a nonzero channel ignores it (its PWM off-phase always coasts).
 struct MotorDuty {
     std::int16_t m1{0};
     std::int16_t m2{0};
+    ZeroOutput zero{ZeroOutput::Coast};
 
     friend constexpr bool operator==(const MotorDuty&, const MotorDuty&) = default;
 };
@@ -87,6 +89,7 @@ inline constexpr double kZeroIntentShare = 1e-9;
     const auto right =
         dutyCountsFor(outputFractionFor(wheels.rightMetresPerSecond, profile), profile.rightReversed, profile);
     MotorDuty duty;
+    duty.zero = profile.zeroOutput;
     (kLeftWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2) = left;
     (kRightWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2) = right;
     return duty;

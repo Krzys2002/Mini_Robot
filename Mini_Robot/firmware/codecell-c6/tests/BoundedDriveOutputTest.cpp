@@ -236,3 +236,54 @@ TEST(BoundedDriveOutputTest, DeadbandMinimumIsTheFirstStepAndTheBoundStillHolds)
     }
 }
 
+TEST(BoundedDriveOutputTest, BrakeAtRestBrakesBothChannelsAndResetsTheRamps)
+{
+    auto profile = kProfile;
+    profile.zeroOutput = ZeroOutput::Brake;
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    EXPECT_FALSE(drive.brakeAtRest()) << "refused before configure()";
+    EXPECT_EQ(motors.count(MotorEvent::Kind::Write), 0);
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    for (int i = 0; i < 3; ++i) {
+        now += Instant{kPeriod};
+        ASSERT_TRUE(drive.command({0.1, 0.0}, now));
+    }
+    ASSERT_GT(drive.wheelIntent().leftMetresPerSecond, 0.0);
+    ASSERT_TRUE(drive.brakeAtRest());
+    EXPECT_EQ(*motors.lastWrite(), (MotorDuty{0, 0, ZeroOutput::Brake}));
+    EXPECT_EQ(drive.lastDuty(), MotorDuty{});
+    EXPECT_EQ(drive.wheelIntent().leftMetresPerSecond, 0.0);
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({0.1, 0.0}, now));
+    EXPECT_NEAR(drive.wheelIntent().leftMetresPerSecond, kStepSpeed, kTolerance) << "restarts from zero";
+    drive.powerDown();
+    const int writes = motors.count(MotorEvent::Kind::Write);
+    EXPECT_FALSE(drive.brakeAtRest()) << "refused after power-down";
+    EXPECT_EQ(motors.count(MotorEvent::Kind::Write), writes);
+}
+
+TEST(BoundedDriveOutputTest, BrakingProfileBrakesAZeroWheelAndEndsTheStopRampBraked)
+{
+    auto profile = kProfile;
+    profile.zeroOutput = ZeroOutput::Brake;
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    for (int i = 0; i <= kFullScaleSteps; ++i) {
+        now += Instant{kPeriod};
+        ASSERT_TRUE(drive.command({0.09, 3.0}, now));  // Pivot about the left wheel.
+    }
+    EXPECT_EQ(left(*motors.lastWrite()), 0);
+    EXPECT_NE(right(*motors.lastWrite()), 0);
+    EXPECT_EQ(motors.lastWrite()->zero, ZeroOutput::Brake) << "the stationary wheel brakes";
+    StopRampStep step = StopRampStep::Ramping;
+    for (int i = 0; i <= kStopSteps && step == StopRampStep::Ramping; ++i) {
+        now += Instant{kPeriod};
+        step = drive.rampToStop(now);
+    }
+    ASSERT_EQ(step, StopRampStep::AtRest);
+    EXPECT_EQ(*motors.lastWrite(), (MotorDuty{0, 0, ZeroOutput::Brake}));
+}

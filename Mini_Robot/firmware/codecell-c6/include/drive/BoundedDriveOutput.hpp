@@ -8,9 +8,9 @@
 // enforcement of the approved per-motor bound. A nonzero limited intent starts at the
 // provisioned minimum output; no step can raise the output above what the limited intent maps
 // to, or above the bound. disable() is the immediate path (coast, no ramp) and resets the
-// ramps, so re-enabling always starts from zero.
+// ramps, so re-enabling always starts from zero; brakeAtRest() is the braking rest.
 //
-// Thread contract: ActuatorGate calls command(), rampToStop(), disable() and powerDown()
+// Thread contract: ActuatorGate calls command(), rampToStop(), brakeAtRest(), disable() and powerDown()
 // inside its critical section; configure() runs once in start() before any task. lastDuty() may be
 // read from any task (lock-free atomics) for status reporting.
 #include "drive/DriveKinematics.hpp"
@@ -52,6 +52,18 @@ public:
         lastStep_.reset();
         record({});
         return motors_.coast();
+    }
+
+    // Normal rest with a braking profile: both channels brake (inputs high). Refused before
+    // configure() and after powerDown(), like any write.
+    [[nodiscard]] bool brakeAtRest() noexcept override
+    {
+        if (!configured_ || poweredDown_) return false;
+        left_.reset();
+        right_.reset();
+        lastStep_.reset();
+        record({});
+        return motors_.write(MotorDuty{0, 0, ZeroOutput::Brake});
     }
 
     // Faults and shutdown (#162): sleep the bridges. Every later write is refused, so the

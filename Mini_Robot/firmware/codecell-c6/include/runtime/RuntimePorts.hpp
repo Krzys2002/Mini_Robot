@@ -39,6 +39,11 @@ public:
     [[nodiscard]] virtual bool command(const BodyVelocity& velocity, Instant now) noexcept = 0;
     // One step of the normal stop ramp toward zero at `now` (Stop, expiry, session end).
     [[nodiscard]] virtual StopRampStep rampToStop(Instant now) noexcept = 0;
+    // Normal rest with a braking profile (drive::ZeroOutput::Brake): zero output with every
+    // channel braking, and any ramp state forgotten. Idempotent. Called only by the gate, only
+    // at normal rest while the runtime is ready and neither E-stopped nor faulted; every other
+    // stop uses disable(). False means the write was refused; the runtime then faults.
+    [[nodiscard]] virtual bool brakeAtRest() noexcept = 0;
     // Last-resort power-down (#162), after disable() on every fault and on shutdown: removes
     // the drive's power stage independently of the output writes (CodeCell: both bridges to
     // sleep). Idempotent and non-blocking; never undone before a reset, because faults are

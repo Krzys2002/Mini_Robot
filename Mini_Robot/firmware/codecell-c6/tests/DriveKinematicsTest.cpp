@@ -85,6 +85,8 @@ TEST(DriveProfileTest, EachRuleRejectsItsViolation)
     EXPECT_EQ(with([](auto& p) { p.minOutputFraction = p.maxOutputFraction; }), DriveProfileError::MinOutputOutOfRange)
         << "the minimum must stay below the bound";
     EXPECT_EQ(with([](auto& p) { p.minOutputFraction = p.maxOutputFraction - 0.01; }), DriveProfileError::None);
+    EXPECT_EQ(with([](auto& p) { p.zeroOutput = static_cast<ZeroOutput>(2); }), DriveProfileError::ZeroOutputUnknown);
+    EXPECT_EQ(with([](auto& p) { p.zeroOutput = ZeroOutput::Brake; }), DriveProfileError::None);
 }
 
 // Forward, reverse, both rotations and zero: documented signs (robot-protocol.md,
@@ -260,3 +262,11 @@ TEST(DriveKinematicsTest, CompensatedDutyKeepsSignsPolarityAndTheBound)
     }
 }
 
+TEST(DriveKinematicsTest, ZeroChannelsCarryTheProfileZeroOutput)
+{
+    EXPECT_EQ(motorDutyFor({}, kProfile).zero, ZeroOutput::Coast);
+    auto braking = kProfile;
+    braking.zeroOutput = ZeroOutput::Brake;
+    EXPECT_EQ(motorDutyFor({}, braking), (MotorDuty{0, 0, ZeroOutput::Brake}));
+    EXPECT_EQ(motorDutyFor({0.1, 0.1}, braking).zero, ZeroOutput::Brake) << "ignored by a nonzero channel";
+}
