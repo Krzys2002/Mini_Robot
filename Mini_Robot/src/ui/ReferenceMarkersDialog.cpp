@@ -155,7 +155,7 @@ ReferenceMarkersDialog::ReferenceMarkersDialog(WorkspaceCalibrationController& c
     evidence->setMinimumHeight(140);
     reviewLayout->addWidget(evidence, 1);
 
-    auto* confirmed = new QCheckBox(QStringLiteral("I measured the markers and surveyed Checks independently."), this);
+    auto* confirmed = new QCheckBox(QStringLiteral("Confirm independent surveys of markers and Checks"), this);
     confirmed->setObjectName(QStringLiteral("referenceSurveyConfirmed"));
     outer->addWidget(confirmed);
     auto* status = addLabel(*outer, {});
@@ -179,11 +179,10 @@ ReferenceMarkersDialog::ReferenceMarkersDialog(WorkspaceCalibrationController& c
     };
     auto* apply = button("Apply registry draft", "applyReferenceRegistry", 0, 0);
     auto* fit = button("Fit latest references", "fitReferenceRegistry", 0, 1);
-    auto* close = button("Close", "closeReferences", 0, 3);
+    auto* close = button("Close", "closeReferences", 2, 0);
     auto* save = button("Save to library", "referenceCalibrationSave", 1, 0);
     auto* saveFile = button("Save as…", "referenceCalibrationSaveFile", 1, 1);
-    auto* finish = button("Accept and finish", "otherCalibrationFinish", 1, 3);
-    actions->setColumnStretch(2, 1);
+    auto* finish = button("Accept and finish", "otherCalibrationFinish", 2, 1);
     for (auto* action : {save, saveFile, finish}) action->setVisible(guided);
 
     const auto snapshot = [inputs, registry] {

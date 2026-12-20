@@ -169,13 +169,16 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     : QWidget(parent), control_(control), obstacles_(obstacles)
 {
     auto* layout = new QVBoxLayout(this);
-    auto* group = new QGroupBox(QStringLiteral("Visual goal control — selected robot"), this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* group = new QGroupBox(QStringLiteral("Visual control"), this);
     auto* form = new QFormLayout(group);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto* previewHost = new QWidget(group);
-    previewLayout_ = new QVBoxLayout(previewHost);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    previewHost_ = new QWidget(group);
+    previewLayout_ = new QVBoxLayout(previewHost_);
     previewLayout_->setContentsMargins(0, 0, 0, 0);
-    previewPanel_ = new QWidget(previewHost);
+    previewPanel_ = new QWidget(previewHost_);
+    previewPanel_->setObjectName(QStringLiteral("controlPreviewPanel"));
     auto* previewContent = new QVBoxLayout(previewPanel_);
     previewContent->setContentsMargins(0, 0, 0, 0);
     previewLayout_->addWidget(previewPanel_);
@@ -211,18 +214,20 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     });
     previewContent->addLayout(imageTools);
     previewContent->addWidget(view_, 1);
-    auto* pathButtons = new QGridLayout;
-    pathBeginButton_ = new QPushButton(QStringLiteral("Draw path"), group);
+    pathTools_ = new QWidget(previewPanel_);
+    auto* pathButtons = new QGridLayout(pathTools_);
+    pathButtons->setContentsMargins(0, 0, 0, 0);
+    pathBeginButton_ = new QPushButton(QStringLiteral("Draw path"), pathTools_);
     pathBeginButton_->setObjectName(QStringLiteral("pathEditorBegin"));
-    pathUndoButton_ = new QPushButton(QStringLiteral("Undo waypoint"), group);
+    pathUndoButton_ = new QPushButton(QStringLiteral("Undo waypoint"), pathTools_);
     pathUndoButton_->setObjectName(QStringLiteral("pathEditorUndo")); pathUndoButton_->setEnabled(false);
-    pathClearButton_ = new QPushButton(QStringLiteral("Clear path"), group);
+    pathClearButton_ = new QPushButton(QStringLiteral("Clear path"), pathTools_);
     pathClearButton_->setObjectName(QStringLiteral("pathEditorClear")); pathClearButton_->setEnabled(false);
-    pathFinishButton_ = new QPushButton(QStringLiteral("Finish path"), group);
+    pathFinishButton_ = new QPushButton(QStringLiteral("Finish path"), pathTools_);
     pathFinishButton_->setObjectName(QStringLiteral("pathEditorFinish")); pathFinishButton_->setEnabled(false);
-    pathCancelButton_ = new QPushButton(QStringLiteral("Cancel drawing"), group);
+    pathCancelButton_ = new QPushButton(QStringLiteral("Cancel drawing"), pathTools_);
     pathCancelButton_->setObjectName(QStringLiteral("pathEditorCancel")); pathCancelButton_->setEnabled(false);
-    followPathButton_ = new QPushButton(QStringLiteral("Follow path"), group);
+    followPathButton_ = new QPushButton(QStringLiteral("Follow path"), pathTools_);
     followPathButton_->setObjectName(QStringLiteral("followVisualPath"));
     followPathButton_->setToolTip(QStringLiteral("Approach the first waypoint, then follow the path in drawing order."));
     followPathButton_->setEnabled(false);
@@ -232,7 +237,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     pathButtons->addWidget(pathFinishButton_, 1, 0);
     pathButtons->addWidget(pathCancelButton_, 1, 1);
     pathButtons->addWidget(followPathButton_, 1, 2);
-    previewContent->addLayout(pathButtons);
+    previewContent->addWidget(pathTools_);
     const auto field = [group](const char* name) {
         auto* edit = new QLineEdit(QStringLiteral("0"), group);
         edit->setObjectName(QString::fromLatin1(name));
@@ -265,8 +270,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     addField(QStringLiteral("Target &Y"), y, QStringLiteral("m"));
     addField(QStringLiteral("Target &heading"), h, QStringLiteral("rad"));
     h->setToolTip(QStringLiteral("Counterclockwise from the workspace +X axis."));
-    auto* targetActions = new QHBoxLayout;
-    auto* runActions = new QHBoxLayout;
+    auto* targetActions = new QGridLayout;
     auto* apply = new QPushButton(QStringLiteral("Apply target"), group);
     apply->setObjectName(QStringLiteral("applyVisualTarget"));
     startButton_ = new QPushButton(QStringLiteral("Start visual control"), group);
@@ -277,13 +281,12 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     cancel->setObjectName(QStringLiteral("cancelVisualControl")); cancel->setEnabled(false);
     auto* acknowledge = new QPushButton(QStringLiteral("Acknowledge controller fault"), group);
     acknowledge->setObjectName(QStringLiteral("acknowledgeVisualFault")); acknowledge->setEnabled(false);
-    targetActions->addWidget(apply);
-    targetActions->addWidget(acknowledge);
+    targetActions->addWidget(apply, 0, 0);
+    targetActions->addWidget(startButton_, 0, 1);
+    targetActions->addWidget(pause, 1, 0);
+    targetActions->addWidget(cancel, 1, 1);
     form->addRow(targetActions);
-    runActions->addWidget(startButton_);
-    runActions->addWidget(pause);
-    runActions->addWidget(cancel);
-    form->addRow(runActions);
+    form->addRow(acknowledge);
     auto* status = new QLabel(control.description(), group);
     status->setObjectName(QStringLiteral("visualControlStatus")); status->setWordWrap(true); status->setTextFormat(Qt::PlainText);
     form->addRow(status);
@@ -293,7 +296,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     commands->setTextFormat(Qt::PlainText);
     form->addRow(commands);
     form->addRow(createControllerTuning(control, group));
-    form->addRow(previewHost);
+    form->addRow(previewHost_);
     layout->addWidget(group);
     const auto refreshApply = [&control, apply, x, y, h] {
         apply->setEnabled(!control.running() && x->hasAcceptableInput()
@@ -333,7 +336,8 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     });
     connect(followPathButton_, &QPushButton::clicked, this, [this] {
         invalidatePathScopeIfChanged();
-        if (!pathEditing_ && pathRobot_ && pathFrame_ && currentPreviewCanEditPath())
+        if (!obstacleWorkspaceActive_ && !pathEditing_ && !obstacleToolActive()
+            && pathRobot_ && pathFrame_ && control_.canStartPath())
             (void)control_.startPath(finishedPath_.points(), {*pathRobot_, *pathFrame_, pathRevision_, pathSource_});
     });
     connect(&control, &LiveVisualController::actionsChanged, this,
@@ -341,6 +345,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     connect(view_, &VisionOverlay::imagePicked, this, [this, x, y, h, updatePathButtons](double u, double v) {
         const auto preview = view_->preview();
         if (!preview) return;
+        if (obstacleWorkspaceActive_ && (pathEditing_ || control_.running())) return;
         if (obstacleToolActive()) {
             // The obstacle tool owns this click: never fall through to targets or paths.
             if (!obstacles_->draftActive()) {
@@ -355,6 +360,7 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
                 "Preview click ignored: no fresh calibrated preview for the active frame, or outside the workspace."));
             return;
         }
+        if (obstacleWorkspaceActive_) return;
         if (pathEditing_) {
             invalidatePathScopeIfChanged();
             if (!pathEditing_) return;
@@ -424,18 +430,40 @@ VisualControlPanel::VisualControlPanel(LiveVisualController& control, QWidget* p
     previewPanel_->installEventFilter(this);
 }
 
+QWidget* VisualControlPanel::takePreviewPanel()
+{
+    if (previewSeparated_) return previewPanel_;
+    if (fullScreen_) fullScreen_->reject();
+    previewSeparated_ = true;
+    fullScreenButton_->hide();
+    previewLayout_->removeWidget(previewPanel_);
+    previewHost_->hide();
+    view_->setMinimumHeight(200);
+    view_->setMaximumHeight(QWIDGETSIZE_MAX);
+    return previewPanel_;
+}
+
+void VisualControlPanel::setObstacleWorkspaceActive(bool active)
+{
+    if (obstacleWorkspaceActive_ == active) return;
+    finishStroke();
+    obstacleWorkspaceActive_ = active;
+    refreshPathControls();
+}
+
 bool VisualControlPanel::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == previewPanel_ && event->type() == QEvent::Resize) {
         const auto* resize = static_cast<QResizeEvent*>(event);
         if (resize->size().width() != resize->oldSize().width()) updateEmbeddedPreviewHeight();
     }
+    if (previewSeparated_ && watched == previewPanel_ && event->type() == QEvent::Hide) finishStroke();
     return QWidget::eventFilter(watched, event);
 }
 
 void VisualControlPanel::updateEmbeddedPreviewHeight()
 {
-    if (fullScreen_) return;
+    if (previewSeparated_ || fullScreen_) return;
     const auto preview = view_->preview();
     const int height = preview
         ? qRound(std::clamp(previewPanel_->width() * (static_cast<double>(preview->frame->height) / preview->frame->width),
@@ -447,6 +475,7 @@ void VisualControlPanel::updateEmbeddedPreviewHeight()
 
 void VisualControlPanel::toggleFullScreen()
 {
+    if (previewSeparated_) return;
     if (fullScreen_) {
         fullScreen_->reject();
         return;
@@ -519,7 +548,8 @@ void VisualControlPanel::showPreview(VisionDebugFramePtr preview)
 bool VisualControlPanel::beginPathEditing()
 {
     invalidatePathScopeIfChanged();
-    if (pathEditing_ || control_.running() || obstacleToolActive() || !currentPreviewCanEditPath()) return false;
+    if (obstacleWorkspaceActive_ || pathEditing_ || control_.running()
+        || obstacleToolActive() || !currentPreviewCanEditPath()) return false;
     const auto preview = view_->preview();
     const auto frame = control_.workspaceFrameId();
     if (!preview || !frame) return false;
@@ -597,6 +627,9 @@ void VisualControlPanel::invalidatePathScopeIfChanged()
 void VisualControlPanel::refreshPathControls()
 {
     const bool editing = pathEditing_;
+    pathTools_->setVisible(!obstacleWorkspaceActive_ || editing);
+    for (auto* button : {pathBeginButton_, pathUndoButton_, pathClearButton_, followPathButton_})
+        button->setVisible(!obstacleWorkspaceActive_);
     const bool previewCanEdit = currentPreviewCanEditPath();
     fullScreenButton_->setEnabled(fullScreen_ || (view_->hasImage() && !control_.running()));
     const bool obstacleTool = obstacleToolActive();
@@ -606,19 +639,29 @@ void VisualControlPanel::refreshPathControls()
     pathClearButton_->setEnabled(!control_.running() && (editing ? !draftPath_.empty() : !finishedPath_.empty()));
     pathFinishButton_->setEnabled(editing && !draftPath_.empty());
     pathCancelButton_->setEnabled(editing);
-    followPathButton_->setEnabled(!editing && !obstacleTool && finishedPath_.size() >= 2 && previewCanEdit && control_.canStartPath());
+    followPathButton_->setEnabled(!editing && !obstacleTool && finishedPath_.size() >= 2 && control_.canStartPath());
     startButton_->setEnabled(controlCanStart_ && !editing && !obstacleTool);
     const auto preview = view_->preview();
-    QString instruction = editing ? QStringLiteral("Click to place a waypoint or drag to draw a smoothed path.")
-        : obstacleTool ? QStringLiteral("Click the calibrated image to edit obstacles.")
-        : control_.running() ? QStringLiteral("Target editing is paused during visual control.")
-                             : QStringLiteral("Click the calibrated image to set a target.");
+    QString instruction;
+    if (obstacleWorkspaceActive_) {
+        if (editing) instruction = QStringLiteral("Finish or cancel the path drawing to edit obstacles.");
+        else if (control_.running()) instruction = QStringLiteral("Stop the robot or return to Visual control to pause before editing obstacles.");
+        else if (obstacleTool) instruction = QStringLiteral("Click the calibrated image to edit obstacles.");
+        else instruction = QStringLiteral("Select an obstacle tool to edit the calibrated image.");
+    } else if (obstacleTool) {
+        instruction = QStringLiteral("Click the calibrated image to edit obstacles.");
+    } else if (editing) {
+        instruction = QStringLiteral("Click to place a waypoint or drag to draw a smoothed path.");
+    } else {
+        instruction = control_.running() ? QStringLiteral("Target editing is paused during visual control.")
+                                         : QStringLiteral("Click the calibrated image to set a target.");
+    }
     if (preview && undistorted_->isChecked() && !view_->isUndistorted())
         instruction.prepend(preview->undistortionFailed
             ? QStringLiteral("Showing raw image after undistortion failed. ")
             : QStringLiteral("Showing raw image while waiting for undistortion. "));
     if (previewInstruction_->text() != instruction) previewInstruction_->setText(instruction);
-    const bool overlayVisible = preview && previewCanEdit
+    const bool overlayVisible = !obstacleWorkspaceActive_ && preview && previewCanEdit
         && (!draftPath_.empty() || !finishedPath_.empty());
     view_->setPathOverlayVisible(overlayVisible);
     refreshTargetOverlay();
@@ -674,7 +717,7 @@ bool VisualControlPanel::currentPreviewCanEditPath() const
 }
 bool VisualControlPanel::obstacleToolActive() const
 {
-    return obstacles_ && obstacles_->tool() != ObstacleTool::None;
+    return obstacles_ && (!previewSeparated_ || obstacleWorkspaceActive_) && obstacles_->tool() != ObstacleTool::None;
 }
 bool VisualControlPanel::currentPreviewCanMapObstacles() const
 {
@@ -745,7 +788,7 @@ void VisualControlPanel::refreshTargetOverlay()
     const bool following = control_.followingPath();
     const auto point = following ? control_.pathAimPoint()
         : target ? std::optional{WorldPoint2D{target->x, target->y}} : std::nullopt;
-    const auto pixel = preview && point && control_.canMapImage(previewSource_, preview->frame->width,
+    const auto pixel = !obstacleWorkspaceActive_ && preview && point && control_.canMapImage(previewSource_, preview->frame->width,
         preview->frame->height, preview->frame->capturedAt, previewWorkspaceRevision_)
         ? control_.mapWorldPointToImage(*point, imageSpace()) : std::nullopt;
     view_->setTargetOverlay(pixel, following ? QStringLiteral("Lookahead") : QStringLiteral("Target"));

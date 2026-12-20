@@ -9,12 +9,12 @@ maintainer. **All physical checks are NOT RUN.**
 
 ## Use
 
-Start the selected camera and open **Vision debug…** in the main window. The
-independent, resizable dialog shows the newest completed detection image. Closing
-it does not stop the camera or detection worker; closing the main window also
-closes the debug dialog and uses the existing worker-draining shutdown path.
+Start the selected camera and choose **Vision diagnostics** in the left menu.
+The right pane shows the newest completed detection image. **Back** returns
+to the main menu while capture and detection continue. Closing the main
+window drains the workers.
 In visible Vision Debug and Control previews, the image and its markers advance together as
-frames arrive. On a brief miss of a previously displayed assigned tag, the
+frames arrive. On a brief miss of a previously displayed tag (matched by family and ID, including unassigned tags), the
 preview holds the last matched image and overlay for up to 100 ms. A recovery
 shows its new matched frame immediately. A longer gap shows the latest image
 with its current detections, and a detector error or input reset takes effect

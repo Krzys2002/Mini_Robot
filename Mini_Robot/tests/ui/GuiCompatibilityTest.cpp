@@ -6,6 +6,7 @@
 #include "simulation/FakeCameraSourceFactory.hpp"
 #include "simulation/SimulationTransport.hpp"
 #include "ui/CalibrationWizard.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/MainWindow.hpp"
 #include "ManualBackends.hpp"
 
@@ -17,7 +18,9 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
+#include <QStackedWidget>
 #include <QStyleHints>
 #include <QTest>
 #include <QWindow>
@@ -135,23 +138,28 @@ struct GuiFixture {
     // Window-local logical coordinates; Qt maps them to native pixels and back.
     void click(QWidget* widget, QPoint at)
     {
+        reveal(widget);
         QTest::mouseClick(handle(), Qt::LeftButton, {}, widget->mapTo(&window, at));
     }
     void key(Qt::Key key) { QTest::keyClick(handle(), key); }
 
-    // Named controls the operator relies on, in their visual top-to-bottom order.
-    QList<QWidget*> controls()
+    void reveal(QWidget* widget)
+    {
+        for (auto* parent = widget->parentWidget(); parent; parent = parent->parentWidget()) {
+            if (auto* scroll = qobject_cast<QScrollArea*>(parent)) scroll->ensureWidgetVisible(widget);
+        }
+        QApplication::processEvents();
+    }
+
+    QList<QWidget*> cameraControls()
     {
         QList<QWidget*> widgets;
-        for (const char* name : {"applicationStatus", "selectedCamera", "activeCamera",
-                                 "cameraStatus", "frameDescription", "connectionStatus",
-                                 "telemetryDescription", "worldCoordinateConvention", "workspaceDescription",
-                                 "worldDescription", "visionStatus"}) {
+        for (const char* name : {"applicationStatus", "cameraStatus"}) {
             widgets.push_back(label(name));
         }
         widgets.push_back(selector());
-        for (const char* name : {"openCalibration", "openVisionDebug", "startCamera", "stopCamera", "connectRobot",
-                                 "disconnectRobot", "manualStop", "emergencyStop"}) {
+        for (const char* name : {"openCalibration", "openVisionDebug", "openRobotControl",
+                                 "startCamera", "stopCamera", "manualStop", "emergencyStop"}) {
             widgets.push_back(button(name));
         }
         return widgets;
@@ -163,15 +171,11 @@ struct GuiFixture {
 void expectControlsUsable(GuiFixture& fixture)
 {
     const QRect bounds = fixture.window.rect();
-    for (QWidget* widget : fixture.controls()) {
+    for (QWidget* widget : fixture.cameraControls()) {
         ASSERT_NE(widget, nullptr);
         SCOPED_TRACE(widget->objectName().toStdString());
         EXPECT_TRUE(widget->isVisibleTo(&fixture.window));
-        // Camera/world content scrolls so Stop/E-stop can remain on screen.
-        if (auto* scroll = fixture.window.findChild<QScrollArea*>(); scroll && scroll->isAncestorOf(widget)) {
-            scroll->ensureWidgetVisible(widget);
-            QApplication::processEvents();
-        }
+        fixture.reveal(widget);
         const QRect geometry{widget->mapTo(&fixture.window, QPoint{}), widget->size()};
         EXPECT_TRUE(bounds.contains(geometry));
         const QSize minimum = widget->minimumSizeHint();
@@ -221,6 +225,31 @@ TEST(GuiCompatibilityTest, MainWindowStartsOnTheRequestedPlatform)
     expectControlsUsable(fixture);
 }
 
+TEST(GuiCompatibilityTest, SelectingALongCameraNameKeepsTheSidebarAndPreviewWidths)
+{
+    GuiFixture fixture;
+    const auto name = QStringLiteral("High resolution tabletop camera ").repeated(5);
+    fixture.discovery.publish({{"camera-wide", name.toStdString()}});
+    ASSERT_TRUE(QTest::qWaitFor([&] { return fixture.selector()->findData("camera-wide") >= 0; }));
+    auto* sidebar = fixture.find<QWidget>("workspaceSidebar");
+    auto* preview = fixture.find<QWidget>("mainCameraPreview");
+    ASSERT_TRUE(sidebar && preview);
+    const auto sidebarWidth = sidebar->width();
+    const auto previewWidth = preview->width();
+
+    fixture.selection.selectCamera(QStringLiteral("camera-wide"));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return fixture.label("selectedCamera")->isVisible(); }));
+    EXPECT_EQ(sidebar->width(), sidebarWidth);
+    EXPECT_EQ(preview->width(), previewWidth);
+    EXPECT_LE(fixture.selector()->width(), sidebarWidth);
+    for (const char* label : {"selectedCamera", "activeCamera"}) {
+        const auto* detail = fixture.label(label);
+        ASSERT_TRUE(detail && detail->isVisible());
+        EXPECT_GE(detail->height(), detail->heightForWidth(detail->width()));
+        EXPECT_LE(detail->width(), sidebarWidth);
+    }
+}
+
 TEST(GuiCompatibilityTest, ResizedWindowKeepsControlsUsableAndRepaints)
 {
     GuiFixture fixture;
@@ -236,10 +265,11 @@ TEST(GuiCompatibilityTest, ResizedWindowKeepsControlsUsableAndRepaints)
     for (const QSize requested : {larger, QSize{200, 150}, fixture.window.size()}) {
         SCOPED_TRACE(std::to_string(requested.width()) + "x" + std::to_string(requested.height()));
         const QSize expected = requested.expandedTo(minimum);
+        const bool resized = fixture.window.size() != expected;
         const int paintsBefore = painted.paints;
         fixture.window.resize(requested);
         EXPECT_TRUE(QTest::qWaitFor([&] { return fixture.window.size() == expected; }));
-        EXPECT_TRUE(QTest::qWaitFor([&] { return painted.paints > paintsBefore; }));
+        if (resized) EXPECT_TRUE(QTest::qWaitFor([&] { return painted.paints > paintsBefore; }));
         EXPECT_TRUE(fixture.handle()->isExposed());
         expectControlsUsable(fixture);
 
@@ -256,13 +286,49 @@ TEST(GuiCompatibilityTest, ResizedWindowKeepsControlsUsableAndRepaints)
     }
 }
 
+TEST(GuiCompatibilityTest, ScrollingAMenuKeepsTheCameraAndSafetyControlsInPlace)
+{
+    GuiFixture fixture;
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&fixture.window));
+    fixture.window.resize(fixture.window.minimumSize());
+    QApplication::processEvents();
+    if (fixture.clippedByScreen()) GTEST_SKIP() << fixture.clippedReason();
+
+    auto* sidebar = fixture.find<QStackedWidget>("workspaceSidebar");
+    auto* camera = fixture.find<CameraImageView>("mainCameraPreview");
+    auto* stop = fixture.button("manualStop");
+    auto* emergency = fixture.button("emergencyStop");
+    ASSERT_TRUE(sidebar && camera && stop && emergency);
+    auto* menu = qobject_cast<QScrollArea*>(sidebar->currentWidget());
+    ASSERT_NE(menu, nullptr);
+    auto* scrollbar = menu->verticalScrollBar();
+    ASSERT_GT(scrollbar->maximum(), 0);
+
+    const auto position = [&fixture](QWidget* widget) { return widget->mapTo(&fixture.window, QPoint{}); };
+    const auto before = position(camera);
+    const auto stopBefore = position(stop);
+    const auto emergencyBefore = position(emergency);
+    scrollbar->setValue(scrollbar->maximum());
+    QApplication::processEvents();
+    EXPECT_EQ(position(camera), before);
+    EXPECT_EQ(position(stop), stopBefore);
+    EXPECT_EQ(position(emergency), emergencyBefore);
+    EXPECT_TRUE(fixture.window.rect().contains(QRect{position(stop), stop->size()}));
+    EXPECT_TRUE(fixture.window.rect().contains(QRect{position(emergency), emergency->size()}));
+}
+
 TEST(GuiCompatibilityTest, MouseClicksDriveCameraAndRobotControls)
 {
     GuiFixture fixture;
     ASSERT_TRUE(QTest::qWaitForWindowExposed(&fixture.window));
     if (fixture.clippedByScreen()) GTEST_SKIP() << fixture.clippedReason();
+    auto* robotPage = fixture.button("openRobotControl");
+    auto* back = fixture.button("workspaceBack");
+    ASSERT_TRUE(robotPage && back);
+    fixture.click(robotPage, robotPage->rect().center());
     auto* connect = fixture.button("connectRobot");
     auto* disconnect = fixture.button("disconnectRobot");
+    ASSERT_TRUE(connect && disconnect && connect->isVisible() && disconnect->isVisible());
 
     // A disabled button ignores clicks.
     fixture.click(disconnect, disconnect->rect().center());
@@ -280,6 +346,7 @@ TEST(GuiCompatibilityTest, MouseClicksDriveCameraAndRobotControls)
     EXPECT_EQ(fixture.label("connectionStatus")->text(), QStringLiteral("Disconnected"));
 
     // Releasing outside the button cancels the press.
+    fixture.reveal(connect);
     const QPoint inside = connect->mapTo(&fixture.window, connect->rect().center());
     const QPoint outside = connect->mapTo(&fixture.window, QPoint{connect->width() / 2, -4});
     QTest::mousePress(fixture.handle(), Qt::LeftButton, {}, inside);
@@ -289,12 +356,16 @@ TEST(GuiCompatibilityTest, MouseClicksDriveCameraAndRobotControls)
     EXPECT_EQ(fixture.label("connectionStatus")->text(), QStringLiteral("Disconnected"));
 
     // A camera chosen by the operator can be started and stopped with the mouse.
+    fixture.click(back, back->rect().center());
     fixture.selector()->setFocus(Qt::MouseFocusReason);
     fixture.key(Qt::Key_Down);
     ASSERT_TRUE(fixture.button("startCamera")->isEnabled());
     fixture.click(fixture.button("startCamera"), fixture.button("startCamera")->rect().center());
     fixture.advanceTo(Timestamp{1s + 500ms});
     EXPECT_EQ(fixture.label("cameraStatus")->text(), QStringLiteral("Streaming"));
+    EXPECT_TRUE(fixture.label("selectedCamera")->isVisible());
+    EXPECT_TRUE(fixture.label("activeCamera")->isVisible());
+    EXPECT_TRUE(fixture.label("frameDescription")->isVisible());
     fixture.click(fixture.button("stopCamera"), fixture.button("stopCamera")->rect().center());
     fixture.advanceTo(Timestamp{1s + 600ms});
     EXPECT_EQ(fixture.label("cameraStatus")->text(), QStringLiteral("Stopped"));
@@ -320,13 +391,39 @@ TEST(GuiCompatibilityTest, KeyboardSelectsCamerasAndActivatesFocusedButtons)
     fixture.key(Qt::Key_Space);
     fixture.advanceTo(Timestamp{1s + 100ms});
     EXPECT_EQ(fixture.label("cameraStatus")->text(), QStringLiteral("Streaming"));
+    fixture.button("openRobotControl")->setFocus(Qt::TabFocusReason);
+    fixture.key(Qt::Key_Space);
     fixture.button("connectRobot")->setFocus(Qt::TabFocusReason);
     fixture.key(Qt::Key_Space);
     fixture.advanceTo(Timestamp{1s + 200ms});
     EXPECT_EQ(fixture.label("connectionStatus")->text(), QStringLiteral("Connected"));
 }
 
-TEST(GuiCompatibilityTest, TabFollowsTheVisualOrderOfEnabledControls)
+TEST(GuiCompatibilityTest, RobotConnectionControlsStayInTheBottomBarAcrossWorkspaces)
+{
+    GuiFixture fixture;
+    auto* bar = fixture.find<QWidget>("workspaceSafetyBar");
+    ASSERT_TRUE(bar);
+    const auto verify = [&] {
+        for (const char* name : {"robotSelector", "scanRobots", "connectRobot", "disconnectRobot",
+                                 "connectionStatus", "manualStop", "emergencyStop"}) {
+            auto* control = fixture.find<QWidget>(name);
+            ASSERT_TRUE(control && control->isVisible());
+            EXPECT_TRUE(bar->isAncestorOf(control));
+            EXPECT_TRUE(fixture.window.rect().contains(QRect{control->mapTo(&fixture.window, QPoint{}), control->size()}));
+        }
+    };
+    verify();
+    fixture.button("openRobotControl")->click();
+    QApplication::processEvents();
+    verify();
+    fixture.button("workspaceBack")->click();
+    fixture.button("openVisionDebug")->click();
+    QApplication::processEvents();
+    verify();
+}
+
+TEST(GuiCompatibilityTest, TabStaysWithinVisibleEnabledControlsIncludingBack)
 {
     if (QGuiApplication::styleHints()->tabFocusBehavior() != Qt::TabFocusAllControls) {
         // For example macOS without keyboard navigation: buttons take no Tab focus.
@@ -334,26 +431,45 @@ TEST(GuiCompatibilityTest, TabFollowsTheVisualOrderOfEnabledControls)
     }
     GuiFixture fixture;
     ASSERT_TRUE(QTest::qWaitForWindowExposed(&fixture.window));
-    fixture.selector()->setFocus(Qt::TabFocusReason);
-    fixture.key(Qt::Key_Down); // Select a camera so that Start camera is enabled.
-
-    // Calibration, Stop camera and Disconnect robot are disabled and skipped.
-    for (const char* name : {
-#ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
-             "openCalibrationUiPreview",
-#endif
-             "openVisionDebug", "startCamera", "openWorldView", "robotSelector", "scanRobots", "connectRobot"}) {
+    fixture.button("openRobotControl")->click();
+    auto* back = fixture.button("workspaceBack");
+    auto* connect = fixture.button("connectRobot");
+    ASSERT_TRUE(back && back->isVisible() && connect && connect->isEnabled());
+    back->setFocus(Qt::TabFocusReason);
+    QSet<QWidget*> visited{back};
+    QList<QWidget*> focusOrder{back};
+    QWidget* previous = nullptr;
+    for (;;) {
+        previous = fixture.window.focusWidget();
         fixture.key(Qt::Key_Tab);
-        ASSERT_NE(fixture.window.focusWidget(), nullptr);
-        EXPECT_EQ(fixture.window.focusWidget()->objectName().toStdString(), name);
+        auto* current = fixture.window.focusWidget();
+        ASSERT_NE(current, nullptr);
+        if (current == back) break;
+        EXPECT_TRUE(current->isVisibleTo(&fixture.window));
+        EXPECT_TRUE(current->isEnabled());
+        ASSERT_FALSE(visited.contains(current)) << "Tab focus cycled without returning to Back";
+        visited.insert(current);
+        focusOrder.push_back(current);
     }
-    fixture.key(Qt::Key_Tab);
-    EXPECT_EQ(fixture.window.focusWidget(), fixture.selector());
+    const auto selectorIndex = focusOrder.indexOf(fixture.find<QComboBox>("robotSelector"));
+    const auto scanIndex = focusOrder.indexOf(fixture.button("scanRobots"));
+    const auto connectIndex = focusOrder.indexOf(connect);
+    EXPECT_GT(selectorIndex, 0);
+    EXPECT_GT(scanIndex, selectorIndex);
+    EXPECT_GT(connectIndex, scanIndex);
+    for (const char* name : {"scanRobots", "connectRobot", "disconnectRobot", "manualForward",
+                             "manualBackward", "manualLeft", "manualRight", "clearEmergencyStop"}) {
+        auto* button = fixture.button(name);
+        ASSERT_TRUE(button && button->isVisibleTo(&fixture.window));
+        fixture.reveal(button);
+        EXPECT_TRUE(fixture.window.rect().contains(QRect{button->mapTo(&fixture.window, QPoint{}), button->size()}));
+        EXPECT_GE(button->width(), button->minimumSizeHint().width());
+    }
     QTest::keyClick(fixture.handle(), Qt::Key_Backtab, Qt::ShiftModifier);
-    EXPECT_EQ(fixture.window.focusWidget(), fixture.button("connectRobot"));
+    EXPECT_EQ(fixture.window.focusWidget(), previous);
 }
 
-TEST(GuiCompatibilityTest, CalibrationDialogOpensAndClosesWithTheMainWindow)
+TEST(GuiCompatibilityTest, CalibrationUsesTheMainWindowAndBackReturnsToCamera)
 {
     GuiFixture fixture;
     ASSERT_TRUE(QTest::qWaitForWindowExposed(&fixture.window));
@@ -372,20 +488,36 @@ TEST(GuiCompatibilityTest, CalibrationDialogOpensAndClosesWithTheMainWindow)
     fixture.advanceTo(Timestamp{1s + 100ms});
     ASSERT_TRUE(openCalibration->isEnabled());
     fixture.click(openCalibration, openCalibration->rect().center());
-    ASSERT_TRUE(QTest::qWaitForWindowExposed(wizard));
-    EXPECT_TRUE(wizard->isWindow());
+    auto* chooseCamera = fixture.button("chooseCameraCalibration");
+    ASSERT_TRUE(chooseCamera && chooseCamera->isVisible());
+    fixture.click(chooseCamera, chooseCamera->rect().center());
+    ASSERT_TRUE(QTest::qWaitFor([&] { return wizard->isVisible(); }));
+    EXPECT_FALSE(wizard->isWindow());
+    EXPECT_EQ(wizard->window(), &fixture.window);
 
     auto* restartCapture = wizard->findChild<QPushButton*>("calibrationRestart");
-    ASSERT_NE(restartCapture, nullptr);
+    auto* image = wizard->findChild<CameraImageView*>();
+    auto* back = fixture.button("workspaceBack");
+    ASSERT_TRUE(restartCapture && image && back && back->isVisible());
+    EXPECT_LT(restartCapture->mapTo(&fixture.window, restartCapture->rect().topRight()).x(),
+        image->mapTo(&fixture.window, QPoint{}).x());
     EXPECT_TRUE(restartCapture->isEnabled());
-    fixture.button("stopCamera")->click();
+    fixture.controller.stopCamera();
     EXPECT_FALSE(openCalibration->isEnabled());
     EXPECT_FALSE(restartCapture->isEnabled());
     fixture.advanceTo(Timestamp{1s + 200ms});
-    fixture.button("startCamera")->click();
+    fixture.controller.startCamera();
     fixture.advanceTo(Timestamp{1s + 300ms});
     EXPECT_TRUE(openCalibration->isEnabled());
     EXPECT_TRUE(restartCapture->isEnabled());
+
+    fixture.click(back, back->rect().center());
+    EXPECT_FALSE(wizard->isVisible());
+    EXPECT_TRUE(chooseCamera->isVisible());
+    auto* preview = fixture.find<CameraImageView>("mainCameraPreview");
+    ASSERT_TRUE(preview && preview->isVisible());
+    fixture.click(chooseCamera, chooseCamera->rect().center());
+    ASSERT_TRUE(wizard->isVisible());
 
     // Closing through the platform window, as a window-manager close does.
     fixture.handle()->close();

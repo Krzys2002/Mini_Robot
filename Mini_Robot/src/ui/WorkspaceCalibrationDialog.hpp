@@ -4,6 +4,8 @@
 #include "ui/WorkspaceLengthUnit.hpp"
 #include <QPointer>
 #include <limits>
+#include <functional>
+#include <utility>
 class QLineEdit;
 class QComboBox;
 class QDoubleSpinBox;
@@ -13,8 +15,10 @@ class QLabel;
 class QPushButton;
 class QScrollArea;
 class QTabWidget;
+class QStackedWidget;
 
 namespace micro_robot {
+class CameraImageView;
 class WorkspaceImageEditor;
 class WorkspaceImageView;
 class WorkspaceReferenceModel;
@@ -28,6 +32,8 @@ class WorkspaceCalibrationDialog final : public QDialog {
 public:
     enum class Stage { Combined, Workspace, Tabletop };
     void setStage(Stage stage);
+    void showLiveFrame(FramePtr frame);
+    void setToolHost(std::function<void(QDialog*)> open) { openTool_ = std::move(open); }
     [[nodiscard]] Stage stage() const { return stage_; }
 #ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
     void showSampleFrame(FramePtr frame);
@@ -35,6 +41,7 @@ public:
     explicit WorkspaceCalibrationDialog(WorkspaceCalibrationController& controller,
                                         QWidget* parent = nullptr);
     void reject() override;
+    void done(int result) override;
 
 private:
     [[nodiscard]] bool confirmSurveyDiscard();
@@ -50,6 +57,9 @@ private:
     WorkspaceCalibrationController& controller_;
     WorkspaceImageEditor* editor_{};
     WorkspaceImageView* image_{};
+    CameraImageView* livePreview_{};
+    QStackedWidget* pointViews_{};
+    FramePtr liveFrame_;
 #ifdef MICRO_ROBOT_DEBUG_CALIBRATION_PREVIEW
     bool sampleFrame_{};
 #endif
@@ -73,6 +83,8 @@ private:
     WorkspaceReferenceModel* referenceModel_{};
     WorkspaceBoardPanel* board_{};
     QTabWidget* tabletopTabs_{};
+    QTabWidget* visualTabs_{};
+    std::function<void(QDialog*)> openTool_;
     QScrollArea* boardPage_{};
     QScrollArea* cameraSurveyPage_{};
     CameraSurveyEditor* cameraSurvey_{};

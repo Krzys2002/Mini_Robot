@@ -41,10 +41,9 @@ points. It does not establish a safe extrapolation region or permission to contr
 
 ## Operator procedure
 
-1. Select the intended camera and press **Start camera**. **Calibration…**
-   becomes available once the camera is streaming. When the first stage is the
-   only available starting point, it opens directly.
-   In **Camera**, calculate and review intrinsics, or use the matching saved
+1. Select the intended camera and press **Start camera**. Open **Calibration** in the left menu and choose **Camera**.
+   The stage selector becomes available once the camera is streaming.
+   In the Camera stage, calculate and review intrinsics, or use the matching saved
    profile. Select **Accept and next** to continue to **Workspace**.
 2. Enter an explicit workspace identity and the measured lengths along +X and +Y.
    Choose a corner origin or enter offsets from C1. Leaving both offsets blank
@@ -54,8 +53,8 @@ points. It does not establish a safe extrapolation region or permission to contr
    Click C1 (physical base), C2 (+X neighbour), C3 (opposite) and C4 (+Y neighbour).
    Use the wheel or zoom buttons and **Pan** to inspect corners. The two flip
    controls change the display orientation while the selected pixels and physical
-   axis labels retain their original calibration coordinates. **Full screen**
-   enlarges the image editor. Press **Esc** or choose **Exit full screen** to return.
+   axis labels retain their original calibration coordinates. **Expand preview**
+   hides the controls to enlarge the editor in the same window. Press **Esc** or choose **Restore controls** to return.
 4. Review the perimeter, axis arrows and measured lengths. Use the corner cells,
    **Undo last corner**, or **Reselect selected corner** to correct mistakes.
    Select **Accept and next** to confirm the boundary and open **Tabletop**.
@@ -105,18 +104,16 @@ Late worker completion cannot restore an old result. Capture, solving and disk I
 are serialized off the GUI thread; shutdown drains the worker asynchronously.
 Closing the Workspace or Tabletop screen keeps its draft for this session.
 The calibration chooser lists the stages available for the current camera and
-accepted calibration. Debug builds also offer **Debug: preview calibration
-screens…** for viewing each stage before the camera or prerequisite
+accepted calibration. Debug builds also offer **Preview calibration screens** for viewing each stage before the camera or prerequisite
 calibrations are ready. The Workspace and Tabletop tabs provide a sample frame
-for practising point placement, zoom, pan, flips and full screen. Sample points
+for practising point placement, zoom, pan, flips and preview expansion. Sample points
 stay in the preview.
 
 **Top View** rectifies live camera pixels over the accepted tabletop bounds.
 The worker processes the newest pending frame up to about 30 times per second.
 If rectification fails, the status reports the error and the last good picture
 stays visible until its camera-frame timeout. The view shows +X right and +Y up.
-Objects above the tabletop will show parallax distortion. Select **World View…** next to **Top View…** in the
-main window to open the **World Model View** with the same overhead workspace map
+Objects above the tabletop will show parallax distortion. Select **Back**, then **World model** in the left menu to see the same overhead workspace map
 used in the distance preview. It shows current robot positions and headings in
 the signed workspace coordinates. Tracking and control use the calibrated observation pipeline.
 

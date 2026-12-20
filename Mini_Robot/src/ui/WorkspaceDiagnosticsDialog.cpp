@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "calibration/WorkspaceProfile.hpp"
 #include <QCryptographicHash>
 #include "ui/WorkspaceDiagnosticsDialog.hpp"
@@ -12,6 +13,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSplitter>
 #include <QTableView>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -289,12 +291,21 @@ WorkspaceDiagnosticsDialog::WorkspaceDiagnosticsDialog(WorkspaceDiagnosticsContr
     setWindowTitle("Workspace scale, observed error and conditional uncertainty");
     resize(1000, 850);
     auto* outer = new QVBoxLayout(this);
-    auto* scroll = new QScrollArea(this);
+    auto* split = new QSplitter(Qt::Horizontal, this);
+    split->setChildrenCollapsible(false);
+    outer->addWidget(split);
+    auto* scroll = new QScrollArea(split);
     scroll->setWidgetResizable(true);
     auto* body = new QWidget(scroll);
     auto* layout = new QVBoxLayout(body);
     scroll->setWidget(body);
-    outer->addWidget(scroll, 1);
+    auto* visual = new QWidget(split);
+    auto* visualLayout = new QVBoxLayout(visual);
+    visualLayout->setContentsMargins(0, 0, 0, 0);
+    split->addWidget(scroll);
+    split->addWidget(visual);
+    split->setStretchFactor(1, 1);
+    split->setSizes({400, 600});
     identity_ = new QLabel(body);
     identity_->setObjectName("mapIdentity");
     identity_->setWordWrap(true);
@@ -306,10 +317,10 @@ WorkspaceDiagnosticsDialog::WorkspaceDiagnosticsDialog(WorkspaceDiagnosticsContr
                      "Interpolated surveyed absolute error (mm)",
                      "Interpolated surveyed error (% of workspace diagonal)",
                      "Conditional pointwise 95% prediction radius (mm)"});
-    layout->addWidget(mode_);
+    visualLayout->addWidget(mode_);
     map_ = new WorkspaceMapView(body);
     map_->setObjectName("workspaceMap");
-    layout->addWidget(map_, 1);
+    visualLayout->addWidget(map_, 1);
     auto* explanation = new QLabel(
         "Green squares: fitted residuals. Yellow circles: held-out Checks (independence unconfirmed). White "
         "crosses: explicitly surveyed Checks. All reference positions retained; up to 32 IDs labelled. Grey "
@@ -329,18 +340,22 @@ WorkspaceDiagnosticsDialog::WorkspaceDiagnosticsDialog(WorkspaceDiagnosticsContr
     table->setMinimumHeight(110);
     table->setMaximumHeight(170);
     layout->addWidget(table);
-    independent_ = new QCheckBox("Confirm independent survey of selected stored Check coordinates", body);
+    independent_ = new QCheckBox("Confirm independent survey of selected Checks", body);
     independent_->setObjectName("surveyIndependent");
     layout->addWidget(independent_);
-    assumptions_ = new QCheckBox("Confirm conditional Gaussian affine residual-model assumptions", body);
+    assumptions_ = new QCheckBox("Confirm Gaussian affine model assumptions", body);
     assumptions_->setObjectName("surveyAssumptions");
     layout->addWidget(assumptions_);
-    auto* evidenceRow = new QHBoxLayout;
+    auto* evidenceRow = new QVBoxLayout;
     floor_ = new QDoubleSpinBox(body);
     floor_->setObjectName("surveyFloor");
     floor_->setDecimals(6);
     floor_->setRange(0, MaximumWorkspaceSurveyStandardUncertaintyMeters * 1000);
-    floor_->setSuffix(" mm additional per-axis standard uncertainty");
+    floor_->setSuffix(" mm");
+    auto* floorLabel = new QLabel("Additional per-axis standard uncertainty", body);
+    floorLabel->setWordWrap(true);
+    floorLabel->setBuddy(floor_);
+    evidenceRow->addWidget(floorLabel);
     evidenceRow->addWidget(floor_);
     method_ = new QLineEdit(body);
     method_->setObjectName("surveyMethod");
@@ -363,8 +378,8 @@ WorkspaceDiagnosticsDialog::WorkspaceDiagnosticsDialog(WorkspaceDiagnosticsContr
     status_->setObjectName("mapStatus");
     status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
-    outer->addWidget(status_);
-    auto* actions = new QHBoxLayout;
+    layout->addWidget(status_);
+    auto* actions = new QVBoxLayout;
     compute_ = new QPushButton("Apply survey evidence / recompute", this);
     compute_->setObjectName("mapCompute");
     export_ = new QPushButton("Export samples and evidence…", this);
@@ -373,14 +388,14 @@ WorkspaceDiagnosticsDialog::WorkspaceDiagnosticsDialog(WorkspaceDiagnosticsContr
     actions->addWidget(compute_);
     actions->addWidget(export_);
     actions->addWidget(close);
-    outer->addLayout(actions);
+    layout->insertLayout(0, actions);
     connect(mode_, &QComboBox::currentIndexChanged, this, [this](int i) {
         map_->mode = i;
         map_->update();
     });
     connect(compute_, &QPushButton::clicked, this, &WorkspaceDiagnosticsDialog::recompute);
     connect(export_, &QPushButton::clicked, this, [this] {
-        const auto path = QFileDialog::getSaveFileName(this, "Export current diagnostic snapshot", {},
+        const auto path = chooseWorkspaceSaveFile(this, "Export current diagnostic snapshot",
                                                        "Workspace diagnostics (*.json)");
         if (!path.isEmpty())
             controller_.exportSnapshot(path);

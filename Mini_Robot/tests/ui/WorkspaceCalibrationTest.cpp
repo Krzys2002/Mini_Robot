@@ -12,6 +12,7 @@
 #include "app/WorkspaceCalibrationController.hpp"
 #include "app/WorkspaceDiagnosticsController.hpp"
 #include "ui/WorkspaceDiagnosticsDialog.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/WorkspaceCalibrationDialog.hpp"
 #include "world/WorldModel.hpp"
 #include <QAbstractItemModelTester>
@@ -926,7 +927,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, CapacityRejectionIsAtomicAndCheckRoleRemai
     EXPECT_EQ(f.controller.fitPoints().size(),4096); EXPECT_EQ(f.controller.checkPoints().size(),54);
     EXPECT_EQ(f.controller.references().size(),4150);
 }
-TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths)
+TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultWidthAndKeepsActionsReachableAtLargeFont)
 {
     Fixture f;
     WorkspaceCalibrationDialog dialog{f.controller};
@@ -947,7 +948,22 @@ TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths
     font.setPointSize(16);
     dialog.setFont(font);
     dialog.resize(760, 640);
-    fits();
+    QApplication::processEvents();
+    for (const char* name : {"workspaceBoardDetect", "workspaceBoardImport"}) {
+        SCOPED_TRACE(name);
+        auto* button = scroll->widget()->findChild<QPushButton*>(name);
+        ASSERT_NE(button, nullptr);
+        ASSERT_TRUE(button->isVisible());
+        scroll->ensureWidgetVisible(button, 0, 0);
+        // Layouts may stretch a button wider than the viewport. Its centered
+        // label and click target must still fit together at the selected font.
+        QRect clickTarget{QPoint{}, button->minimumSizeHint()};
+        clickTarget.moveCenter(button->mapTo(scroll->viewport(), button->rect().center()));
+        EXPECT_TRUE(scroll->viewport()->rect().contains(clickTarget));
+        EXPECT_EQ(scroll->viewport()->childAt(clickTarget.center()), button);
+        EXPECT_GE(button->width(), button->minimumSizeHint().width());
+        EXPECT_GE(button->height(), button->minimumSizeHint().height());
+    }
 }
 
 TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalIdentityConfirmation)
@@ -975,11 +991,9 @@ TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalI
     dialog.findChild<QPushButton*>("workspaceBoardReview")->click(); ASSERT_TRUE(QTest::qWaitFor([&]{return !f.controller.busy();}));
     ASSERT_TRUE(f.controller.boardReview())<<f.controller.message().toStdString();
     auto* import=dialog.findChild<QPushButton*>("workspaceBoardImport"); EXPECT_FALSE(import->isEnabled());
-    // Zoom is a display crop; a hit changes the logical anchor index, never pixel coordinates.
-    auto* zoom=dialog.findChild<QWidget*>("workspaceBoardZoom"); ASSERT_NE(zoom,nullptr);
-    const QSizeF source{192,157}; const QSizeF fitted=source.scaled(QSizeF(zoom->width(),zoom->height()-25),Qt::KeepAspectRatio);
-    const QPointF start{(zoom->width()-fitted.width())/2,25+(zoom->height()-25-fitted.height())/2};
-    const QPointF position=start+QPointF{(340.5-244.5)*fitted.width()/source.width(),(575.5-459.5)*fitted.height()/source.height()};
+    // Clicking an image-space corner uses the same native coordinates at any zoom.
+    auto* zoom=dialog.findChild<CameraImageView*>("workspaceBoardZoom"); ASSERT_NE(zoom,nullptr);
+    const QPointF position = zoom->imageToView(f.controller.boardPoints()[13].image);
     QMouseEvent pick{QEvent::MouseButtonPress,position,position,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier}; QApplication::sendEvent(zoom,&pick);
     EXPECT_EQ(dialog.findChild<QLineEdit*>("workspaceBoardAnchorIndex")->text().toInt(),13);
     EXPECT_TRUE(f.controller.boardReview());
@@ -1000,7 +1014,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalI
     dialog.findChild<QCheckBox*>("workspaceBoardIdentityConfirmed")->setChecked(true); EXPECT_TRUE(import->isEnabled());
     const auto screenshot=qEnvironmentVariable("MICRO_ROBOT_WORKSPACE_BOARD_SCREENSHOT");
     if (!screenshot.isEmpty()) {
-        dialog.findChild<QScrollArea*>("tabletopBoardScroll")->ensureWidgetVisible(dialog.findChild<QWidget*>("workspaceBoardZoom"));
+        dialog.findChild<QScrollArea*>("tabletopBoardScroll")->ensureWidgetVisible(import);
         QApplication::processEvents();
         EXPECT_TRUE(dialog.grab().save(screenshot));
     }

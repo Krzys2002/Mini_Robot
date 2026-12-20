@@ -10,10 +10,12 @@ namespace micro_robot {
 inline constexpr double WorkspaceBoardAnchorPickRadiusPixels=12;
 inline constexpr double WorkspaceBoardZoomMarginPixels=16;
 class CalibrationForm;
+class CameraImageView;
 class WorkspaceBoardPanel final : public QWidget {
 public:
     WorkspaceBoardPanel(WorkspaceCalibrationController& controller,
-                        std::function<std::optional<std::uint64_t>()> selectedReference,QWidget* parent=nullptr);
+                        std::function<std::optional<std::uint64_t>()> selectedReference,QWidget* parent=nullptr, QWidget* visualPage=nullptr);
+    void showLiveFrame(FramePtr frame);
     void setLengthUnit(WorkspaceLengthUnit unit, bool recalculate);
     void finishUnitChange() { preserveInputs_=false; }
 private:
@@ -34,6 +36,7 @@ private:
     QLineEdit *note_{}, *surface_{}, *boardThickness_{}, *backingThickness_{}, *elevationMethod_{};
     QTableWidget* points_{};
     QLabel* details_{};
+    CameraImageView* boardPreview_{};
     QPushButton *freeze_{},*detect_{},*review_{},*import_{},*reference_{};
     std::optional<std::uint64_t> relativeId_;
     std::string frameId_;

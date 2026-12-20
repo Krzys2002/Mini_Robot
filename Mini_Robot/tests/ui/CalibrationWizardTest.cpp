@@ -1,3 +1,4 @@
+#include "ui/WorkspaceDialog.hpp"
 #include "app/CalibrationController.hpp"
 #include "calibration/QtCalibrationProfileStore.hpp"
 #include "app/DesktopController.hpp"
@@ -40,10 +41,13 @@
 #include <QScrollBar>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <optional>
 
 namespace {
 using namespace micro_robot;
@@ -60,6 +64,17 @@ bool processUntil(const std::function<bool()>& predicate)
     }
     return predicate();
 }
+QMessageBox* visibleCalibrationConfirmation()
+{
+    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) return box;
+    for (auto* window : QApplication::topLevelWidgets()) {
+        for (auto* box : window->findChildren<QMessageBox*>()) {
+            if (box->isVisible()) return box;
+        }
+    }
+    return nullptr;
+}
+
 template<typename Action>
 void answerCalibrationWarning(Action action, QMessageBox::StandardButton answer = QMessageBox::Ok,
                               const QString& expectedText = {})
@@ -68,7 +83,7 @@ void answerCalibrationWarning(Action action, QMessageBox::StandardButton answer 
     QTimer timer;
     timer.setSingleShot(true);
     QObject::connect(&timer, &QTimer::timeout, &timer, [&] {
-        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        auto* box = visibleCalibrationConfirmation();
         if (!box) return;
         EXPECT_EQ(box->icon(), QMessageBox::Warning);
         if (!expectedText.isEmpty()) {
@@ -497,9 +512,77 @@ TEST(CalibrationWizardTest, ShutdownDoesNotWaitForInFlightDetection)
     ASSERT_TRUE(processUntil([&] { return fixture.controller->isStopped(); }));
     EXPECT_TRUE(fixture.controller->session().views().empty());
 }
-TEST(CalibrationWizardTest, ClosingMainWindowClosesItsCalibrationDialog)
+TEST(CalibrationWizardTest, EmbeddedConfirmationCancelsOnEscapeOutsideTheOverlay)
 {
-    CaptureFixture fixture;
+    QWidget window;
+    QWidget host(&window);
+    host.setObjectName("workspaceDialogHost");
+    QPushButton covered(&host);
+    QPushButton safety(&window);
+    window.show();
+    QTimer::singleShot(0, &window, [&] {
+        auto* message = window.findChild<QMessageBox*>();
+        EXPECT_TRUE(message && message->isVisible());
+        EXPECT_FALSE(covered.isEnabled());
+        EXPECT_TRUE(safety.isEnabled());
+        safety.setFocus();
+        QTest::keyClick(&safety, Qt::Key_Escape);
+        if (message) {
+            EXPECT_FALSE(message->isVisible());
+            if (message->isVisible()) message->reject();
+        }
+    });
+    const auto answer = workspaceMessage(&window, QMessageBox::Warning, "Change length unit",
+        "Recalculate the typed values?", QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+    EXPECT_EQ(answer, QMessageBox::Cancel);
+    EXPECT_TRUE(covered.isEnabled());
+}
+
+TEST(CalibrationWizardTest, EmbeddedEditorCanConfirmWithoutReopeningCoveredControls)
+{
+    QWidget window;
+    QWidget host(&window);
+    host.setObjectName("workspaceDialogHost");
+    QPushButton covered(&host);
+    QDialog editor(&covered);
+    window.show();
+
+    QTimer::singleShot(0, &editor, [&] {
+        QDialog unrelated(&covered);
+        QTimer::singleShot(0, &unrelated, &QDialog::accept);
+        EXPECT_EQ(runWorkspaceDialog(unrelated), QDialog::Rejected);
+
+        bool sawConfirmation = false;
+        QTimer answer;
+        answer.setSingleShot(true);
+        QObject::connect(&answer, &QTimer::timeout, &editor, [&] {
+            auto* message = window.findChild<QMessageBox*>();
+            if (!message) return;
+            sawConfirmation = message->isVisible() && message->isEnabled();
+            EXPECT_EQ(message->window(), &window);
+            EXPECT_FALSE(editor.isEnabled());
+            EXPECT_FALSE(covered.isEnabled());
+            message->button(QMessageBox::Ok)->click();
+        });
+        answer.start(0);
+        const auto result = workspaceMessage(&editor, QMessageBox::Warning, "Replace marker entries?",
+            "Importing replaces the current markers.", QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        EXPECT_TRUE(sawConfirmation);
+        EXPECT_EQ(result, QMessageBox::Ok);
+        EXPECT_TRUE(editor.isEnabled());
+        EXPECT_FALSE(covered.isEnabled());
+        editor.accept();
+    });
+    EXPECT_EQ(runWorkspaceDialog(editor), QDialog::Accepted);
+    EXPECT_TRUE(covered.isEnabled());
+    EXPECT_FALSE(window.findChild<QWidget*>("workspaceDialogOverlay"));
+}
+
+TEST(CalibrationWizardTest, EmbeddedCalibrationDismissesItsPickerAndCancelsOnClose)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    CaptureFixture fixture{{}, directory.path()};
     SimulationTransport transport;
     WorldModel world;
     RobotManager robots{transport, world};
@@ -510,9 +593,46 @@ TEST(CalibrationWizardTest, ClosingMainWindowClosesItsCalibrationDialog)
     auto* open = window.findChild<QPushButton*>(QStringLiteral("openCalibration"));
     ASSERT_NE(open, nullptr);
     open->click();
+    auto* choose = window.findChild<QPushButton*>("chooseCameraCalibration");
+    ASSERT_TRUE(choose && choose->isVisible());
+    choose->click();
     auto* dialog = window.findChild<CalibrationWizard*>();
     ASSERT_NE(dialog, nullptr);
     EXPECT_TRUE(dialog->isVisible());
+    EXPECT_EQ(dialog->window(), &window);
+
+    fixture.frame(1);
+    auto* load = dialog->findChild<QPushButton*>("calibrationLoadFile");
+    ASSERT_NE(load, nullptr);
+    ASSERT_TRUE(processUntil([&] { return load->isEnabled(); }));
+    bool dismissed = false;
+    QTimer dismiss;
+    dismiss.setSingleShot(true);
+    QObject::connect(&dismiss, &QTimer::timeout, &dismiss, [&] {
+        auto* picker = window.findChild<QFileDialog*>();
+        if (!picker) picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        ASSERT_NE(picker, nullptr);
+        EXPECT_EQ(picker->window(), &window);
+        EXPECT_FALSE(picker->isWindow());
+        EXPECT_TRUE(picker->isVisible());
+        dismissed = true;
+        QTest::keyClick(picker, Qt::Key_Escape);
+        EXPECT_FALSE(picker->isVisible());
+        if (picker->isVisible()) picker->reject();
+    });
+    dismiss.start(0);
+    load->click();
+    EXPECT_TRUE(dismissed);
+    EXPECT_EQ(window.findChild<QWidget*>("workspaceDialogOverlay"), nullptr);
+    EXPECT_TRUE(dialog->isVisible());
+    auto* back = window.findChild<QPushButton*>("workspaceBack");
+    ASSERT_TRUE(back && back->isVisible());
+    back->click();
+    EXPECT_FALSE(dialog->isVisible());
+    ASSERT_TRUE(choose->isVisible());
+    choose->click();
+    ASSERT_TRUE(dialog->isVisible());
+
     window.close();
     EXPECT_FALSE(dialog->isVisible());
     EXPECT_EQ(fixture.controller->session().state(), CalibrationCaptureState::Cancelled);
@@ -543,6 +663,7 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
     auto* preview = window.findChild<QDialog*>("calibrationUiPreview");
     ASSERT_NE(preview, nullptr);
     ASSERT_TRUE(preview->isVisible());
+    EXPECT_EQ(preview->window(), &window);
     auto* tabs = preview->findChild<QTabWidget*>("calibrationPreviewStages");
     ASSERT_NE(tabs, nullptr);
     const auto stages = {"Camera", "Workspace", "Tabletop", "Robot", "Surveyed references"};
@@ -564,9 +685,12 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
         auto* page = tabs->currentWidget();
         auto* transform = page->findChild<QWidget*>("workspaceScroll");
         ASSERT_NE(transform, nullptr);
-        auto* image = transform->findChild<WorkspaceImageView*>("workspaceImage");
-        ASSERT_NE(image, nullptr);
-        auto* zoom = transform->findChild<QPushButton*>("workspaceImageZoomIn");
+        auto* editor = page->findChild<QWidget*>("workspaceImageEditor");
+        ASSERT_NE(editor, nullptr);
+        auto* image = editor->findChild<WorkspaceImageView*>("workspaceImage");
+        ASSERT_TRUE(image && image->isVisible());
+        EXPECT_LT(transform->mapTo(&window, transform->rect().topRight()).x(), image->mapTo(&window, QPoint{}).x());
+        auto* zoom = editor->findChild<QPushButton*>("workspaceImageZoomIn");
         ASSERT_NE(zoom, nullptr);
         ASSERT_TRUE(zoom->isEnabled());
         zoom->click();
@@ -575,21 +699,23 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
         EXPECT_EQ(image->corners.size(), index == 1 ? 1U : 0U);
         EXPECT_EQ(image->markers.size(), index == 2 ? 1U : 0U);
 
-        auto* fullScreen = transform->findChild<QPushButton*>("workspaceImageFullScreen");
+        auto* fullScreen = editor->findChild<QPushButton*>("workspaceImageFullScreen");
         ASSERT_NE(fullScreen, nullptr);
+        const auto expandText = fullScreen->text();
         fullScreen->click();
-        auto* editorWindow = page->findChild<QDialog*>("workspaceImageFullScreenWindow");
-        ASSERT_NE(editorWindow, nullptr);
-        EXPECT_EQ(image->window(), editorWindow);
-        EXPECT_TRUE(editorWindow->isFullScreen());
-        QTest::keyClick(editorWindow, Qt::Key_Escape);
-        EXPECT_EQ(image->window(), preview);
+        EXPECT_EQ(page->findChild<QDialog*>("workspaceImageFullScreenWindow"), nullptr);
+        EXPECT_EQ(image->window(), &window);
+        EXPECT_NE(fullScreen->text(), expandText);
+        fullScreen->click();
+        EXPECT_EQ(fullScreen->text(), expandText);
 
-        auto* clear = transform->findChild<QPushButton*>("workspaceImageSampleReset");
+        auto* clear = editor->findChild<QPushButton*>("workspaceImageSampleReset");
         ASSERT_NE(clear, nullptr);
-        QTimer::singleShot(0, [] {
-            auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        QTimer::singleShot(0, [&window] {
+            auto* confirmation = visibleCalibrationConfirmation();
             ASSERT_NE(confirmation, nullptr);
+            EXPECT_EQ(confirmation->window(), &window);
+            EXPECT_FALSE(confirmation->isWindow());
             EXPECT_TRUE(confirmation->text().contains("1 practice point"));
             confirmation->button(QMessageBox::Ok)->click();
         });
@@ -616,13 +742,15 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
     EXPECT_FALSE(survey->findChild<QPushButton*>("applyCameraSurvey")->isEnabled());
     EXPECT_TRUE(survey->findChild<QLineEdit*>("extrinsicSurveyMethod")->isReadOnly());
 
-    const auto checkWidths = [preview, tabs](int width) {
-        preview->resize(width, 640);
+    const auto checkLayout = [&window, tabs](std::optional<int> preferredWidth) {
+        constexpr std::array sectionsByStage{"", "tabletopCalibrationTabs", "tabletopCalibrationTabs",
+                                              "robotCalibrationTabs", "referenceCalibrationTabs"};
         for (int stage = 0; stage < tabs->count(); ++stage) {
             tabs->setCurrentIndex(stage);
             SCOPED_TRACE(tabs->tabText(stage).toStdString());
             auto* page = tabs->currentWidget();
-            auto* sections = page->findChild<QTabWidget*>();
+            const auto* name = sectionsByStage.at(static_cast<std::size_t>(stage));
+            auto* sections = *name ? page->findChild<QTabWidget*>(name) : nullptr;
             const int sectionCount = sections ? sections->count() : 1;
             for (int section = 0; section < sectionCount; ++section) {
                 if (sections) {
@@ -631,20 +759,31 @@ TEST(GuidedCalibrationTest, StagePreviewIsDebugOnlyAndDoesNotCreateCalibration)
                 }
                 QApplication::processEvents();
                 SCOPED_TRACE(sections ? sections->tabText(section).toStdString() : "");
-                EXPECT_LE(preview->width(), width);
+                const int width = std::max(preferredWidth.value_or(0), window.minimumWidth());
+                window.resize(width, 640);
+                QApplication::processEvents();
+                EXPECT_EQ(window.width(), std::max(width, window.minimumWidth()));
                 for (auto* scroll : page->findChildren<QScrollArea*>()) {
-                    if (scroll->isVisible()) {
-                        EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+                    if (!scroll->isVisible()) continue;
+                    auto* horizontal = scroll->horizontalScrollBar();
+                    if (preferredWidth) {
+                        EXPECT_EQ(horizontal->maximum(), 0);
                     }
+                    if (horizontal->maximum() == 0) continue;
+                    EXPECT_TRUE(horizontal->isVisible());
+                    horizontal->setValue(horizontal->maximum());
+                    const QPoint edge = scroll->widget()->rect().topRight();
+                    EXPECT_LT(scroll->widget()->mapTo(scroll->viewport(), edge).x(), scroll->viewport()->width());
+                    horizontal->setValue(0);
                 }
             }
         }
     };
-    checkWidths(940);
+    checkLayout(940);
     auto largeFont = preview->font();
     largeFont.setPointSize(16);
     preview->setFont(largeFont);
-    checkWidths(760);
+    checkLayout(std::nullopt);
 
     EXPECT_FALSE(fixture.controller->profile());
     EXPECT_TRUE(fixture.controller->session().views().empty());
@@ -677,11 +816,15 @@ TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabl
     window.show();
     const auto button = [&window](const char* name) { return window.findChild<QPushButton*>(name); };
     button("openCalibration")->click();
+    auto* chooser = window.findChild<QDialog*>("calibrationChooser");
+    ASSERT_TRUE(chooser && chooser->isVisible());
+    ASSERT_EQ(chooser->window(), &window);
+    button("chooseCameraCalibration")->click();
     auto* camera = window.findChild<CalibrationWizard*>();
     auto* dialog = window.findChild<WorkspaceCalibrationDialog*>();
     ASSERT_NE(camera, nullptr);
     ASSERT_NE(dialog, nullptr);
-    EXPECT_EQ(window.findChild<QDialog*>("calibrationChooser"), nullptr);
+    EXPECT_FALSE(chooser->isVisible());
     EXPECT_FALSE(dialog->isVisible());
     EXPECT_FALSE(button("cameraCalibrationNext")->isEnabled());
 
@@ -698,11 +841,12 @@ TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabl
     ASSERT_TRUE(dialog->isVisible());
     EXPECT_EQ(dialog->stage(), WorkspaceCalibrationDialog::Stage::Workspace);
     EXPECT_FALSE(button("workspaceCalibrationNext")->isEnabled());
+    auto* workspaceFeed = dialog->findChild<CameraImageView*>("workspaceLivePreview");
+    ASSERT_TRUE(workspaceFeed && workspaceFeed->isVisible());
+    EXPECT_EQ(workspaceFeed->window(), &window);
 
     dialog->close();
-    button("openCalibration")->click();
-    auto* chooser = window.findChild<QDialog*>("calibrationChooser");
-    ASSERT_NE(chooser, nullptr);
+    ASSERT_TRUE(chooser->isVisible());
     EXPECT_TRUE(button("chooseCameraCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
@@ -724,6 +868,20 @@ TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabl
     button("workspaceCalibrationNext")->click();
     ASSERT_TRUE(dialog->isVisible());
     EXPECT_EQ(dialog->stage(), WorkspaceCalibrationDialog::Stage::Tabletop);
+    auto* viewTabs = dialog->findChild<QTabWidget*>("tabletopVisualTabs");
+    ASSERT_TRUE(viewTabs && viewTabs->isVisible());
+    ASSERT_EQ(viewTabs->count(), 2);
+    EXPECT_EQ(viewTabs->tabText(0), "All points");
+    EXPECT_EQ(viewTabs->tabText(1), "Detected board");
+    EXPECT_EQ(viewTabs->currentIndex(), 0);
+    EXPECT_EQ(viewTabs->window(), &window);
+    QTest::mouseClick(viewTabs->tabBar(), Qt::LeftButton, {}, viewTabs->tabBar()->tabRect(1).center());
+    EXPECT_EQ(viewTabs->currentIndex(), 1);
+    auto* boardCheck = dialog->findChild<QCheckBox*>("workspaceBoardCheck");
+    ASSERT_NE(boardCheck, nullptr);
+    EXPECT_TRUE(boardCheck->isVisible());
+    QTest::mouseClick(viewTabs->tabBar(), Qt::LeftButton, {}, viewTabs->tabBar()->tabRect(0).center());
+    EXPECT_EQ(viewTabs->currentIndex(), 0);
     ASSERT_TRUE(workspace.boundaryConfirmed());
     EXPECT_FALSE(workspace.profile());
     EXPECT_FALSE(button("workspaceCalibrationNext")->isEnabled());
@@ -745,10 +903,13 @@ TEST(GuidedCalibrationTest, PrerequisitesAndAcceptanceAdvanceCameraWorkspaceTabl
     ASSERT_NE(robot, nullptr);
     EXPECT_TRUE(robot->isVisible());
     EXPECT_FALSE(button("robotCalibrationNext")->isEnabled());
+    auto* robotFeed = robot->findChild<CameraImageView*>("robotCalibrationLivePreview");
+    ASSERT_TRUE(robotFeed && robotFeed->isVisible());
+    EXPECT_EQ(robotFeed->window(), &window);
     EXPECT_EQ(window.findChild<QDialog*>("otherCalibration"), nullptr);
 
     robot->close();
-    button("openCalibration")->click();
+    ASSERT_TRUE(chooser->isVisible());
     EXPECT_TRUE(button("chooseTabletopCalibration")->isEnabled());
     EXPECT_TRUE(button("chooseRobotCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
@@ -812,17 +973,25 @@ TEST(GuidedCalibrationTest, SurveyedReferencesFinishAndGeometryEditResetStageAcc
     ASSERT_TRUE(workspace.profile() && workspace.profile()->references);
 
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    button("openCalibration")->click();
     ASSERT_TRUE(button("chooseOtherCalibration")->isEnabled());
     workspace.configure(QString::fromStdString(profile.workspaceId), 1.1, .5, .5, .25);
     EXPECT_FALSE(button("chooseTabletopCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
 
+    button("chooseCameraCalibration")->click();
+    auto* wizard = window.findChild<CalibrationWizard*>();
+    ASSERT_TRUE(wizard && wizard->isVisible());
+    bool rejected = false;
+    QObject::connect(wizard, &QDialog::rejected, &window, [&] { rejected = true; });
+
     answerCalibrationWarning([&] { window.close(); }, QMessageBox::Cancel, "calibration work that has not been saved");
     EXPECT_TRUE(window.isVisible());
+    EXPECT_FALSE(rejected);
     answerCalibrationWarning([&] { window.close(); }, QMessageBox::Ok, "calibration work that has not been saved");
     EXPECT_FALSE(window.isVisible());
+    EXPECT_TRUE(rejected);
+    EXPECT_TRUE(fixture.controller->message().contains("Capture discarded"));
 }
 
 TEST(CalibrationWizardTest, StaleAndOutOfOrderFramesCannotBeCaptured)
@@ -1936,10 +2105,14 @@ TEST(CalibrationGuidanceUiTest, SmallWindowKeepsWrappedHelpAndControlsAccessible
     f.wizard->findChild<QToolButton*>("calibrationHelpToggle")->click();
     QApplication::processEvents();
     auto* scroll = f.wizard->findChild<QScrollArea*>("calibrationScroll");
+    auto* instructions = f.wizard->findChild<QLabel*>("calibrationInstructions");
     auto* help = f.wizard->findChild<QLabel*>("calibrationHelp");
-    ASSERT_TRUE(scroll); ASSERT_TRUE(help);
+    ASSERT_TRUE(scroll && instructions && help);
     EXPECT_GT(scroll->verticalScrollBar()->maximum(), 0);
-    EXPECT_GE(help->height(), help->heightForWidth(help->width()));
+    for (auto* text : {instructions, help}) {
+        EXPECT_TRUE(text->sizePolicy().hasHeightForWidth());
+        EXPECT_GE(text->height(), text->heightForWidth(text->width()));
+    }
     // Primary actions stay outside the scrolling help/preview content.
     const QPoint position = f.button("calibrationCapture")->mapTo(f.wizard.get(), QPoint{});
     EXPECT_TRUE(f.wizard->rect().contains(QRect{position, f.button("calibrationCapture")->size()}));

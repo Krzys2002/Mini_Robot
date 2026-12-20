@@ -5,7 +5,7 @@ with durable profiles for an exact camera identity and delivered image size.
 
 ## Operator workflow
 
-1. Select and start the camera, then open **Calibration…**, then **Camera** if the chooser appears.
+1. Select and start the camera, then open **Calibration** in the left menu and choose **Camera**.
    The first valid frame supplies the actual negotiated resolution. The controller
    automatically looks up that camera/resolution's saved profile; the dialog shows
    its identity, dimensions, RMS and loaded/missing/rejected status.

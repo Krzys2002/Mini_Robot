@@ -3,7 +3,6 @@
 #include "app/RobotKeepOutController.hpp"
 
 #include <QComboBox>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -23,17 +22,14 @@ RobotKeepOutPanel::RobotKeepOutPanel(RobotKeepOutController& keepOuts, QWidget* 
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::PlainText);
     layout->addWidget(status_);
-    auto* controls = new QHBoxLayout;
     lost_ = new QComboBox(this);
     lost_->setObjectName(QStringLiteral("robotKeepOutLost"));
     lost_->setToolTip(QStringLiteral("Lost robots whose keep-out is retained at their last pose"));
     release_ = new QPushButton(QStringLiteral("Release lost keep-out"), this);
     release_->setObjectName(QStringLiteral("robotKeepOutRelease"));
     release_->setToolTip(QStringLiteral("Only after checking that the robot is no longer there"));
-    controls->addWidget(lost_);
-    controls->addWidget(release_);
-    controls->addStretch();
-    layout->addLayout(controls);
+    layout->addWidget(lost_);
+    layout->addWidget(release_);
 
     connect(release_, &QPushButton::clicked, this, [this] {
         if (lost_->currentIndex() < 0) return;

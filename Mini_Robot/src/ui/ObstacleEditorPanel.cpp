@@ -80,7 +80,8 @@ void ObstacleWorldView::paintEvent(QPaintEvent*)
     const auto area = workspaceRect();
     if (!draft || area.isEmpty()) {
         painter.setPen(Qt::white);
-        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("Activate a calibrated workspace frame to edit obstacles."));
+        painter.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap,
+                         QStringLiteral("Activate a calibrated workspace frame to edit obstacles."));
         return;
     }
     painter.setRenderHint(QPainter::Antialiasing);
@@ -290,11 +291,18 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     save_ = button("obstacleSave", QStringLiteral("Save map"));
     load_ = button("obstacleLoad", QStringLiteral("Load map"));
     discard_ = button("obstacleDiscard", QStringLiteral("Discard draft"));
-    grid->addWidget(off_, 0, 0); grid->addWidget(select_, 0, 1); grid->addWidget(rectangle_, 0, 2);
-    grid->addWidget(polygon_, 0, 3); grid->addWidget(redraw_, 0, 4);
-    grid->addWidget(finish_, 1, 0); grid->addWidget(undo_, 1, 1); grid->addWidget(cancel_, 1, 2);
-    grid->addWidget(remove_, 1, 3);
-    grid->addWidget(save_, 2, 0); grid->addWidget(load_, 2, 1); grid->addWidget(discard_, 2, 2);
+    grid->addWidget(off_, 0, 0);
+    grid->addWidget(select_, 0, 1);
+    grid->addWidget(rectangle_, 1, 0);
+    grid->addWidget(polygon_, 1, 1);
+    grid->addWidget(redraw_, 2, 0, 1, 2);
+    grid->addWidget(finish_, 3, 0);
+    grid->addWidget(undo_, 3, 1);
+    grid->addWidget(cancel_, 4, 0);
+    grid->addWidget(remove_, 4, 1);
+    grid->addWidget(save_, 5, 0);
+    grid->addWidget(load_, 5, 1);
+    grid->addWidget(discard_, 6, 0, 1, 2);
     occupancyGrid_ = new QComboBox(this);
     occupancyGrid_->setObjectName(QStringLiteral("obstacleOccupancyGrid"));
     occupancyGrid_->setToolTip(QStringLiteral("Debug layer: rasterize the draft into planning cells"));
@@ -302,13 +310,13 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     for (const double size : {kDefaultGridCellSizeMeters, kCoarseOccupancyPreviewCellMeters}) {
         occupancyGrid_->addItem(QStringLiteral("Grid %1 mm").arg(size * kMillimetresPerMetre), size);
     }
-    grid->addWidget(occupancyGrid_, 2, 3);
+    grid->addWidget(occupancyGrid_, 7, 0);
     planningMap_ = new QCheckBox(QStringLiteral("Planning map"), this);
     planningMap_->setObjectName(QStringLiteral("obstaclePlanningMapLayer"));
     planningMap_->setToolTip(QStringLiteral(
         "Debug layer: the published planning map's blocked cells and the cells inflated for the robot footprint"));
     planningMap_->setEnabled(false);
-    grid->addWidget(planningMap_, 2, 4);
+    grid->addWidget(planningMap_, 7, 1);
     layout->addLayout(grid);
     status_ = new QLabel(this);
     status_->setObjectName(QStringLiteral("obstacleStatus"));
@@ -354,6 +362,12 @@ ObstacleEditorPanel::ObstacleEditorPanel(ObstacleEditorController& editor, QWidg
     refresh();
 }
 
+ObstacleWorldView* ObstacleEditorPanel::takeWorldView()
+{
+    layout()->removeWidget(view_);
+    return view_;
+}
+
 void ObstacleEditorPanel::bindPlanningMaps(const PlanningMapController& maps)
 {
     if (maps_) disconnect(maps_, nullptr, this, nullptr);
@@ -372,6 +386,7 @@ void ObstacleEditorPanel::refresh()
     const auto tool = editor_.tool();
     const bool hasSelection = draft && draft->selected();
     const bool pending = draft && !draft->pendingPoints().empty();
+    view_->setEnabled(edit);
     off_->setEnabled(tool != ObstacleTool::None);
     select_->setEnabled(edit && tool != ObstacleTool::Select);
     rectangle_->setEnabled(edit && (!redraw_->isChecked() || hasSelection));

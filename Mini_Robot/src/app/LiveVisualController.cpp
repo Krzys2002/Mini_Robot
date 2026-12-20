@@ -301,7 +301,7 @@ bool LiveVisualController::setTargetFromImage(const QString& source, std::uint32
         return false;
     }
     const auto world = mapImagePointToWorld(source, width, height, u, v, capturedAt, workspaceRevision, space);
-    if (!world) {
+    if (!world || (provenance_ && capturedAt < provenance_->capturedAt)) {
         status_ = QStringLiteral("Image target rejected — stale frame or camera, resolution, or calibration changed");
         publish();
         return false;
@@ -351,8 +351,8 @@ bool LiveVisualController::canMapImage(const QString& source, std::uint32_t widt
         && activeBounds && *activeBounds == profile->bounds
         && source == source_ && calibrationIdentity() == QString::fromStdString(profile->intrinsics.sourceId)
         && streaming_ && width == profile->intrinsics.width && height == profile->intrinsics.height
-        && age >= Duration::zero() && age < settings_.loop.maximumObservationAge
-        && (!provenance_ || capturedAt >= provenance_->capturedAt);
+        // The displayed frame can trail tracking while preview correction runs.
+        && age >= Duration::zero() && age < settings_.loop.maximumObservationAge;
 }
 bool LiveVisualController::canEditPathFromImage(const QString& source, std::uint32_t width,
     std::uint32_t height, Timestamp capturedAt, const QString& workspaceRevision) const

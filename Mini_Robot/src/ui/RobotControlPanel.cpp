@@ -6,6 +6,7 @@
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -17,13 +18,14 @@ namespace {
 // Spin box arrow steps between zero and the speed ceiling.
 constexpr double kSpeedStepsPerRange = 10.0;
 } // namespace
-RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* parent)
+RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* parent, QWidget* safetyBar)
     : QWidget(parent), controller_(controller)
 {
     auto* layout = new QGridLayout(this);
     auto* selector = new QComboBox(this);
     selector->setObjectName(QStringLiteral("robotSelector"));
-    selector->setMinimumContentsLength(25);
+    selector->setAccessibleName(QStringLiteral("Select robot"));
+    selector->setMinimumContentsLength(safetyBar ? 13 : 25);
     selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto button = [this](const char* name, const QString& text) {
         auto* result = new QPushButton(text, this);
@@ -72,22 +74,53 @@ RobotControlPanel::RobotControlPanel(DesktopController& controller, QWidget* par
     emergency->setFocusPolicy(Qt::ClickFocus);
     emergency->setStyleSheet(QStringLiteral("QPushButton { font-weight: bold; padding: 8px; } QPushButton:enabled { background: #a40000; color: white; } QPushButton:disabled { background: #dedede; color: #666666; }"));
     emergency->setToolTip(QStringLiteral("Requests a latched emergency stop for every registered robot. Use explicit clear only after resolving the cause and confirming conditions are safe. Physical execution is unconfirmed."));
-    layout->addWidget(selector, 0, 0, 1, 3);
-    layout->addWidget(scan, 0, 3);
-    layout->addWidget(connectRobot, 0, 4);
-    layout->addWidget(disconnectRobot, 0, 5);
-    layout->addWidget(connection, 1, 0, 1, 2);
-    layout->addWidget(telemetry, 1, 2, 1, 4);
-    layout->addWidget(linear, 2, 0);
-    layout->addWidget(angular, 2, 1);
-    layout->addWidget(forward, 2, 2);
-    layout->addWidget(backward, 2, 3);
-    layout->addWidget(left, 2, 4);
-    layout->addWidget(right, 2, 5);
-    layout->addWidget(stop, 3, 0, 1, 2);
-    layout->addWidget(emergency, 3, 2, 1, 3);
-    layout->addWidget(clearEmergency, 3, 5);
-    layout->addWidget(status, 4, 0, 1, 6);
+    if (safetyBar) {
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(telemetry, 0, 0, 1, 2);
+        layout->addWidget(linear, 1, 0);
+        layout->addWidget(angular, 1, 1);
+        layout->addWidget(forward, 2, 0);
+        layout->addWidget(backward, 2, 1);
+        layout->addWidget(left, 3, 0);
+        layout->addWidget(right, 3, 1);
+        layout->addWidget(clearEmergency, 4, 0, 1, 2);
+        layout->addWidget(status, 5, 0, 1, 2);
+
+        auto* connectionControls = new QWidget(safetyBar);
+        connectionControls->setObjectName(QStringLiteral("workspaceRobotConnectionControls"));
+        auto* connectionLayout = new QHBoxLayout(connectionControls);
+        connectionLayout->setContentsMargins(0, 0, 0, 0);
+        connectionLayout->addWidget(selector);
+        connectionLayout->addWidget(scan);
+        connectionLayout->addWidget(connectRobot);
+        connectionLayout->addWidget(disconnectRobot);
+        connection->setWordWrap(true);
+        connectionLayout->addWidget(connection, 1);
+        connect(&controller, &DesktopController::telemetryDescriptionChanged, connection, &QLabel::setToolTip);
+
+        auto* safetyLayout = new QHBoxLayout(safetyBar);
+        safetyLayout->setContentsMargins(0, 0, 0, 0);
+        safetyLayout->addWidget(connectionControls, 1);
+        safetyLayout->addWidget(stop);
+        safetyLayout->addWidget(emergency);
+    } else {
+        layout->addWidget(selector, 0, 0, 1, 3);
+        layout->addWidget(scan, 0, 3);
+        layout->addWidget(connectRobot, 0, 4);
+        layout->addWidget(disconnectRobot, 0, 5);
+        layout->addWidget(connection, 1, 0, 1, 2);
+        layout->addWidget(telemetry, 1, 2, 1, 4);
+        layout->addWidget(linear, 2, 0);
+        layout->addWidget(angular, 2, 1);
+        layout->addWidget(forward, 2, 2);
+        layout->addWidget(backward, 2, 3);
+        layout->addWidget(left, 2, 4);
+        layout->addWidget(right, 2, 5);
+        layout->addWidget(stop, 3, 0, 1, 2);
+        layout->addWidget(emergency, 3, 2, 1, 3);
+        layout->addWidget(clearEmergency, 3, 5);
+        layout->addWidget(status, 4, 0, 1, 6);
+    }
     connect(selector, &QComboBox::activated, this, [&controller, selector](int index) {
         controller.selectRobot(selector->itemData(index).toUInt());
     });

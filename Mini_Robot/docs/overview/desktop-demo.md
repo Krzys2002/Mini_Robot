@@ -40,12 +40,11 @@ for identifiers, replacement rules, logging, and manual checks.
    disconnected robot, and registered Robot 1 with an unknown pose.
 2. Select a camera. The Active camera source panel names it and shows Stopped.
 3. Start camera enables the source. The display shows frame sequence,
-   actual capture dimensions, and elapsed capture time. **Vision debug…** opens
-   the separate [matched-frame detector preview](../vision/debug-overlay.md).
+   actual capture dimensions, and elapsed capture time. Select **Vision diagnostics** to see the right-hand [matched-frame detector preview](../vision/debug-overlay.md).
 4. Stop camera disables frame production. The last frame description remains.
    Selecting another camera stops a running source first; the new one starts
    stopped. Removing the selected device clears the selection.
-5. Connect robot establishes a simulated session and displays 3.7 V telemetry.
+5. In the bottom bar, select the simulated robot and press **Connect**. Hover over the connection status to see its 3.7 V telemetry.
    A robot pose remains unknown until a calibrated marker measurement is available.
 6. Disconnect robot ends telemetry; the last stored pose remains visible. A real
    pending connection can be cancelled through the same disconnect button.
@@ -128,7 +127,7 @@ standalone packaging remain unverified features.
 
 The composition also connects camera input/frame events to the independent
 [vision worker](../vision/apriltag-detection.md). The main window displays the
-last processed frame's tag count and detector milliseconds. The debug dialog
+last processed frame's tag count and detector milliseconds. The **Vision diagnostics** workspace
 also shows boundaries, IDs, front arrows and diagnostic timing/quality on its
 matching raw image. Metric observations from `VisionController` feed the tracker and WorldModel;
 they do not issue robot commands. Shutdown drains this worker along

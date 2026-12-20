@@ -1,13 +1,17 @@
 #include "ui/MainWindow.hpp"
+#include "ui/CalibrationImageView.hpp"
 #include "ui/WorkspaceMapPainting.hpp"
 #include "ui/VisionDebugView.hpp"
 #include "app/VisionController.hpp"
 #include "app/DesktopController.hpp"
+#include "app/LiveVisualController.hpp"
+#include "app/ObstacleEditorController.hpp"
 #include "app/WorkspaceCalibrationController.hpp"
 #include "calibration/OpenCvCalibrationUndistorter.hpp"
 #include "calibration/OpenCvWorkspaceHomographySolver.hpp"
 #include "calibration/QtWorkspaceProfileStore.hpp"
 #include "infrastructure/logging/Logger.hpp"
+#include "infrastructure/configuration/ApplicationConfig.hpp"
 #include "simulation/FakeCameraSourceFactory.hpp"
 #include "simulation/SimulationTransport.hpp"
 #include "ManualBackends.hpp"
@@ -21,7 +25,9 @@
 #include <QImage>
 #include <QLabel>
 #include <QPushButton>
+#include <QStackedWidget>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <gtest/gtest.h>
 
@@ -100,19 +106,50 @@ class NoMarkers final : public IMarkerDetector {
 public:
     MarkerDetections detect(const Frame&) override { return {}; }
 };
-TEST(VisionDebugViewTest, MainWindowOpensAndClosesDebugDialogWithoutExtraProcessing)
+TEST(VisionDebugViewTest, MainWindowSwitchesBetweenCameraAndVisionInOneWorkspace)
 {
     DesktopFixture fixture;
     auto& window = fixture.window;
     VisionController vision{std::make_unique<NoMarkers>(), fixture.logger.channel("vision")};
     window.bindVision(vision);
     window.show();
-    auto* action = window.findChild<QPushButton*>("openVisionDebug");
-    ASSERT_NE(action, nullptr); action->click(); QApplication::processEvents();
-    auto* dialog = window.findChild<VisionDebugDialog*>("visionDebugDialog");
-    ASSERT_NE(dialog, nullptr); EXPECT_TRUE(dialog->isVisible());
+    auto* workspace = window.findChild<QStackedWidget*>("workspaceViews");
+    auto* camera = window.findChild<CameraImageView*>("mainCameraPreview");
+    auto* action = fixture.button("openVisionDebug");
+    auto* back = fixture.button("workspaceBack");
+    ASSERT_TRUE(workspace && camera && action && back);
+    ASSERT_TRUE(camera->isVisible());
+    EXPECT_FALSE(back->isVisible());
+    EXPECT_LT(action->mapTo(&window, action->rect().topRight()).x(), camera->mapTo(&window, QPoint{}).x());
+
+    fixture.button("startCamera")->click();
+    fixture.advanceTo(Timestamp{1s + 100ms});
+    EXPECT_TRUE(camera->hasImage());
+    action->click();
+    QApplication::processEvents();
+    auto* visionView = window.findChild<VisionDebugDialog*>("visionDebugDialog");
+    ASSERT_NE(visionView, nullptr);
+    EXPECT_TRUE(visionView->isVisible());
+    EXPECT_FALSE(visionView->isWindow());
+    EXPECT_EQ(visionView->window(), &window);
+    EXPECT_TRUE(workspace->isAncestorOf(visionView));
+    EXPECT_FALSE(camera->isVisible());
+    ASSERT_TRUE(back->isVisible());
+    EXPECT_LT(back->mapTo(&window, back->rect().topRight()).x(), visionView->mapTo(&window, QPoint{}).x());
+    for (const auto* widget : QApplication::topLevelWidgets()) {
+        EXPECT_FALSE(widget != &window && widget->isVisible());
+    }
+
+    back->click();
+    EXPECT_FALSE(visionView->isVisible());
+    EXPECT_TRUE(camera->isVisible());
+    EXPECT_TRUE(camera->hasImage());
+    fixture.button("stopCamera")->click();
+    fixture.advanceTo(Timestamp{1s + 200ms});
+    EXPECT_FALSE(camera->hasImage());
+
     window.close(); QApplication::processEvents();
-    EXPECT_FALSE(dialog->isVisible());
+    EXPECT_FALSE(visionView->isVisible());
     EXPECT_FALSE(vision.busy());
     vision.shutdown();
 }
@@ -129,6 +166,55 @@ TEST(MainWindowSmokeTest, OpensAndCloses)
     EXPECT_TRUE(fixture.window.close());
     QApplication::processEvents();
     EXPECT_FALSE(fixture.window.isVisible());
+}
+
+TEST(MainWindowSmokeTest, VisualControlAndObstacleEditingShareTheRightCamera)
+{
+    DesktopFixture fixture;
+    auto& window = fixture.window;
+    VisionController vision{std::make_unique<NoMarkers>(), fixture.logger.channel("vision")};
+    LiveVisualController control{fixture.controller, fixture.world, fixture.robots, LiveVisualSettings::fromApplication({})};
+    ObstacleEditorController obstacles{fixture.world, nullptr};
+    window.bindVisualControl(control, vision, &obstacles);
+    window.show();
+
+    auto* workspace = window.findChild<QStackedWidget*>("workspaceViews");
+    auto* sidebar = window.findChild<QStackedWidget*>("workspaceSidebar");
+    auto* controlAction = fixture.button("openVisualControl");
+    auto* obstacleAction = fixture.button("openObstacles");
+    auto* back = fixture.button("workspaceBack");
+    auto* draw = fixture.button("pathEditorBegin");
+    auto* rectangle = fixture.button("obstacleRectangle");
+    ASSERT_TRUE(workspace && sidebar && controlAction && obstacleAction && back && draw && rectangle);
+
+    controlAction->click();
+    auto* views = qobject_cast<QTabWidget*>(workspace->currentWidget());
+    ASSERT_NE(views, nullptr);
+    auto* preview = views->findChild<VisionOverlay*>("visionOverlay");
+    auto* world = views->findChild<QWidget*>("obstacleWorldView");
+    ASSERT_TRUE(preview && world);
+    EXPECT_TRUE(preview->isVisible());
+    EXPECT_TRUE(draw->isVisible());
+    EXPECT_FALSE(rectangle->isVisible());
+    EXPECT_FALSE(views->isTabVisible(views->indexOf(world)));
+
+    back->click();
+    obstacleAction->click();
+    EXPECT_EQ(workspace->currentWidget(), views);
+    EXPECT_TRUE(preview->isVisible());
+    EXPECT_FALSE(draw->isVisible());
+    EXPECT_TRUE(rectangle->isVisible());
+    EXPECT_TRUE(sidebar->isAncestorOf(rectangle));
+    const int mapTab = views->indexOf(world);
+    ASSERT_GE(mapTab, 0);
+    ASSERT_TRUE(views->isTabVisible(mapTab));
+    views->setCurrentIndex(mapTab);
+    EXPECT_TRUE(world->isVisible());
+    EXPECT_FALSE(preview->isVisible());
+    EXPECT_EQ(world->window(), &window);
+    EXPECT_TRUE(fixture.button("manualStop")->isVisible());
+    EXPECT_TRUE(fixture.button("emergencyStop")->isVisible());
+    vision.shutdown();
 }
 
 TEST(DesktopIntegrationTest, ReentrantSourceReplacementCannotRestoreOldCalibrationIdentity)
@@ -157,6 +243,9 @@ TEST(DesktopIntegrationTest, TabletopConventionAndUnconfiguredWorkspaceAreVisibl
 {
     DesktopFixture fixture;
     fixture.window.show();
+    auto* world = fixture.button("openWorldView");
+    ASSERT_NE(world, nullptr);
+    world->click();
     QApplication::processEvents();
     auto* convention = fixture.label("worldCoordinateConvention");
     ASSERT_NE(convention, nullptr);
@@ -171,7 +260,7 @@ TEST(DesktopIntegrationTest, TabletopConventionAndUnconfiguredWorkspaceAreVisibl
     if (!screenshot.isEmpty()) EXPECT_TRUE(fixture.window.grab().save(screenshot));
 }
 
-TEST(DesktopIntegrationTest, WorldViewOpensBesideTopViewAndShowsCurrentWorldModel)
+TEST(DesktopIntegrationTest, WorldAndTopViewSwitchWithinTheRightWorkspace)
 {
     QTemporaryDir directory;
     ASSERT_TRUE(directory.isValid());
@@ -187,19 +276,21 @@ TEST(DesktopIntegrationTest, WorldViewOpensBesideTopViewAndShowsCurrentWorldMode
     auto* top = fixture.button("openTopView");
     ASSERT_NE(world, nullptr);
     ASSERT_NE(top, nullptr);
-    EXPECT_EQ(top->geometry().top(), world->geometry().top());
-    EXPECT_LT(top->geometry().right(), world->geometry().left());
     const WorkspaceBounds bounds{Meters{1.2}, Meters{0.8}, {Meters{-0.6}, Meters{-0.4}}};
     fixture.controller.setWorkspaceBounds(bounds);
     world->click();
-    auto* dialog = fixture.window.findChild<QDialog*>("worldModelViewDialog");
-    ASSERT_NE(dialog, nullptr);
-    EXPECT_TRUE(dialog->isVisible());
-    auto* description = dialog->findChild<QLabel*>("workspaceDescriptionDialog");
+    QApplication::processEvents();
+    auto* view = fixture.window.findChild<QWidget*>("worldModelViewDialog");
+    ASSERT_NE(view, nullptr);
+    EXPECT_TRUE(view->isVisible());
+    EXPECT_EQ(view->window(), &fixture.window);
+    auto* description = fixture.label("workspaceDescription");
     ASSERT_NE(description, nullptr);
     EXPECT_TRUE(description->text().contains(QStringLiteral("1.2 m × 0.8 m")));
-    auto* canvas = dialog->findChild<QWidget*>("worldModelCanvas");
+    auto* canvas = view->findChild<QWidget*>("worldModelCanvas");
     ASSERT_NE(canvas, nullptr);
+    EXPECT_LT(description->mapTo(&fixture.window, description->rect().topRight()).x(),
+        canvas->mapTo(&fixture.window, QPoint{}).x());
     const auto viewport = workspaceMapRect(canvas->size(), bounds);
     const auto colorAt = [canvas](QPointF point) {
         const auto raster = canvas->grab().toImage();
@@ -222,10 +313,20 @@ TEST(DesktopIntegrationTest, WorldViewOpensBesideTopViewAndShowsCurrentWorldMode
     EXPECT_EQ(colorAt(northEast), QColor(45, 50, 55));
 
     fixture.controller.setWorkspaceBounds(std::nullopt);
-    EXPECT_EQ(description->text(), fixture.label("workspaceDescription")->text());
+    EXPECT_TRUE(description->text().contains("not configured"));
+
+    auto* back = fixture.button("workspaceBack");
+    ASSERT_TRUE(back && back->isVisible());
+    back->click();
+    top->click();
+    auto* topView = fixture.window.findChild<QWidget*>("topViewDialog");
+    ASSERT_NE(topView, nullptr);
+    EXPECT_TRUE(topView->isVisible());
+    EXPECT_FALSE(view->isVisible());
+    EXPECT_EQ(topView->window(), &fixture.window);
 
     fixture.window.close();
-    EXPECT_FALSE(dialog->isVisible());
+    EXPECT_FALSE(topView->isVisible());
 }
 
 TEST(DesktopIntegrationTest, MeasuredBoundsReachUiWithoutClaimingCameraCalibration)

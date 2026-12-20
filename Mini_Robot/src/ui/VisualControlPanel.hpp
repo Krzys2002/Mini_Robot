@@ -25,6 +25,9 @@ class VisualControlPanel final : public QWidget {
 public:
     explicit VisualControlPanel(LiveVisualController& control, QWidget* parent = nullptr,
                                 ObstacleEditorController* obstacles = nullptr);
+    // The workspace layout adopts this widget. Controller settings stay here.
+    [[nodiscard]] QWidget* takePreviewPanel();
+    void setObstacleWorkspaceActive(bool active);
     [[nodiscard]] VisionOverlay* previewView() const noexcept { return view_; }
     void presentPreview(const QString& source, VisionDebugFramePtr preview);
     [[nodiscard]] bool beginPathEditing();
@@ -68,8 +71,12 @@ private:
     VisionOverlay* view_{};
     CameraFrameModeControl* undistorted_{};
     bool requestedUndistortion_{};
+    bool previewSeparated_{};
+    bool obstacleWorkspaceActive_{};
     QVBoxLayout* previewLayout_{};
+    QWidget* previewHost_{};
     QWidget* previewPanel_{};
+    QWidget* pathTools_{};
     QPointer<QDialog> fullScreen_;
     QPushButton* fullScreenButton_{};
     QLabel* previewInstruction_{};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/WorkspaceDialog.hpp"
 #include "ui/WorkspaceLengthUnit.hpp"
 
 #include <QEvent>
@@ -17,7 +18,7 @@ namespace micro_robot {
 
 inline bool confirmCalibrationLoss(QWidget* parent, const QString& title, const QString& warning)
 {
-    return QMessageBox::warning(parent, title, warning, QMessageBox::Ok | QMessageBox::Cancel,
+    return workspaceMessage(parent, QMessageBox::Warning, title, warning, QMessageBox::Ok | QMessageBox::Cancel,
                                 QMessageBox::Cancel) == QMessageBox::Ok;
 }
 

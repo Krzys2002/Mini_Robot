@@ -11,20 +11,29 @@ the platform plugin at startup: `wayland` or `xcb` on Linux and `cocoa` on macOS
 
 ## Automated checks
 
-`GuiCompatibilityTest` builds the same composition as [main.cpp](../../src/app/main.cpp),
-including camera selection and the calibration dialog, with fake camera and
-transport backends. Mouse and keyboard input is injected at the window's
+`GuiCompatibilityTest` runs the main window with fake camera and transport
+backends. The left menu opens scrollable submenus, and the right workspace shows
+the camera or the visualizations for the current task. Mouse and keyboard input is injected at the window's
 `QWindow`, so Qt's platform event dispatch and device-pixel scaling apply as they do
 to native input.
 
+Robot selection, Scan robots, Connect, Disconnect, and connection status stay in the bottom bar beside Stop and E-stop. Hover over the connection status for telemetry. Manual drive and detailed telemetry are in the Manual drive submenu. World-model information has its own submenu. Drag the divider to adjust the sidebar width. It stays stable when the camera source changes. At reduced
+window sizes or increased text size, forms may expose a horizontal scrollbar.
+
+File pickers and confirmation prompts are embedded to keep a single application
+window. Covered controls are disabled while a prompt is open. Stop and E-stop
+remain available, and Escape cancels a confirmation. Standalone widget tests
+also exercise the reusable Qt views outside the main window.
+
 | Case | Checks |
 | --- | --- |
-| `MainWindowStartsOnTheRequestedPlatform` | The requested platform plugin is active, the window is exposed, startup state is shown, and every control is visible inside the window at no less than its minimum size. Prints platform, device-pixel ratio, screen, and window sizes. |
+| `MainWindowStartsOnTheRequestedPlatform` | The requested platform plugin is active, the window is exposed, startup state is shown, and the camera controls can be reached at their minimum usable size. Prints platform, device-pixel ratio, screen, and window sizes. |
 | `ResizedWindowKeepsControlsUsableAndRepaints` | Enlarging, shrinking below the layout minimum (clamped), and restoring the window; each size is repainted and keeps controls usable. Rendered pixels follow the device-pixel ratio. |
+| `ScrollingAMenuKeepsTheCameraAndSafetyControlsInPlace` | The left menu scrolls independently while the camera, Stop, and E-stop stay fixed. |
 | `MouseClicksDriveCameraAndRobotControls` | Clicks one logical pixel inside button corners, clicks on disabled buttons, press-and-release outside a button, and camera start/stop by mouse. |
 | `KeyboardSelectsCamerasAndActivatesFocusedButtons` | Arrow keys on the closed camera drop-down select cameras; Space activates the focused button. |
-| `TabFollowsTheVisualOrderOfEnabledControls` | Tab and Shift+Tab move through enabled controls in visual order and skip disabled ones. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
-| `CalibrationDialogOpensAndClosesWithTheMainWindow` | The calibration dialog opens as its own window and closes with the main window when the platform window is closed. |
+| `TabStaysWithinVisibleEnabledControlsIncludingBack` | With **Manual drive** open, Tab cycles from Back through visible, enabled controls. The test checks the relative order of robot selection, Scan, and Connect in the bottom bar, reverse traversal from Back, and control geometry. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
+| `CalibrationUsesTheMainWindowAndBackReturnsToCamera` | Calibration puts capture controls on the left and the preview on the right. Back restores the camera workspace, and closing the main window closes the calibration page. |
 | `ScaleFactorSetsTheDevicePixelRatio` | The device-pixel ratio matches `QT_SCALE_FACTOR` (exactly on offscreen) and the layout remains in logical pixels. |
 
 CTest runs the suite three times: through GoogleTest discovery at scale 1 (label
@@ -100,12 +109,11 @@ fonts and style change it). If the work area is smaller, for example 1920x1080 a
   lowest panels (robot transport and WorldModel) are clipped and cannot be reached.
 - **X11/Xwayland** keeps the minimum size, so the window extends past the screen edge.
 
-Issue #69 now places camera/world content in a scrolling container and keeps the
-manual robot panel, Stop and E-stop outside it. Automated offscreen checks verify
-scroll access, persistent stop controls and 1.5×/2× scaling. The historical native
-platform measurements above do not validate the revised layout; repeat the manual
-checklist on each real display. Extremely small work areas can still be narrower
-or shorter than the persistent panel's font/style minimum.
+The current layout scrolls controls on the left and reserves the right workspace
+for images and maps. Stop and E-stop are below the workspace and stay visible
+while scrolling. Automated offscreen checks run at 1×, 1.5×, and 2× scaling.
+The historical measurements above describe the earlier layout. Extremely small
+work areas can still fall below the main window's minimum size.
 
 ### Xwayland under fractional scaling
 
@@ -138,22 +146,20 @@ Run in each session to be verified (GNOME Wayland, X11, macOS), at 100% and at a
 fractional or 200% display scale. Start the application from a terminal so that
 the log is visible.
 
-1. Launch. The window appears with all panels readable, the status reads Ready,
-   and the camera list replaces “Looking for cameras…”.
-2. Drag each window edge and corner, maximize, and restore. Controls stay inside
-   the window, text is not truncated, and the window cannot be made smaller than
-   the persistent robot panel. Camera/world content scrolls when needed; Stop and
-   E-stop stay visible (see [small screens](#small-logical-screens)).
+1. Launch. The left menu shows camera selection and actions. The right pane
+   shows the live camera preview or its empty state. The status reads Ready.
+2. Resize, maximize, and restore the window. Scroll the left menu and check
+   that the right pane, Stop, and E-stop remain in place.
 3. Open the camera drop-down with the mouse and choose a camera. The popup opens
    next to the drop-down and closes after the choice; Active camera source names it.
-4. Click Start camera and Stop camera, Connect robot and Disconnect robot. Status
-   labels follow each click.
-5. Press Tab and Shift+Tab. Focus moves in visual order: camera drop-down, Camera
-   calibration…, Vision debug…, Start camera, robot selector, Scan, Connect,
-   then the available manual/stop controls; disabled buttons are skipped.
-   Space activates the focused button, and arrow keys change the camera.
-6. Open Camera calibration…. The dialog appears as a separate window and can be
-   moved and resized. Close it, then reopen it.
+4. Click Start camera and Stop camera. Select a robot in the bottom bar, click Connect
+   and Disconnect, and check that the camera controls remain visible.
+5. Press Tab and Shift+Tab. Focus traverses the visible, enabled controls.
+   Space activates the focused button and arrow keys change the camera.
+6. Open calibration, visual control, obstacles, and the world and top views.
+   Check that each task has relevant controls on the left and visuals on the
+   right, with Back in the upper left. In tabletop calibration, switch between
+   All points and Detected board. Confirm the app uses one window throughout.
 7. Change the display scale while the application runs (and on a multi-monitor
    setup, move the window to the other monitor). Text and controls stay sharp and
    correctly sized.

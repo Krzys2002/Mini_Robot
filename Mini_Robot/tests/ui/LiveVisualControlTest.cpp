@@ -2,6 +2,7 @@
 #include "app/ControlTraceWriter.hpp"
 #include "app/ObstacleEditorController.hpp"
 #include "app/VisionTracking.hpp"
+#include "ui/ObstacleEditorPanel.hpp"
 #include "ui/VisualControlPanel.hpp"
 #include "ui/VisionDebugView.hpp"
 #include "../calibration/HomographyFixtures.hpp"
@@ -14,6 +15,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QFile>
+#include <QHBoxLayout>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -811,6 +813,43 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_EQ(transport.commands.size(), commandCount);
 }
 
+TEST_F(LiveVisualControlTest, ObstacleMapIsReadOnlyDuringPathDrawingAndMotion)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    ObstacleEditorController obstacles{world, nullptr};
+    VisualControlPanel controls{visual, nullptr, &obstacles};
+    ObstacleEditorPanel editor{obstacles};
+    auto* map = editor.worldView();
+    controls.show();
+    editor.show();
+    controls.presentPreview("camera-a", debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+
+    const auto point = map->workspaceRect().center();
+    ASSERT_TRUE(controls.beginPathEditing());
+    controls.setObstacleWorkspaceActive(true);
+    EXPECT_FALSE(map->isEnabled());
+    sendFractionalLeftClick(map, point);
+    EXPECT_TRUE(obstacles.draft()->pendingPoints().empty());
+    EXPECT_TRUE(controls.draftPath().empty());
+    controls.cancelPathEditing();
+    EXPECT_TRUE(map->isEnabled());
+
+    ASSERT_TRUE(visual.setTarget(0.25, 0.2, 0.3));
+    ASSERT_TRUE(visual.start());
+    EXPECT_FALSE(map->isEnabled());
+    sendFractionalLeftClick(map, point);
+    EXPECT_TRUE(obstacles.draft()->pendingPoints().empty());
+    EXPECT_EQ(world.obstacleCount(), 0U);
+    visual.pause();
+    ASSERT_TRUE(map->isEnabled());
+    ASSERT_TRUE(obstacles.setTool(ObstacleTool::Rectangle));
+    sendFractionalLeftClick(map, point);
+    EXPECT_EQ(obstacles.draft()->pendingPoints().size(), 1U);
+}
+
 TEST_F(LiveVisualControlTest, ObstacleToolOwnsPreviewClicksAndExcludesPathEditingAndStart)
 {
     const auto profile = calibratedPathProfile();
@@ -1037,6 +1076,13 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
         profile.intrinsics.width, profile.intrinsics.height, now));
     QApplication::processEvents();
 
+    // Tracking can publish a newer sample before the corrected preview arrives.
+    now += 20ms;
+    sample(0, 0);
+    auto* draw = panel.findChild<QPushButton*>("pathEditorBegin");
+    ASSERT_TRUE(draw);
+    EXPECT_TRUE(draw->isEnabled());
+
     const auto commandCount = transport.commands.size();
     EXPECT_FALSE(follow->isEnabled());
     ASSERT_TRUE(panel.beginPathEditing());
@@ -1196,6 +1242,50 @@ TEST_F(LiveVisualControlTest, EmbeddedPreviewHeightFollowsWindowWidthAndFrameAsp
     EXPECT_LT(overlay->height(), standardHeight);
     showFrame(480, 640);
     EXPECT_GT(overlay->height(), standardHeight);
+}
+
+TEST_F(LiveVisualControlTest, WorkspacePreviewStaysInTheSameWindowAndChangesToolsWithContext)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    QWidget window;
+    auto* layout = new QHBoxLayout(&window);
+    auto* controls = new VisualControlPanel(visual, &window);
+    auto* preview = controls->takePreviewPanel();
+    layout->addWidget(controls);
+    layout->addWidget(preview, 1);
+    window.resize(980, 620);
+    window.show();
+    controls->presentPreview("camera-a", debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+
+    ASSERT_TRUE(preview->isVisible());
+    EXPECT_EQ(controls->previewView()->window(), &window);
+    EXPECT_EQ(controls->findChild<VisionOverlay*>(), nullptr);
+    auto* expand = preview->findChild<QPushButton*>("controlPreviewFullScreen");
+    auto* draw = preview->findChild<QPushButton*>("pathEditorBegin");
+    ASSERT_TRUE(expand && draw);
+    EXPECT_FALSE(expand->isVisible());
+    expand->click();
+    EXPECT_EQ(window.findChild<QDialog*>("controlPreviewFullScreenWindow"), nullptr);
+    EXPECT_TRUE(draw->isVisible());
+    EXPECT_TRUE(draw->isEnabled());
+    EXPECT_NEAR(controls->previewView()->imageRect().width() / controls->previewView()->imageRect().height(),
+        static_cast<double>(profile.intrinsics.width) / profile.intrinsics.height, 1e-9);
+
+    controls->setObstacleWorkspaceActive(true);
+    EXPECT_FALSE(draw->isVisible());
+    EXPECT_FALSE(controls->beginPathEditing());
+    controls->setObstacleWorkspaceActive(false);
+    EXPECT_TRUE(draw->isVisible());
+    ASSERT_TRUE(controls->beginPathEditing());
+    controls->setObstacleWorkspaceActive(true);
+    auto* cancel = preview->findChild<QPushButton*>("pathEditorCancel");
+    ASSERT_TRUE(cancel && cancel->isVisible() && cancel->isEnabled());
+    cancel->click();
+    EXPECT_FALSE(cancel->isVisible());
+    EXPECT_FALSE(draw->isVisible());
 }
 
 TEST_F(LiveVisualControlTest, FullScreenPreviewKeepsAspectAndSharesSmoothedDragWithEmbeddedEditor)

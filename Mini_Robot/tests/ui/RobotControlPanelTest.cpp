@@ -205,8 +205,10 @@ TEST(RobotControlPanelTest, AllDirectionsUseSignedSiValuesAndSpeedWidgetsAreBoun
 TEST(RobotControlPanelTest, DeactivationHidingAndDisablingPanelCancelManualInput)
 {
     Fixture f; f.connected(); f.window.show(); QApplication::processEvents();
+    f.button("openRobotControl")->click();
     auto* panel = f.window.findChild<RobotControlPanel*>();
     ASSERT_NE(panel, nullptr);
+    ASSERT_TRUE(panel->isVisible());
     auto cancelled = [&](auto action) {
         f.controller.beginManualDrive(0.1, 0);
         ASSERT_TRUE(std::holds_alternative<VelocityCommand>(f.transport.commands.back().second.payload));
@@ -221,7 +223,8 @@ TEST(RobotControlPanelTest, DeactivationHidingAndDisablingPanelCancelManualInput
     cancelled([&] { QEvent event{QEvent::WindowDeactivate}; QApplication::sendEvent(&f.window, &event); });
     cancelled([&] { panel->setEnabled(false); });
     panel->setEnabled(true);
-    cancelled([&] { panel->hide(); });
+    cancelled([&] { f.button("workspaceBack")->click(); });
+    EXPECT_FALSE(panel->isVisible());
 }
 TEST(RobotControlPanelTest, IdleDeactivationDoesNotSendStopButExplicitStopDoes)
 {

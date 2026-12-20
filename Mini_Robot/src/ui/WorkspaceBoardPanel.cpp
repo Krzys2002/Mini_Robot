@@ -21,14 +21,15 @@ namespace {
 class WorkspaceBoardZoom final : public CameraImageView {
 public:
     WorkspaceBoardZoom(WorkspaceCalibrationController& controller, std::function<std::size_t()> anchor,
-                       std::function<void(std::size_t)> picked, QWidget* parent)
-        : CameraImageView(parent), controller_(controller), anchor_(std::move(anchor))
+                       std::function<void(std::size_t)> picked, bool cropToBoard, QWidget* parent)
+        : CameraImageView(parent), controller_(controller), anchor_(std::move(anchor)), cropToBoard_(cropToBoard)
     {
         setObjectName(QStringLiteral("workspaceBoardZoom"));
         setMinimumHeight(215);
         setMaximumHeight(295);
         setPointPickingEnabled(true);
-        setEmptyMessage(QStringLiteral("Detect the exact frozen frame to review a labelled board zoom"));
+        setEmptyMessage(QStringLiteral("Freeze a frame and detect the board to see its corners"));
+        setImageAppearance(QColor{25, 28, 33}, true);
         connect(this, &CameraImageView::imagePicked, this, [this, picked = std::move(picked)](double u, double v) {
             if (controller_.busy()) return;
             const auto position = imageToView({u, v});
@@ -55,8 +56,8 @@ public:
         } else if (frame && controller_.detectedBoard()) {
             points_ = controller_.detectedBoard()->detected;
         }
-        setFrame(points_.empty() ? FramePtr{} : frame);
-        if (!points_.empty()) {
+        setFrame(frame);
+        if (cropToBoard_ && !points_.empty()) {
             double loU = frame->width, loV = frame->height, hiU = 0, hiV = 0;
             for (const auto& point : points_) {
                 loU = std::min(loU, point.u);
@@ -67,8 +68,16 @@ public:
             const double margin = WorkspaceBoardZoomMarginPixels;
             setImageRegion(QRectF{QPointF{loU + 0.5 - margin, loV + 0.5 - margin},
                                   QPointF{hiU + 0.5 + margin, hiV + 0.5 + margin}});
+        } else {
+            setImageRegion({});
         }
         update();
+    }
+
+    void setCropToBoard(bool crop)
+    {
+        cropToBoard_ = crop;
+        refreshImage();
     }
 
 protected:
@@ -110,10 +119,11 @@ private:
     WorkspaceCalibrationController& controller_;
     std::function<std::size_t()> anchor_;
     std::vector<ImageCorner> points_;
+    bool cropToBoard_;
 };
 } // namespace
 WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& controller,
-    std::function<std::optional<std::uint64_t>()> selectedReference,QWidget* parent)
+    std::function<std::optional<std::uint64_t>()> selectedReference, QWidget* parent, QWidget* visualPage)
     : QWidget(parent),controller_(controller),selectedReference_(std::move(selectedReference))
 {
     setObjectName("workspaceBoardPanel");
@@ -121,7 +131,7 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     auto* help = new QLabel(QStringLiteral("Keep the 9×6 inner-corner board flat and the camera and table fixed. "
         "For each placement, measure the corner spacing, anchor position and orientation."), this);
     help->setWordWrap(true); content->addWidget(help);
-    auto* actions=new QHBoxLayout;
+    auto* actions=new QVBoxLayout;
     auto button=[&](const char* name,const char* text) { auto* b=new QPushButton(text,this); b->setObjectName(name); actions->addWidget(b); return b; };
     freeze_=button("workspaceBoardFreeze","Freeze board frame");
     detect_=button("workspaceBoardDetect","Detect board");
@@ -159,7 +169,9 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     angle_=number("workspaceBoardColumnAngle",-MaximumAngleDegrees,MaximumAngleDegrees,false,0);
     spacing_=number("workspaceBoardSpacing",MinimumSpacingMeters,MaximumSpacingMeters,true);
     rowDirection_=new QComboBox(settings_); rowDirection_->setObjectName("workspaceBoardRowDirection");
-    rowDirection_->addItems({"Choose +rows direction","+rows = +90° from +columns","+rows = -90° from +columns"});
+    rowDirection_->addItems({"Choose direction…","+rows = +90° from +columns","+rows = -90° from +columns"});
+    rowDirection_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    rowDirection_->setMinimumContentsLength(8);
     auto labelled=[&](QWidget* input,const QString& name,int row,int column,bool length=false,int span=1) {
         auto* group=new QWidget(settings_); auto* box=new QVBoxLayout(group); box->setContentsMargins(0,0,0,0);
         auto* label=new QLabel(name,group); label->setBuddy(input);
@@ -175,27 +187,41 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     labelled(rowDirection_,"Board row direction",2,1);
     reverseColumns_=new QCheckBox("Reverse detector columns",settings_); reverseColumns_->setObjectName("workspaceBoardReverseColumns");
     reverseRows_=new QCheckBox("Reverse detector rows",settings_); reverseRows_->setObjectName("workspaceBoardReverseRows");
-    relative_=new QCheckBox("Measured offset from reference",settings_); relative_->setObjectName("workspaceBoardRelative");
+    relative_=new QCheckBox("Relative to reference",settings_); relative_->setObjectName("workspaceBoardRelative");
     reference_=new QPushButton("Use selected reference",settings_); reference_->setObjectName("workspaceBoardUseReference");
     reference_->setToolTip(QStringLiteral("Select an individual reference in Tabletop transform first."));
-    grid->addWidget(reverseColumns_,3,0);
-    grid->addWidget(reverseRows_,3,1);
-    grid->addWidget(relative_,4,0);
-    grid->addWidget(reference_,4,1);
+    grid->addWidget(reverseColumns_, 3, 0, 1, 2);
+    grid->addWidget(reverseRows_, 4, 0, 1, 2);
+    grid->addWidget(relative_, 5, 0, 1, 2);
+    grid->addWidget(reference_, 6, 0, 1, 2);
     note_=new QLineEdit(settings_);
     note_->setObjectName("workspaceBoardNote");
-    labelled(note_,"Measurement / setup note",5,0,false,2);
+    labelled(note_,"Measurement / setup note",7,0,false,2);
     content->addWidget(settings_);
     details_=new QLabel(this); details_->setObjectName("workspaceBoardDetails"); details_->setWordWrap(true); content->addWidget(details_);
+    auto* visualLayout = content;
+    if (visualPage) {
+        visualLayout = new QVBoxLayout(visualPage);
+        visualLayout->setContentsMargins(4, 4, 4, 4);
+    }
     auto* zoom=new WorkspaceBoardZoom(controller_,[this]{return static_cast<std::size_t>(anchor_->text().toInt());},
-        [this](std::size_t index){anchor_->setText(QString::number(index));},this);
-    auto* zoomCaption = new QLabel(this);
+        [this](std::size_t index){anchor_->setText(QString::number(index));}, !visualPage, visualPage ? visualPage : this);
+    if (visualPage) {
+        zoom->setMaximumHeight(QWIDGETSIZE_MAX);
+        boardPreview_ = zoom;
+    }
+    auto* zoomCaption = new QLabel(visualPage ? visualPage : this);
     zoomCaption->setWordWrap(true);
-    content->addWidget(zoomCaption);
-    content->addWidget(zoom->createControls(this, false));
-    content->addWidget(zoom);
-    const auto updateZoom = [this, zoom, zoomCaption] {
+    visualLayout->addWidget(zoomCaption);
+    visualLayout->addWidget(zoom->createControls(visualPage ? visualPage : this, false, QStringLiteral("workspaceBoardImage")));
+    visualLayout->addWidget(zoom, 1);
+    auto* crop = new QCheckBox(QStringLiteral("Zoom to detected board"), visualPage ? visualPage : this);
+    crop->setChecked(!visualPage);
+    visualLayout->insertWidget(visualLayout->count() - 1, crop);
+    connect(crop, &QCheckBox::toggled, zoom, &WorkspaceBoardZoom::setCropToBoard);
+    const auto updateZoom = [this, zoom, zoomCaption, crop] {
         zoom->refreshImage();
+        crop->setEnabled(controller_.detectedBoard().has_value() || controller_.boardReview().has_value());
         zoomCaption->setText(controller_.boardReview()
             ? QStringLiteral("Click to select the anchor. Red arrow +columns · yellow arrow +rows.")
             : QStringLiteral("Detector order. Review measured geometry to establish the board axes."));
@@ -207,9 +233,10 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     points_=new QTableWidget(0,7,this); points_->setObjectName("workspaceBoardPoints");
     points_->setHorizontalHeaderLabels({"Index","u px","v px","x m","y m","Include","Review status"});
     points_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch); points_->setMaximumHeight(200); content->addWidget(points_);
-    identity_=new QCheckBox("I verified the anchor, axes, ordering and included corners",this);
+    identity_=new QCheckBox("Confirm reviewed placement", this);
+    identity_->setToolTip(QStringLiteral("Confirm that you verified the anchor, axes, ordering, and included corners."));
     identity_->setObjectName("workspaceBoardIdentityConfirmed"); content->addWidget(identity_);
-    auto* footer=new QHBoxLayout;
+    auto* footer=new QVBoxLayout;
     check_=new QCheckBox("Check-only placement",this);
     check_->setObjectName("workspaceBoardCheck");
     check_->setToolTip(QStringLiteral("Use independently measured points held out of the fit."));
@@ -251,10 +278,10 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
         connect(field, &QLineEdit::textChanged, this, [this] { edited(); });
         return field;
     };
-    surface_ = metadata("workspaceBoardSurfaceElevation", "Corner height above tabletop", 6, 0, true);
-    elevationMethod_ = metadata("workspaceBoardElevationMethod", "Elevation measurement method", 6, 1, false);
-    boardThickness_ = metadata("workspaceBoardThickness", "Board thickness", 7, 0, true);
-    backingThickness_ = metadata("workspaceBoardBackingThickness", "Backing thickness", 7, 1, true);
+    surface_ = metadata("workspaceBoardSurfaceElevation", "Corner height above tabletop", 8, 0, true);
+    elevationMethod_ = metadata("workspaceBoardElevationMethod", "Elevation measurement method", 8, 1, false);
+    boardThickness_ = metadata("workspaceBoardThickness", "Board thickness", 9, 0, true);
+    backingThickness_ = metadata("workspaceBoardBackingThickness", "Backing thickness", 9, 1, true);
     for (auto* field:{note_, elevationMethod_}) fields_->watch(field,[field]{return field->text();},[field] {
         return field->text().toUtf8().size() <= static_cast<qsizetype>(MaximumWorkspacePlacementNoteBytes) ? QString{}
             : QStringLiteral("Measurement note exceeds the supported length.");
@@ -278,6 +305,11 @@ WorkspaceBoardPanel::WorkspaceBoardPanel(WorkspaceCalibrationController& control
     });
     connect(&controller_,&WorkspaceCalibrationController::changed,this,[this]{refresh();}); refresh();
 }
+void WorkspaceBoardPanel::showLiveFrame(FramePtr frame)
+{
+    if (boardPreview_ && !controller_.frozenFrame()) boardPreview_->setFrame(std::move(frame));
+}
+
 void WorkspaceBoardPanel::setLengthUnit(WorkspaceLengthUnit unit,bool recalculate)
 {
     const double scale=workspaceUnitsPerMeter(unit),ratio=scale/workspaceUnitsPerMeter(unit_);

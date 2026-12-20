@@ -15,7 +15,8 @@ class RobotMountEditor final : public QWidget {
     Q_OBJECT
 
 public:
-    explicit RobotMountEditor(const std::vector<RobotMount>& mounts, QWidget* parent = nullptr);
+    explicit RobotMountEditor(const std::vector<RobotMount>& mounts, QWidget* parent = nullptr,
+                              QStackedWidget* diagramStack = nullptr);
     [[nodiscard]] QStringList snapshot() const;
     [[nodiscard]] QString readMounts(std::vector<RobotMount>& mounts);
 
@@ -28,6 +29,7 @@ private:
 
     QComboBox* robots_{};
     QStackedWidget* pages_{};
+    QStackedWidget* diagramStack_{};
     QPushButton* add_{};
     QPushButton* remove_{};
 };
