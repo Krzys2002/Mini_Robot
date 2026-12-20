@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTimer>
+#include <QTabWidget>
 #include <QToolButton>
 #include <QResizeEvent>
 #include <QVBoxLayout>
@@ -35,37 +36,20 @@ QString targetNumber(double value)
     return text == QStringLiteral("-0") ? QStringLiteral("0") : text;
 }
 
-QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
+QWidget* createTuningEditor(LiveVisualController& control, VisualControlMode mode, QWidget* parent)
 {
     constexpr double RadiansPerDegree = std::numbers::pi / 180.0;
     constexpr int TuningSignificantDigits = 12;
-    auto* section = new QWidget(parent);
-    auto* layout = new QVBoxLayout(section);
-    layout->setContentsMargins(0, 0, 0, 0);
-    auto* toggle = new QToolButton(section);
-    toggle->setObjectName(QStringLiteral("visualTuningToggle"));
-    toggle->setText(QStringLiteral("Controller tuning"));
-    toggle->setCheckable(true);
-    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    toggle->setArrowType(Qt::RightArrow);
-    layout->addWidget(toggle, 0, Qt::AlignLeft);
-
-    auto* editor = new QWidget(section);
+    const bool path = mode == VisualControlMode::Path;
+    auto* editor = new QWidget(parent);
     auto* form = new QFormLayout(editor);
     form->setContentsMargins(0, 0, 0, 0);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    editor->hide();
-    layout->addWidget(editor);
-    QObject::connect(toggle, &QToolButton::toggled, editor, [editor, toggle](bool open) {
-        editor->setVisible(open);
-        toggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-    });
-
     std::vector<std::pair<QLineEdit*, QString>> startupFields;
     const auto addField = [&](const QString& name, const QString& label, const QString& unit,
                               const QString& help, std::optional<double> value) {
         auto* edit = new QLineEdit(editor);
-        edit->setObjectName(name);
+        edit->setObjectName(path && name != "visualPathLookahead" ? name + "Path" : name);
         edit->setAlignment(Qt::AlignRight);
         edit->setMaximumWidth(edit->fontMetrics().horizontalAdvance(QStringLiteral("000.000000000000")) + 16);
         edit->setToolTip(help);
@@ -92,18 +76,23 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
         return edit;
     };
 
-    const auto startup = control.tuning();
+    const auto startup = control.tuning(mode);
     auto* forwardGain = addField("visualForwardGain", "Forward gain", "s⁻¹",
         "How quickly forward speed rises with distance error.", startup.positionGainPerSecond);
     auto* bearingGain = addField("visualBearingGain", "Bearing gain", "s⁻¹",
         "How strongly the robot turns toward the target. Must exceed forward gain.", startup.bearingGainPerSecond);
-    auto* finalGain = addField("visualFinalHeadingGain", "Final heading gain", "s⁻¹",
+    auto* finalGain = path ? nullptr : addField("visualFinalHeadingGain", "Final heading gain", "s⁻¹",
         "How strongly the robot turns to match the point goal's final heading.", startup.finalHeadingGainPerSecond);
     auto* turnAngle = addField("visualTurnInPlaceAngle", "Turn-in-place angle", "°",
         "Bearing error at which the robot stops driving forward and turns in place.",
         startup.turnInPlaceRadians / RadiansPerDegree);
-    auto* lookahead = addField("visualPathLookahead", "Path lookahead", "m",
+    auto* lookahead = !path ? nullptr : addField("visualPathLookahead", "Path lookahead", "m",
         "Distance ahead on the sketch used to steer. Short drawings can use less.", startup.pathLookaheadMeters);
+    auto* distanceTolerance = addField("visualDistanceTolerance", "Distance tolerance", "mm",
+        "Position error accepted at the destination.", startup.distanceToleranceMeters * 1000.);
+    auto* angleTolerance = path ? nullptr : addField("visualAngleTolerance", "Angle tolerance", "°",
+        "Heading error accepted when final heading alignment is enabled.",
+        startup.angleToleranceRadians / RadiansPerDegree);
     auto* linearCap = addField("visualLinearCap", "Forward speed cap", "m/s",
         "An additional visual-control cap. The launch and robot limits still apply.", startup.maximumLinearMetersPerSecond);
     auto* angularCap = addField("visualAngularCap", "Turn speed cap", "rad/s",
@@ -112,7 +101,7 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
         cap->setPlaceholderText(QStringLiteral("Use current limits"));
     auto* linearMinimum = startup.benchLinearMinimumMetersPerSecond
         ? addField("visualBenchLinearMinimum", "Bench forward minimum", "m/s",
-            "Applies to point and path runs. Enter 0 to disable the minimum.", startup.benchLinearMinimumMetersPerSecond)
+            "Applies to this control mode. Enter 0 to disable the minimum.", startup.benchLinearMinimumMetersPerSecond)
         : nullptr;
     auto* angularMinimum = startup.benchAngularMinimumRadiansPerSecond
         ? addField("visualBenchAngularMinimum", "Bench turn minimum", "rad/s",
@@ -121,15 +110,15 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
         : nullptr;
 
     auto* apply = new QPushButton(QStringLiteral("Apply tuning"), editor);
-    apply->setObjectName(QStringLiteral("applyVisualTuning"));
+    apply->setObjectName(path ? "applyVisualTuningPath" : "applyVisualTuning");
     auto* restore = new QPushButton(QStringLiteral("Restore startup values"), editor);
-    restore->setObjectName(QStringLiteral("restoreVisualTuning"));
+    restore->setObjectName(path ? "restoreVisualTuningPath" : "restoreVisualTuning");
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(apply);
     buttons->addWidget(restore);
     form->addRow(buttons);
     auto* feedback = new QLabel(editor);
-    feedback->setObjectName(QStringLiteral("visualTuningStatus"));
+    feedback->setObjectName(path ? "visualTuningStatusPath" : "visualTuningStatus");
     feedback->setTextFormat(Qt::PlainText);
     feedback->setWordWrap(true);
     form->addRow(feedback);
@@ -148,9 +137,12 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
             return edit->text().toDouble();
         };
         const auto error = control.applyTuning({
-            forwardGain->text().toDouble(), bearingGain->text().toDouble(), finalGain->text().toDouble(),
-            turnAngle->text().toDouble() * RadiansPerDegree, lookahead->text().toDouble(), optionalNumber(linearCap),
-            optionalNumber(angularCap), optionalNumber(linearMinimum), optionalNumber(angularMinimum)});
+            forwardGain->text().toDouble(), bearingGain->text().toDouble(), finalGain ? finalGain->text().toDouble() : startup.finalHeadingGainPerSecond,
+            turnAngle->text().toDouble() * RadiansPerDegree, lookahead ? lookahead->text().toDouble() : startup.pathLookaheadMeters,
+            distanceTolerance->text().toDouble() / 1000.,
+            angleTolerance ? angleTolerance->text().toDouble() * RadiansPerDegree : startup.angleToleranceRadians,
+            optionalNumber(linearCap),
+            optionalNumber(angularCap), optionalNumber(linearMinimum), optionalNumber(angularMinimum)}, mode);
         feedback->setText(error.isEmpty() ? QStringLiteral("Tuning applied for the next run.") : error);
     });
     QObject::connect(restore, &QPushButton::clicked, apply, [startupFields, apply] {
@@ -160,6 +152,32 @@ QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
     editor->setEnabled(!control.running());
     QObject::connect(&control, &LiveVisualController::actionsChanged, editor,
         [editor](bool, bool running) { editor->setEnabled(!running); });
+    return editor;
+}
+
+QWidget* createControllerTuning(LiveVisualController& control, QWidget* parent)
+{
+    auto* section = new QWidget(parent);
+    auto* layout = new QVBoxLayout(section);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* toggle = new QToolButton(section);
+    toggle->setObjectName(QStringLiteral("visualTuningToggle"));
+    toggle->setText(QStringLiteral("Controller tuning"));
+    toggle->setCheckable(true);
+    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toggle->setArrowType(Qt::RightArrow);
+    layout->addWidget(toggle, 0, Qt::AlignLeft);
+
+    auto* tabs = new QTabWidget(section);
+    tabs->setObjectName("visualTuningModes");
+    tabs->addTab(createTuningEditor(control, VisualControlMode::Target, tabs), "Target");
+    tabs->addTab(createTuningEditor(control, VisualControlMode::Path, tabs), "Path");
+    tabs->hide();
+    layout->addWidget(tabs);
+    QObject::connect(toggle, &QToolButton::toggled, tabs, [tabs, toggle](bool open) {
+        tabs->setVisible(open);
+        toggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    });
     return section;
 }
 }

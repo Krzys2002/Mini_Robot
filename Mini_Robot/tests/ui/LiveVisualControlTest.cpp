@@ -1,3 +1,4 @@
+#include <QTabWidget>
 #include "app/LiveVisualController.hpp"
 #include "app/ControlTraceWriter.hpp"
 #include "app/ObstacleEditorController.hpp"
@@ -1011,6 +1012,36 @@ TEST_F(LiveVisualControlTest, TuningPanelAppliesGainsAndCapsToTheNextRun)
     EXPECT_NEAR(visual.lastCycle()->bounded->angularRadiansPerSecond, .2, 1e-12);
 }
 
+TEST_F(LiveVisualControlTest, TargetToleranceControlsArrivalAndPathTuningIsIndependent)
+{
+    VisualControlPanel panel{visual};
+    auto* distance = panel.findChild<QLineEdit*>("visualDistanceTolerance");
+    auto* angle = panel.findChild<QLineEdit*>("visualAngleTolerance");
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTuning");
+    auto* restore = panel.findChild<QPushButton*>("restoreVisualTuning");
+    auto* pathDistance = panel.findChild<QLineEdit*>("visualDistanceTolerancePath");
+    auto* pathApply = panel.findChild<QPushButton*>("applyVisualTuningPath");
+    ASSERT_TRUE(distance && angle && apply && restore && pathDistance && pathApply);
+    pathDistance->setText("8");
+    pathApply->click();
+    EXPECT_DOUBLE_EQ(visual.tuning(VisualControlMode::Path).distanceToleranceMeters, .008);
+    const auto initial = visual.tuning();
+    distance->setText("25");
+    angle->setText("181");
+    apply->click();
+    EXPECT_EQ(visual.tuning().distanceToleranceMeters, initial.distanceToleranceMeters);
+    angle->setText("15");
+    apply->click();
+    ASSERT_TRUE(visual.setTarget(.020, 0, .20));
+    ASSERT_TRUE(visual.start());
+    visual.refresh();
+    EXPECT_FALSE(visual.running());
+    EXPECT_TRUE(visual.description().contains("Arrived"));
+    restore->click();
+    EXPECT_DOUBLE_EQ(visual.tuning(VisualControlMode::Path).distanceToleranceMeters, .008);
+    run();
+}
+
 TEST_F(LiveVisualControlTest, BenchTuningCanDisableAndRestoreTheInPlaceMinimum)
 {
     auto settings = simulationVisualSettings();
@@ -1066,9 +1097,15 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     auto* start = panel.findChild<QPushButton*>("startVisualControl");
     auto* tuning = panel.findChild<QToolButton*>("visualTuningToggle");
     auto* lookahead = panel.findChild<QLineEdit*>("visualPathLookahead");
-    auto* apply = panel.findChild<QPushButton*>("applyVisualTuning");
+    auto* apply = panel.findChild<QPushButton*>("applyVisualTuningPath");
     ASSERT_TRUE(overlay && follow && pause && start && tuning && lookahead && apply);
     tuning->click();
+    auto* modes = panel.findChild<QTabWidget*>("visualTuningModes");
+    ASSERT_NE(modes, nullptr);
+    modes->setCurrentIndex(1);
+    auto* pathCap = panel.findChild<QLineEdit*>("visualLinearCapPath");
+    ASSERT_NE(pathCap, nullptr);
+    pathCap->setText("0.015");
     lookahead->setText("0.03");
     apply->click();
     tuning->click();
@@ -1101,6 +1138,7 @@ TEST_F(LiveVisualControlTest, FollowPathRunsWithoutAPointTargetAndStopsOnTrackin
     ASSERT_TRUE(visual.lastCycle()->requested);
     EXPECT_GT(visual.lastCycle()->requested->linearMetersPerSecond, 0.0);
     EXPECT_GT(visual.lastCycle()->requested->angularRadiansPerSecond, 0.0);
+    EXPECT_LE(visual.lastCycle()->requested->linearMetersPerSecond, .015);
     EXPECT_TRUE(visual.description().contains("Approaching the first waypoint"));
     EXPECT_FALSE(follow->isEnabled());
 

@@ -182,9 +182,9 @@ discarded so its paused/fault state cannot label the new robot.
 ## Tune the controller
 
 Open **Controller tuning** in the visual control panel. Pause the run before
-editing. Use **Apply tuning** to set the values for the next explicit Start or
+editing. Choose **Target** or **Path** to edit that mode independently. Use **Apply tuning** to set the values for the next explicit Start or
 Follow path. The current drawing and target stay available. **Restore startup
-values** restores the values loaded for this process.
+values** restores startup values for the selected tab.
 
 | Setting | Effect |
 | --- | --- |
@@ -192,6 +192,8 @@ values** restores the values loaded for this process.
 | Bearing gain | Turn response to bearing error during point approaches and in-place path turns |
 | Final heading gain | Turn response during final heading alignment for a point goal |
 | Turn-in-place angle | Bearing error in degrees above which the robot rotates with zero forward speed |
+| Distance tolerance | Arrival radius in millimetres. If it reaches the configured exit radius, the exit radius becomes twice the arrival radius for that run. |
+| Angle tolerance | Heading tolerance in degrees for final target alignment. Paths finish on position alone. |
 | Path lookahead | Distance ahead on the sketch used to steer |
 | Forward and turn speed caps | Additional visual-control limits bounded by the launch and advertised limits. Blank uses those limits. |
 | Bench minimums | Available when enabled at launch. Enter zero to disable the selected minimum for the next run. |
