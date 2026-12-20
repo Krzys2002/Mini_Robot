@@ -28,11 +28,13 @@ no built-in fallback configuration and an unset value can never arm the outputs.
 | `maxAngular` | `max_angular_mrad_s` | mrad/s | `1..32767` and `ω·track/2` ≤ wheel speed (rotation on the spot) | Robot Info |
 | `maxCommandValidityMs` | `max_validity_ms` | ms | `1..250` (`kCommandValidityCeiling`, #156) | Robot Info **and** the enforced watchdog ceiling |
 | `telemetryPeriodMs` | `telemetry_period_ms` | ms | equal to `kTelemetryPeriod` (100 ms, #156) | Robot Info, telemetry (#164) |
+| Deadband minimum (schema 2) | `min_output_percent` | DriveCell percent | `0..max_output_percent − 1`; `0` = no compensation | Drive adapter: output of the smallest nonzero wheel command ([deadband compensation](firmware-drive.md#deadband-compensation)) |
+| Stop mode (schema 2) | `stop_mode` | enum | `0` = coast, `1` = brake at normal rest | Drive adapter ([braking at rest](firmware-drive.md#braking-at-rest)) |
 
 The ranges come only from the [v1 protocol](../protocol/robot-protocol.md#robot-info-record)
 and the [timing budgets](../protocol/timing-budgets.md). The firmware does not invent physical
-limits. The calibrated values themselves (geometry, polarity, the output bound, and the wheel
-speed reached at that bound) are measured and entered per robot. Until #167 and the
+limits. The calibrated values themselves (geometry, polarity, the output bound, the wheel
+speed reached at that bound and the deadband minimum) are measured and entered per robot. Until #167 and the
 powered gate [#238](https://github.com/Krzys2002/Mini_Robot/issues/238) supply measurements,
 any value entered is provisional. Since #160 a provisioned robot wakes its H-bridges
 and drives within these values, so a provisioned board must not get motor power until
@@ -52,22 +54,33 @@ record and codec.
 
 ## Stored layout and versions
 
-Little-endian and packed, 42 bytes for schema 1
+Little-endian and packed. The firmware writes schema 2, 44 bytes
 ([`RobotConfigRecord.hpp`](../../firmware/codecell-c6/include/provisioning/RobotConfigRecord.hpp)):
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | magic `MRCF` |
-| 4 | 2 | schema version (`1`) |
+| 4 | 2 | schema version (`2`) |
 | 6 | 2 | record length in bytes, CRC included |
 | 8 | 4 | generation (incremented by every provisioning write) |
-| 12 | 26 | schema 1 payload, in the order of the table above |
-| 38 | 4 | CRC-32 (IEEE) of bytes 0–37 |
+| 12 | 26 | schema 1 payload, in the order of the table above (`robot_id` … `telemetry_period_ms`) |
+| 38 | 1 | `min_output_percent` |
+| 39 | 1 | `stop_mode` |
+| 40 | 4 | CRC-32 (IEEE) of bytes 0–39 |
+
+Schema 1 (42 bytes) is the same without bytes 38–39, with the CRC at 38.
 
 The header and the trailing CRC keep their positions in every schema version, so the
 firmware can check a record's integrity and age before it interprets the payload.
 
-- A record with another schema version is `UnsupportedVersion`. It is never reinterpreted.
+- **Schema 1 migrates.** A schema 1 record is still read, as `min_output_percent` = 0 and
+  `stop_mode` = 0. That is exactly the behaviour it was provisioned under: no deadband
+  compensation, coasting at rest. It is re-validated like any record, so no old limit is
+  reinterpreted. A robot provisioned before schema 2 keeps working after the update.
+  `maintenance` starts from a complete draft, so only the new fields need a `set` before
+  `commit`. The next commit stores schema 2.
+- Any other version is `UnsupportedVersion`. It is never reinterpreted.
+- `status` and the boot `PROVISIONING` line report the stored schema (`schema=1|2`).
 - A future schema adds its own decoder and migrates by re-validating into the current
   structure. It must not silently reuse old limits.
 
@@ -135,7 +148,7 @@ initialize; the robot then reports `Unprovisioned`.
 ### Wear policy
 
 - Flash is written only by:
-  - `commit`: the 12-byte marker, one ~42-byte record blob and the marker erase;
+  - `commit`: the 12-byte marker, one ~44-byte record blob and the marker erase;
   - `factory-reset`: the marker, two slot erases, the marker erase and the bond namespace.
 - Boot only reads.
 - Commands, telemetry, E-stop, session ends and status reporting never write. This is
@@ -195,6 +208,8 @@ set max_linear_mm_s <advertised>
 set max_angular_mrad_s <advertised>
 set max_validity_ms 250
 set telemetry_period_ms 100
+set min_output_percent <measured deadband, or 0>
+set stop_mode <0 coast | 1 brake>
 draft
 commit 7
 ```
@@ -244,7 +259,8 @@ Host tests (`core` label, [`tests/`](../../firmware/codecell-c6/tests/ConfigStor
 
 - `RobotConfigRecordTest`: every range rule and its boundary values; RobotId 0, 1, 2³¹ and
   2³²−1 round-trips; the stored byte layout; every single-bit flip and every truncation
-  detected; other schema versions intact but unsupported; SI accessors; Robot Info values and
+  detected; schema 1 records migrate (no minimum, coasting) and are re-validated; other
+  schema versions intact but unsupported; SI accessors; Robot Info values and
   `MR-<id>` names from the same record.
 - `ConfigStoreTest`:
   - absent, partial, corrupt, oversized, unreadable, conflicting and out-of-version slots;
