@@ -123,7 +123,7 @@
     {
       "name": "production",
       "configurePreset": "production",
-      "targets": ["micro_robot_desktop", "micro_robot_print_markers"]
+      "targets": ["micro_robot_desktop", "micro_robot_print_markers", "micro_robot_camera_replay"]
     },
     {
       "name": "macos",

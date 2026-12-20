@@ -25,9 +25,11 @@ and `core arhiteture.md` do not establish implemented functionality.
 - Root `CMakePresets.json` includes `Mini_Robot/CMakePresets.json`; edit shared
   presets there rather than duplicating configurations.
 - The shared `desktop` preset builds the GUI without tests. The `production`
-  preset is the Release, all-features desktop build (no tests);
+  preset is the Release, all-features desktop build (no tests; the replay adapter
+  is built as a library the app does not use yet);
   `tools/build-production.sh` pairs it with the C6 `battery-bench` image
-  (production runtime plus provisional battery telemetry).
+  (production runtime plus provisional battery telemetry, by operator decision;
+  `--standard-firmware` selects the default image).
   CTest dashboard targets are suppressed (`CTEST_TARGETS_ADDED`); no CDash is
   used. Use host/core presets for validation. Optional `firmware_*` targets delegate build-only work to nested
   PlatformIO manifests; never make them desktop/default-build dependencies.

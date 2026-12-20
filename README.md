@@ -77,12 +77,16 @@ run/debug. This preset deliberately disables tests; use a host preset below for 
 ### Production build
 
 `tools/build-production.sh` builds everything needed to run the project: the
-`production` preset (Release desktop with BLE, vision, calibration, replay and the
-`micro_robot_print_markers` tool; no tests) and the CodeCell C6 firmware image with
-battery telemetry (`pio run -e battery-bench`: the production runtime plus the GPIO4
-battery reading, published under provisional evidence). It only builds; nothing is flashed.
-Pass `--no-firmware` without PlatformIO Core, or `--no-desktop` for firmware only.
-The desktop part alone is:
+`production` preset (Release desktop with BLE, vision and calibration, the
+`micro_robot_print_markers` tool and the `micro_robot_camera_replay` library; no tests)
+and the CodeCell C6 firmware image with battery telemetry (`pio run -e battery-bench`: the
+production runtime plus the GPIO4 battery reading, published under provisional evidence,
+chosen by operator decision). It only builds; nothing is flashed.
+The replay adapter is compiled but the app cannot open a recording yet
+([capabilities](Mini_Robot/docs/overview/capabilities.md)).
+Pass `--no-firmware` without PlatformIO Core, `--no-desktop` for firmware only (not both),
+or `--standard-firmware` for the default `esp32-c6-devkitc-1` image, which reports the
+battery as unknown. The desktop part alone is:
 
 ```sh
 cmake --preset production
