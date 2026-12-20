@@ -87,6 +87,28 @@ TEST(DriveProfileTest, EachRuleRejectsItsViolation)
     EXPECT_EQ(with([](auto& p) { p.minOutputFraction = p.maxOutputFraction - 0.01; }), DriveProfileError::None);
     EXPECT_EQ(with([](auto& p) { p.zeroOutput = static_cast<ZeroOutput>(2); }), DriveProfileError::ZeroOutputUnknown);
     EXPECT_EQ(with([](auto& p) { p.zeroOutput = ZeroOutput::Brake; }), DriveProfileError::None);
+    using std::chrono::milliseconds;
+    EXPECT_EQ(with([&](auto& p) { p.kickOutputFraction = nan; }), DriveProfileError::NonFinite);
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = p.maxOutputFraction + 0.01;
+                  p.kickDuration = milliseconds{50};
+              }),
+              DriveProfileError::KickOutputOutOfRange);
+    EXPECT_EQ(with([](auto& p) { p.kickOutputFraction = 0.3; }), DriveProfileError::KickDurationOutOfRange)
+        << "a kick needs a duration";
+    EXPECT_EQ(with([](auto& p) { p.kickDuration = milliseconds{50}; }), DriveProfileError::KickDurationOutOfRange)
+        << "a duration needs a kick";
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = 0.3;
+                  p.kickDuration = kMaxKickDuration + milliseconds{1};
+              }),
+              DriveProfileError::KickDurationOutOfRange);
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = p.maxOutputFraction;
+                  p.kickDuration = kMaxKickDuration;
+              }),
+              DriveProfileError::None)
+        << "the kick may reach the bound for the longest duration";
 }
 
 // Forward, reverse, both rotations and zero: documented signs (robot-protocol.md,
@@ -269,4 +291,16 @@ TEST(DriveKinematicsTest, ZeroChannelsCarryTheProfileZeroOutput)
     braking.zeroOutput = ZeroOutput::Brake;
     EXPECT_EQ(motorDutyFor({}, braking), (MotorDuty{0, 0, ZeroOutput::Brake}));
     EXPECT_EQ(motorDutyFor({0.1, 0.1}, braking).zero, ZeroOutput::Brake) << "ignored by a nonzero channel";
+}
+
+TEST(DriveKinematicsTest, KickedOutputRaisesNonzeroOutputsOnlyAndKeepsTheirSign)
+{
+    auto profile = kProfile;
+    profile.kickOutputFraction = 0.3;
+    profile.kickDuration = std::chrono::milliseconds{50};
+    EXPECT_EQ(kickedOutput(0.0, profile), 0.0);
+    EXPECT_EQ(kickedOutput(0.1, profile), 0.3);
+    EXPECT_EQ(kickedOutput(-0.1, profile), -0.3);
+    EXPECT_EQ(kickedOutput(0.35, profile), 0.35) << "never lowers an output above the kick";
+    EXPECT_EQ(kickedOutput(-0.4, profile), -0.4);
 }

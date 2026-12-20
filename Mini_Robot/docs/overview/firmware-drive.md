@@ -32,6 +32,7 @@ is built from the validated provisioned record by `provisioning::driveProfileFor
 | `maxOutputFraction` | `max_output_percent` / 100 | Approved per-motor bound at the final write |
 | `minOutputFraction` | `min_output_percent` / 100 | [Deadband compensation](#deadband-compensation): output of the smallest nonzero wheel command |
 | `zeroOutput` | `stop_mode` (0 coast, 1 brake) | Zero duty at [normal rest](#braking-at-rest) |
+| `kickOutputFraction`, `kickDuration` | `kick_output_percent` / 100, `kick_duration_ms` | [Start kick](#start-kick) |
 | `maxLinearMetresPerSecond`, `maxAngularRadiansPerSecond` | `max_linear_mm_s`, `max_angular_mrad_s` | Body command acceptance (also advertised in Robot Info) |
 | `leftReversed`, `rightReversed` | `drive_polarity` bits 0/1 | Wiring correction at the final write |
 
@@ -62,6 +63,7 @@ Each control step (10 ms) for a permitted setpoint:
    `s = clamp(speed / maxWheelSpeed, -1, 1)`, `fraction = 0` when `|s| ≤ kZeroIntentShare`
    (1e-9), otherwise `sign(s) × (minOutputFraction + (maxOutputFraction − minOutputFraction) × |s|)`.
    With `min_output_percent` = 0 this is the plain linear map `s × maxOutputFraction`.
+   During a [start kick](#start-kick) a nonzero output is raised to at least the kick output.
 6. **Polarity, quantization and final enforcement:** the sign is flipped for a reversed
    wheel, the fraction is rounded to counts and clamped to
    `floor(maxOutputFraction × 255)`. Rounding can therefore never add a count above the
@@ -90,6 +92,32 @@ the approved bound.
   deadband. Calibrating it belongs to [#167](https://github.com/Krzys2002/Mini_Robot/issues/167).
   The desktop's own bench minimums and kicks ([live visual control](live-visual-control.md))
   now stack with it; lower them when the firmware minimum is set.
+
+### Start kick
+
+Static friction is higher than running friction. On robot 9 a 1.5–2 rad/s in-place turn did
+not start from rest, yet the same request kept an already turning robot going
+([goal-point controller](goal-point-controller.md#bench-behaviour-on-the-robot)). A floor
+high enough to start the motors therefore also sets the slowest running speed. The kick
+covers only the start, so the floor can stay at the lower running threshold.
+
+- **Trigger:** a wheel's limited intent leaves zero on a normal command step. That happens
+  from rest, and on the step after a reversal has written its exact zero. Each wheel kicks
+  on its own.
+- **Output:** for `kick_duration_ms` from that step, the wheel's output is
+  `sign × max(|mapped output|, kickOutputFraction)`. With 10 ms control steps a 50 ms kick
+  covers five writes. After that the wheel follows the compensated map. A held command
+  never kicks again; only a new start from zero does.
+- **Never during stops:** the stop ramp never kicks and ends a running kick at once, so its
+  output only shrinks. Every disable and the braking rest forget the kick. E-stop, faults
+  and maintenance are unchanged.
+- **Bounded:** the record keeps the kick at or below `max_output_percent` and its duration
+  within 1–100 ms (`kMaxKickDuration`, the stop-ramp budget). The final clamp to the
+  approved bound still applies.
+- **Provisional value:** an operator-chosen value (`0` = off), not a measured breakaway
+  threshold; #167 calibrates it. The kick is a deliberate, bounded step at motion start and
+  replaces the role of a high floor. The retired prototype's 70 % boost was neither bounded
+  by the record nor limited to the start.
 
 ### Signs
 
@@ -231,8 +259,8 @@ current assignment is operator-observed on lifted wheels only, see
   against the bound, boot/reset pin levels, disable timing and physical stopping:
   [#238](https://github.com/Krzys2002/Mini_Robot/issues/238), then
   [#166](https://github.com/Krzys2002/Mini_Robot/issues/166).
-- Calibrated wheel speed, deadband value and rates: [#167](https://github.com/Krzys2002/Mini_Robot/issues/167).
-  The compensation and braking mechanisms exist, but their values are provisional.
+- Calibrated wheel speed, deadband and kick values and rates: [#167](https://github.com/Krzys2002/Mini_Robot/issues/167).
+  The compensation, kick and braking mechanisms exist, but their values are provisional.
 - Wheel feedback control: none. The board has no wheel encoders (#154).
 - Commands reach the drive only through the v1 [BLE peripheral](firmware-ble.md) (#163).
   Watchdog, E-stop and fault recovery: [safety enforcement](firmware-safety.md) (#162).
@@ -254,7 +282,12 @@ Host tests (`core` label, [`tests/`](../../firmware/codecell-c6/tests/DriveKinem
   ramp within B6, no startup boost without a minimum, the minimum as the first step with
   one, an immediate disable that resets the ramps, refusal of non-finite and overflowing
   input, an input sweep against the bound, HAL failures; `brakeAtRest()`, a braking zero
-  wheel and a stop ramp that ends braked.
+  wheel and a stop ramp that ends braked. Start kick:
+  - it lasts its duration from rest, then follows the map;
+  - a reversal kicks again after its exact zero;
+  - the stop ramp ends a running kick and never kicks;
+  - a disable forgets it;
+  - it never lowers an output above it and stays within the bound.
 - `ActuatorRuntimeTest`: the real drive in the runtime. E-stop during acceleration and
   E-stop or maintenance during a stop ramp coast inside the call with no later write.
   Stop and expiry ramp monotonically to zero within the budget. A stall during the ramp

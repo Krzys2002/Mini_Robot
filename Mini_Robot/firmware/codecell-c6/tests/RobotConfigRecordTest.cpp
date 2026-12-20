@@ -55,12 +55,14 @@ TEST(RobotConfigRecordTest, EncodedLayoutIsLittleEndianWithFrozenHeader)
     auto c = validConfig(0x04030201U);
     c.minDriveOutputPercent = 25;
     c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    c.kickOutputPercent = 40;
+    c.kickDurationMilliseconds = 50;
     const auto bytes = encode(c, 0xA1B2C3D4U);
-    ASSERT_EQ(bytes.size(), 44U);
+    ASSERT_EQ(bytes.size(), 46U);
     EXPECT_EQ(std::string(bytes.begin(), bytes.begin() + 4), "MRCF");
     EXPECT_EQ(bytes[4], 2);  // schemaVersion
     EXPECT_EQ(bytes[5], 0);
-    EXPECT_EQ(bytes[6], 44);  // recordLength
+    EXPECT_EQ(bytes[6], 46);  // recordLength
     EXPECT_EQ(bytes[8], 0xD4);
     EXPECT_EQ(bytes[11], 0xA1);
     EXPECT_EQ(bytes[12], 0x01);
@@ -69,6 +71,8 @@ TEST(RobotConfigRecordTest, EncodedLayoutIsLittleEndianWithFrozenHeader)
     EXPECT_EQ(bytes[36], 100); // telemetry period low byte
     EXPECT_EQ(bytes[38], 25);  // min output percent (schema 2)
     EXPECT_EQ(bytes[39], 1);   // stop mode (schema 2)
+    EXPECT_EQ(bytes[40], 40);  // kick output percent (schema 2)
+    EXPECT_EQ(bytes[41], 50);  // kick duration ms (schema 2)
 }
 
 TEST(RobotConfigRecordTest, EveryRangeRuleIsEnforced)
@@ -120,6 +124,21 @@ TEST(RobotConfigRecordTest, EveryRangeRuleIsEnforced)
         {"min output above the bound", [](RobotConfig& c) { c.minDriveOutputPercent = 255; },
          RecordError::MinOutputOutOfRange},
         {"stop mode 2", [](RobotConfig& c) { c.stopMode = 2; }, RecordError::UnsupportedStopMode},
+        {"kick above the bound",
+         [](RobotConfig& c) {
+             c.kickOutputPercent = static_cast<std::uint8_t>(c.maxDriveOutputPercent + 1);
+             c.kickDurationMilliseconds = 50;
+         },
+         RecordError::KickOutputOutOfRange},
+        {"kick without a duration", [](RobotConfig& c) { c.kickOutputPercent = 30; }, RecordError::KickDurationOutOfRange},
+        {"duration without a kick", [](RobotConfig& c) { c.kickDurationMilliseconds = 50; },
+         RecordError::KickDurationOutOfRange},
+        {"kick too long",
+         [](RobotConfig& c) {
+             c.kickOutputPercent = 30;
+             c.kickDurationMilliseconds = static_cast<std::uint8_t>(kMaxKickDuration.count() + 1);
+         },
+         RecordError::KickDurationOutOfRange},
     };
     for (const auto& test : cases) {
         auto c = validConfig();
@@ -144,6 +163,11 @@ TEST(RobotConfigRecordTest, BoundaryValuesAreAccepted)
     EXPECT_EQ(validate(c), RecordError::None);
     c.minDriveOutputPercent = static_cast<std::uint8_t>(c.maxDriveOutputPercent - 1);
     c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    EXPECT_EQ(validate(c), RecordError::None);
+    c.kickOutputPercent = c.maxDriveOutputPercent;
+    c.kickDurationMilliseconds = static_cast<std::uint8_t>(kMaxKickDuration.count());
+    EXPECT_EQ(validate(c), RecordError::None);
+    c.kickDurationMilliseconds = 1;
     EXPECT_EQ(validate(c), RecordError::None);
     c.maxWheelSpeedMillimetresPerSecond = 0xFFFF;
     c.maxLinearMillimetresPerSecond = kMaxAdvertisedVelocityRaw;
@@ -258,6 +282,8 @@ TEST(RobotConfigRecordTest, SchemaTwoFieldsRoundTripAndReadInTheirUnits)
     auto c = validConfig(8);
     c.minDriveOutputPercent = 39;
     c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    c.kickOutputPercent = 40;
+    c.kickDurationMilliseconds = 60;
     const auto decoded = decode(encode(c, 2));
     ASSERT_EQ(decoded.error, RecordError::None);
     EXPECT_EQ(decoded.schemaVersion, kSchemaVersion);
@@ -266,6 +292,8 @@ TEST(RobotConfigRecordTest, SchemaTwoFieldsRoundTripAndReadInTheirUnits)
     ASSERT_TRUE(view);
     EXPECT_EQ(view->minDriveOutputPercent(), 39);
     EXPECT_EQ(view->stopMode(), StopMode::Brake);
+    EXPECT_EQ(view->kickOutputPercent(), 40);
+    EXPECT_EQ(view->kickDuration(), std::chrono::milliseconds{60});
 }
 
 TEST(RobotConfigRecordTest, SchemaOneRecordsMigrateWithoutAMinimumAndCoasting)
@@ -281,6 +309,8 @@ TEST(RobotConfigRecordTest, SchemaOneRecordsMigrateWithoutAMinimumAndCoasting)
     EXPECT_EQ(decoded.config, c);
     EXPECT_EQ(decoded.config.minDriveOutputPercent, 0);
     EXPECT_EQ(decoded.config.stopMode, static_cast<std::uint8_t>(StopMode::Coast));
+    EXPECT_EQ(decoded.config.kickOutputPercent, 0);
+    EXPECT_EQ(decoded.config.kickDurationMilliseconds, 0);
 
     // Migrated content is validated like any other record.
     auto invalid = c;

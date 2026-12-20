@@ -27,8 +27,21 @@ constexpr int kFullScaleSteps =
     static_cast<int>(kNormalFullScaleRampTime / kPeriod);  // 10 steps.
 constexpr int kStopSteps = static_cast<int>(kStopFullScaleRampTime / kPeriod);
 
-// Deadband compensation test value only, not a measured motor threshold.
+// Deadband compensation and kick test values only, not measured motor thresholds.
 constexpr double kTestMinimum = 0.25;
+constexpr double kTestKick = 0.35;
+constexpr milliseconds kTestKickDuration = 50ms;
+constexpr int kKickSteps = static_cast<int>(kTestKickDuration / kPeriod);  // 5 control steps.
+
+DriveProfile kickingProfile()
+{
+    DriveProfile profile = kProfile;
+    profile.minOutputFraction = kTestMinimum;
+    profile.kickOutputFraction = kTestKick;
+    profile.kickDuration = kTestKickDuration;
+    return profile;
+}
+int counts(double output) { return static_cast<int>(std::lround(output * kDutyFullScale)); }
 
 std::int16_t left(const MotorDuty& duty) { return kLeftWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
 std::int16_t right(const MotorDuty& duty) { return kRightWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
@@ -286,4 +299,105 @@ TEST(BoundedDriveOutputTest, BrakingProfileBrakesAZeroWheelAndEndsTheStopRampBra
     }
     ASSERT_EQ(step, StopRampStep::AtRest);
     EXPECT_EQ(*motors.lastWrite(), (MotorDuty{0, 0, ZeroOutput::Brake}));
+}
+
+// Start kick: from rest each wheel gets at least the kick output for the kick duration, then
+// the compensated map; a held command never kicks again.
+TEST(BoundedDriveOutputTest, KickFromRestLastsItsDurationThenFollowsTheMap)
+{
+    const auto profile = kickingProfile();
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    const BodyVelocity slow{0.04, 0.0};  // Two ramp steps of intent; maps below the kick.
+    const int mapped = counts(kTestMinimum + (0.4 - kTestMinimum) * (0.04 / 0.2));
+    ASSERT_LT(mapped, counts(kTestKick));
+    for (int step = 0; step < 3 * kKickSteps; ++step) {
+        now += Instant{kPeriod};
+        ASSERT_TRUE(drive.command(slow, now));
+        const auto duty = *motors.lastWrite();
+        const int expected = step < kKickSteps ? counts(kTestKick) : mapped;
+        EXPECT_EQ(left(duty), expected) << "step " << step;
+        EXPECT_EQ(right(duty), -expected) << "step " << step << " (right wheel reversed)";
+    }
+}
+
+TEST(BoundedDriveOutputTest, KickNeverLowersAnOutputAboveItAndRespectsTheBound)
+{
+    auto profile = kickingProfile();
+    profile.kickOutputFraction = profile.maxOutputFraction;  // Kick at the bound.
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    for (double v = -1.0; v <= 1.0; v += 0.05) {
+        for (double w = -10.0; w <= 10.0; w += 1.0) {
+            now += Instant{kPeriod};
+            ASSERT_TRUE(drive.command({v, w}, now));
+            EXPECT_LE(std::abs(motors.lastWrite()->m1), dutyBoundCounts(profile));
+            EXPECT_LE(std::abs(motors.lastWrite()->m2), dutyBoundCounts(profile));
+        }
+    }
+}
+
+TEST(BoundedDriveOutputTest, ReversalKicksAgainAfterItsExactZero)
+{
+    const auto profile = kickingProfile();
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    for (int i = 0; i < 3 * kKickSteps; ++i) {
+        now += Instant{kPeriod};
+        ASSERT_TRUE(drive.command({0.02, 0.0}, now));  // One step of intent: kick, then the map.
+    }
+    ASSERT_LT(left(*motors.lastWrite()), counts(kTestKick)) << "the first kick has ended";
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({-0.02, 0.0}, now));
+    EXPECT_EQ(left(*motors.lastWrite()), 0) << "a reversal first writes an exact zero";
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({-0.02, 0.0}, now));
+    EXPECT_EQ(left(*motors.lastWrite()), -counts(kTestKick)) << "the new direction kicks";
+}
+
+TEST(BoundedDriveOutputTest, StopRampEndsARunningKickAndNeverKicks)
+{
+    const auto profile = kickingProfile();
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    Instant now{1s};
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({0.04, 0.0}, now));
+    ASSERT_EQ(left(*motors.lastWrite()), counts(kTestKick)) << "kicking";
+    int previous = left(*motors.lastWrite());
+    StopRampStep step = StopRampStep::Ramping;
+    while (step == StopRampStep::Ramping) {
+        now += Instant{kPeriod};
+        step = drive.rampToStop(now);
+        const int magnitude = std::abs(left(*motors.lastWrite()));
+        EXPECT_LT(magnitude, counts(kTestKick)) << "no kick during the stop ramp";
+        EXPECT_LE(magnitude, previous) << "the ramp only shrinks";
+        previous = magnitude;
+    }
+    EXPECT_EQ(step, StopRampStep::AtRest);
+    // A disable forgets everything: the next start kicks from rest again.
+    ASSERT_TRUE(drive.disable());
+    now += Instant{kPeriod};
+    ASSERT_TRUE(drive.command({0.04, 0.0}, now));
+    EXPECT_EQ(left(*motors.lastWrite()), counts(kTestKick));
+}
+
+TEST(BoundedDriveOutputTest, WithoutAKickTheFirstStepIsTheMappedOutput)
+{
+    auto profile = kickingProfile();
+    profile.kickOutputFraction = 0.0;
+    profile.kickDuration = milliseconds{0};
+    FakeMotorDriver motors;
+    BoundedDriveOutput drive{motors};
+    ASSERT_TRUE(drive.configure(profile, kPeriod));
+    const Instant now = Instant{1s} + Instant{kPeriod};
+    ASSERT_TRUE(drive.command({0.04, 0.0}, now));
+    EXPECT_EQ(left(*motors.lastWrite()), counts(kTestMinimum + (0.4 - kTestMinimum) * (kStepSpeed / 0.2)));
 }

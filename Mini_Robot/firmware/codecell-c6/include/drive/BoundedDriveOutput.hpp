@@ -10,6 +10,11 @@
 // to, or above the bound. disable() is the immediate path (coast, no ramp) and resets the
 // ramps, so re-enabling always starts from zero; brakeAtRest() is the braking rest.
 //
+// Start kick: when a wheel's limited intent leaves zero during a normal command step (from
+// rest, or on the step after a reversal reached its exact zero), that wheel's output is raised
+// to at least the provisioned kick output for the kick duration, then follows the map again.
+// The stop ramp never kicks and ends any running kick, and every disable forgets it.
+//
 // Thread contract: ActuatorGate calls command(), rampToStop(), brakeAtRest(), disable() and powerDown()
 // inside its critical section; configure() runs once in start() before any task. lastDuty() may be
 // read from any task (lock-free atomics) for status reporting.
@@ -47,9 +52,7 @@ public:
 
     [[nodiscard]] bool disable() noexcept override
     {
-        left_.reset();
-        right_.reset();
-        lastStep_.reset();
+        resetRamps();
         record({});
         return motors_.coast();
     }
@@ -59,9 +62,7 @@ public:
     [[nodiscard]] bool brakeAtRest() noexcept override
     {
         if (!configured_ || poweredDown_) return false;
-        left_.reset();
-        right_.reset();
-        lastStep_.reset();
+        resetRamps();
         record({});
         return motors_.write(MotorDuty{0, 0, ZeroOutput::Brake});
     }
@@ -71,9 +72,7 @@ public:
     void powerDown() noexcept override
     {
         poweredDown_ = true;
-        left_.reset();
-        right_.reset();
-        lastStep_.reset();
+        resetRamps();
         record({});
         motors_.sleep();
     }
@@ -83,12 +82,12 @@ public:
         if (!configured_ || poweredDown_ || !velocity.isFinite()) return false;
         const auto wheels = saturate(wheelSpeedsFor(velocity, profile_.trackWidthMetres),
                                      profile_.maxWheelSpeedMetresPerSecond);
-        return stepToward(wheels, now, normal_);
+        return stepToward(wheels, now, normal_, KickPolicy::MayKick);
     }
 
     [[nodiscard]] runtime::StopRampStep rampToStop(runtime::Instant now) noexcept override
     {
-        if (!configured_ || poweredDown_ || !stepToward({}, now, stop_)) return runtime::StopRampStep::Refused;
+        if (!configured_ || poweredDown_ || !stepToward({}, now, stop_, KickPolicy::NoKick)) return runtime::StopRampStep::Refused;
         return left_.current() == 0.0 && right_.current() == 0.0 ? runtime::StopRampStep::AtRest
                                                                   : runtime::StopRampStep::Ramping;
     }
@@ -117,14 +116,48 @@ private:
         return seconds(std::clamp(now - *lastStep_, runtime::Instant::zero(), maxStep_));
     }
 
-    [[nodiscard]] bool stepToward(const WheelSpeeds& target, runtime::Instant now, const RampRates& rates) noexcept
+    enum class KickPolicy : std::uint8_t { MayKick, NoKick };
+
+    void resetRamps() noexcept
+    {
+        left_.reset();
+        right_.reset();
+        lastStep_.reset();
+        leftKickUntil_.reset();
+        rightKickUntil_.reset();
+    }
+
+    // Output of one wheel for this step. A kick starts when the intent leaves zero (the
+    // previous intent mapped to zero output and this one does not) and lasts while
+    // now < its end; zero intent or a step that may not kick ends it.
+    [[nodiscard]] double wheelOutput(double intent, double previousIntent, std::optional<runtime::Instant>& kickUntil,
+                                     runtime::Instant now, KickPolicy policy) noexcept
+    {
+        const double output = outputFractionFor(intent, profile_);
+        if (output == 0.0 || policy == KickPolicy::NoKick) {
+            kickUntil.reset();
+            return output;
+        }
+        if (profile_.kickDuration > milliseconds::zero() && outputFractionFor(previousIntent, profile_) == 0.0)
+            kickUntil = now + runtime::Instant{profile_.kickDuration};
+        if (kickUntil && now < *kickUntil) return kickedOutput(output, profile_);
+        kickUntil.reset();
+        return output;
+    }
+
+    [[nodiscard]] bool stepToward(const WheelSpeeds& target, runtime::Instant now, const RampRates& rates,
+                                  KickPolicy policy) noexcept
     {
         if (!isFiniteValue(target.leftMetresPerSecond) || !isFiniteValue(target.rightMetresPerSecond)) return false;
         const double elapsed = elapsedSeconds(now);
         lastStep_ = now;
+        const WheelSpeeds previous{left_.current(), right_.current()};
         const WheelSpeeds limited{left_.step(target.leftMetresPerSecond, elapsed, rates),
                                   right_.step(target.rightMetresPerSecond, elapsed, rates)};
-        const auto duty = motorDutyFor(limited, profile_);
+        const auto duty = motorDutyForOutputs(
+            wheelOutput(limited.leftMetresPerSecond, previous.leftMetresPerSecond, leftKickUntil_, now, policy),
+            wheelOutput(limited.rightMetresPerSecond, previous.rightMetresPerSecond, rightKickUntil_, now, policy),
+            profile_);
         if (!motors_.write(duty)) return false;
         record(duty);
         return true;
@@ -146,6 +179,8 @@ private:
     WheelRateLimiter left_{};
     WheelRateLimiter right_{};
     std::optional<runtime::Instant> lastStep_{};
+    std::optional<runtime::Instant> leftKickUntil_{};   // End of a running start kick per wheel.
+    std::optional<runtime::Instant> rightKickUntil_{};
     // Word-sized so that plain loads and stores are lock-free on the RV32 C6.
     std::atomic<std::int32_t> lastM1_{0};
     std::atomic<std::int32_t> lastM2_{0};
