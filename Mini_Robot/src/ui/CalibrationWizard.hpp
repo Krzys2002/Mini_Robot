@@ -22,10 +22,12 @@ public:
     void enableGuidedMode();
 protected:
     void reject() override;
+    void done(int result) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
 private:
     static constexpr double MillimetersPerMeter = 1000.0;
+    bool hasCaptureDraft() const;
     void refresh();
     QPushButton* next_{};
     bool guided_{};

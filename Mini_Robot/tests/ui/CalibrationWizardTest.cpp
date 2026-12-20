@@ -527,12 +527,55 @@ TEST(CalibrationWizardTest, EmbeddedConfirmationCancelsOnEscapeOutsideTheOverlay
         EXPECT_TRUE(safety.isEnabled());
         safety.setFocus();
         QTest::keyClick(&safety, Qt::Key_Escape);
-        if (message && message->isVisible()) message->reject();
+        if (message) {
+            EXPECT_FALSE(message->isVisible());
+            if (message->isVisible()) message->reject();
+        }
     });
     const auto answer = workspaceMessage(&window, QMessageBox::Warning, "Change length unit",
         "Recalculate the typed values?", QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
     EXPECT_EQ(answer, QMessageBox::Cancel);
     EXPECT_TRUE(covered.isEnabled());
+}
+
+TEST(CalibrationWizardTest, EmbeddedEditorCanConfirmWithoutReopeningCoveredControls)
+{
+    QWidget window;
+    QWidget host(&window);
+    host.setObjectName("workspaceDialogHost");
+    QPushButton covered(&host);
+    QDialog editor(&covered);
+    window.show();
+
+    QTimer::singleShot(0, &editor, [&] {
+        QDialog unrelated(&covered);
+        QTimer::singleShot(0, &unrelated, &QDialog::accept);
+        EXPECT_EQ(runWorkspaceDialog(unrelated), QDialog::Rejected);
+
+        bool sawConfirmation = false;
+        QTimer answer;
+        answer.setSingleShot(true);
+        QObject::connect(&answer, &QTimer::timeout, &editor, [&] {
+            auto* message = window.findChild<QMessageBox*>();
+            if (!message) return;
+            sawConfirmation = message->isVisible() && message->isEnabled();
+            EXPECT_EQ(message->window(), &window);
+            EXPECT_FALSE(editor.isEnabled());
+            EXPECT_FALSE(covered.isEnabled());
+            message->button(QMessageBox::Ok)->click();
+        });
+        answer.start(0);
+        const auto result = workspaceMessage(&editor, QMessageBox::Warning, "Replace marker entries?",
+            "Importing replaces the current markers.", QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+        EXPECT_TRUE(sawConfirmation);
+        EXPECT_EQ(result, QMessageBox::Ok);
+        EXPECT_TRUE(editor.isEnabled());
+        EXPECT_FALSE(covered.isEnabled());
+        editor.accept();
+    });
+    EXPECT_EQ(runWorkspaceDialog(editor), QDialog::Accepted);
+    EXPECT_TRUE(covered.isEnabled());
+    EXPECT_FALSE(window.findChild<QWidget*>("workspaceDialogOverlay"));
 }
 
 TEST(CalibrationWizardTest, EmbeddedCalibrationDismissesItsPickerAndCancelsOnClose)
@@ -936,10 +979,19 @@ TEST(GuidedCalibrationTest, SurveyedReferencesFinishAndGeometryEditResetStageAcc
     EXPECT_FALSE(button("chooseRobotCalibration")->isEnabled());
     EXPECT_FALSE(button("chooseOtherCalibration")->isEnabled());
 
+    button("chooseCameraCalibration")->click();
+    auto* wizard = window.findChild<CalibrationWizard*>();
+    ASSERT_TRUE(wizard && wizard->isVisible());
+    bool rejected = false;
+    QObject::connect(wizard, &QDialog::rejected, &window, [&] { rejected = true; });
+
     answerCalibrationWarning([&] { window.close(); }, QMessageBox::Cancel, "calibration work that has not been saved");
     EXPECT_TRUE(window.isVisible());
+    EXPECT_FALSE(rejected);
     answerCalibrationWarning([&] { window.close(); }, QMessageBox::Ok, "calibration work that has not been saved");
     EXPECT_FALSE(window.isVisible());
+    EXPECT_TRUE(rejected);
+    EXPECT_TRUE(fixture.controller->message().contains("Capture discarded"));
 }
 
 TEST(CalibrationWizardTest, StaleAndOutOfOrderFramesCannotBeCaptured)

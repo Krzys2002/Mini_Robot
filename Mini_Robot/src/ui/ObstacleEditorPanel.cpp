@@ -386,6 +386,7 @@ void ObstacleEditorPanel::refresh()
     const auto tool = editor_.tool();
     const bool hasSelection = draft && draft->selected();
     const bool pending = draft && !draft->pendingPoints().empty();
+    view_->setEnabled(edit);
     off_->setEnabled(tool != ObstacleTool::None);
     select_->setEnabled(edit && tool != ObstacleTool::Select);
     rectangle_->setEnabled(edit && (!redraw_->isChecked() || hasSelection));

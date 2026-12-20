@@ -391,8 +391,9 @@ bool CalibrationFlow::close()
 #endif
     if (!current_ || !current_->isVisible()) return true;
     if (!confirmSession) return current_->close();
-    // Closing the application discards the session after the single confirmation.
-    current_->hide();
+    // The session prompt already authorized discarding edits. Complete the page
+    // through its rejection cleanup without asking its navigation prompt as well.
+    current_->done(QDialog::Rejected);
     return true;
 }
 

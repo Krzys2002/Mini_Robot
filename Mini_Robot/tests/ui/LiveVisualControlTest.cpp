@@ -2,6 +2,7 @@
 #include "app/ControlTraceWriter.hpp"
 #include "app/ObstacleEditorController.hpp"
 #include "app/VisionTracking.hpp"
+#include "ui/ObstacleEditorPanel.hpp"
 #include "ui/VisualControlPanel.hpp"
 #include "ui/VisionDebugView.hpp"
 #include "../calibration/HomographyFixtures.hpp"
@@ -810,6 +811,43 @@ TEST_F(LiveVisualControlTest, PathEditorLifecycleKeepsMetricDraftSeparateFromGoa
     EXPECT_DOUBLE_EQ(visual.targetPose()->y.value, initialTarget->y.value);
     EXPECT_DOUBLE_EQ(visual.targetPose()->heading.value, initialTarget->heading.value);
     EXPECT_EQ(transport.commands.size(), commandCount);
+}
+
+TEST_F(LiveVisualControlTest, ObstacleMapIsReadOnlyDuringPathDrawingAndMotion)
+{
+    const auto profile = calibratedPathProfile();
+    preparePathCalibration(*this, profile);
+    ObstacleEditorController obstacles{world, nullptr};
+    VisualControlPanel controls{visual, nullptr, &obstacles};
+    ObstacleEditorPanel editor{obstacles};
+    auto* map = editor.worldView();
+    controls.show();
+    editor.show();
+    controls.presentPreview("camera-a", debugPreview(
+        PixelFormat::Gray8, profile.intrinsics.width, profile.intrinsics.height, now));
+    QApplication::processEvents();
+
+    const auto point = map->workspaceRect().center();
+    ASSERT_TRUE(controls.beginPathEditing());
+    controls.setObstacleWorkspaceActive(true);
+    EXPECT_FALSE(map->isEnabled());
+    sendFractionalLeftClick(map, point);
+    EXPECT_TRUE(obstacles.draft()->pendingPoints().empty());
+    EXPECT_TRUE(controls.draftPath().empty());
+    controls.cancelPathEditing();
+    EXPECT_TRUE(map->isEnabled());
+
+    ASSERT_TRUE(visual.setTarget(0.25, 0.2, 0.3));
+    ASSERT_TRUE(visual.start());
+    EXPECT_FALSE(map->isEnabled());
+    sendFractionalLeftClick(map, point);
+    EXPECT_TRUE(obstacles.draft()->pendingPoints().empty());
+    EXPECT_EQ(world.obstacleCount(), 0U);
+    visual.pause();
+    ASSERT_TRUE(map->isEnabled());
+    ASSERT_TRUE(obstacles.setTool(ObstacleTool::Rectangle));
+    sendFractionalLeftClick(map, point);
+    EXPECT_EQ(obstacles.draft()->pendingPoints().size(), 1U);
 }
 
 TEST_F(LiveVisualControlTest, ObstacleToolOwnsPreviewClicksAndExcludesPathEditingAndStart)

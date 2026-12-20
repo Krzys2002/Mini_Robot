@@ -41,6 +41,7 @@ public:
     explicit WorkspaceCalibrationDialog(WorkspaceCalibrationController& controller,
                                         QWidget* parent = nullptr);
     void reject() override;
+    void done(int result) override;
 
 private:
     [[nodiscard]] bool confirmSurveyDiscard();

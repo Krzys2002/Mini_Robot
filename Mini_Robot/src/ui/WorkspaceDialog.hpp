@@ -28,7 +28,13 @@ inline int runWorkspaceDialog(QDialog& dialog)
 
     auto* window = parent->window();
     auto* host = window->findChild<QWidget*>(QStringLiteral("workspaceDialogHost"));
-    if (!host || !host->isVisible() || host->findChild<QWidget*>(QStringLiteral("workspaceDialogOverlay"))) return QDialog::Rejected;
+    if (!host || !host->isVisible()) return QDialog::Rejected;
+    // Only the active overlay may open another dialog. Covered overlays stay
+    // disabled until their child prompt returns.
+    const auto overlays = host->findChildren<QWidget*>(QStringLiteral("workspaceDialogOverlay"), Qt::FindDirectChildrenOnly);
+    for (auto* active : overlays) {
+        if (active->isEnabled() && !active->isAncestorOf(parent)) return QDialog::Rejected;
+    }
 
     QEventLoop loop;
     const QPointer priorFocus = QApplication::focusWidget();
@@ -48,7 +54,7 @@ inline int runWorkspaceDialog(QDialog& dialog)
         {
             if (watched == parentWidget() && event->type() == QEvent::Resize)
                 setGeometry(parentWidget()->rect());
-            if (!isVisible()) return false;
+            if (!isVisible() || !isEnabled()) return false;
             if (watched == window_ && event->type() == QEvent::Close) {
                 event->ignore();
                 dialog_.reject();

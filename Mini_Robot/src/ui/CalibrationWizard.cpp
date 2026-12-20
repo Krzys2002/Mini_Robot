@@ -435,22 +435,27 @@ void CalibrationWizard::hideEvent(QHideEvent* event)
     if (!previewOnly_) controller_.setLivePreviewActive(false);
     QDialog::hideEvent(event);
 }
+bool CalibrationWizard::hasCaptureDraft() const
+{
+    return controller_.pendingResult() || controller_.busy()
+        || (!controller_.result() && !controller_.session().views().empty());
+}
 void CalibrationWizard::reject()
 {
-    if (previewOnly_) {
-        QDialog::reject();
-        return;
-    }
-    const bool hasDraft = controller_.pendingResult() || controller_.busy()
-        || (!controller_.result() && !controller_.session().views().empty());
-    if (hasDraft && !confirmCalibrationLoss(this, "Discard camera capture",
+    if (!previewOnly_ && hasCaptureDraft() && !confirmCalibrationLoss(this, "Discard camera capture",
             "Closing discards the unfinished camera capture and review result.")) return;
-    controller_.setUndistortedPreview(false);
-    if (guided_) {
-        if (hasDraft || !controller_.result()) controller_.discardCapture();
-    } else if (controller_.session().state() != CalibrationCaptureState::Complete) {
-        controller_.cancel();
-    }
     QDialog::reject();
+}
+void CalibrationWizard::done(int result)
+{
+    if (result == QDialog::Rejected && !previewOnly_) {
+        controller_.setUndistortedPreview(false);
+        if (guided_) {
+            if (hasCaptureDraft() || !controller_.result()) controller_.discardCapture();
+        } else if (controller_.session().state() != CalibrationCaptureState::Complete) {
+            controller_.cancel();
+        }
+    }
+    QDialog::done(result);
 }
 } // namespace micro_robot

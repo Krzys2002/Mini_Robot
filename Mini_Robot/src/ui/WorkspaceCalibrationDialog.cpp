@@ -436,8 +436,13 @@ bool WorkspaceCalibrationDialog::confirmSurveyDiscard()
 void WorkspaceCalibrationDialog::reject()
 {
     if (!confirmSurveyDiscard()) return;
-    cameraSurvey_->discardEdits();
     QDialog::reject();
+}
+
+void WorkspaceCalibrationDialog::done(int result)
+{
+    if (result == QDialog::Rejected) cameraSurvey_->discardEdits();
+    QDialog::done(result);
 }
 
 void WorkspaceCalibrationDialog::refreshTransformActions()

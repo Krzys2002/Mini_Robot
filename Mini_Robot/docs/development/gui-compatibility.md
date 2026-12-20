@@ -32,7 +32,7 @@ also exercise the reusable Qt views outside the main window.
 | `ScrollingAMenuKeepsTheCameraAndSafetyControlsInPlace` | The left menu scrolls independently while the camera, Stop, and E-stop stay fixed. |
 | `MouseClicksDriveCameraAndRobotControls` | Clicks one logical pixel inside button corners, clicks on disabled buttons, press-and-release outside a button, and camera start/stop by mouse. |
 | `KeyboardSelectsCamerasAndActivatesFocusedButtons` | Arrow keys on the closed camera drop-down select cameras; Space activates the focused button. |
-| `TabStaysWithinVisibleEnabledControlsIncludingBack` | Tab and Shift+Tab reach visible, enabled controls in the robot submenu. The test verifies Back, robot selection, Scan, and Connect in their visual sequence, plus the geometry of the robot controls. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
+| `TabStaysWithinVisibleEnabledControlsIncludingBack` | With **Manual drive** open, Tab cycles from Back through visible, enabled controls. The test checks the relative order of robot selection, Scan, and Connect in the bottom bar, reverse traversal from Back, and control geometry. Skipped where the platform gives buttons no Tab focus (macOS without keyboard navigation). |
 | `CalibrationUsesTheMainWindowAndBackReturnsToCamera` | Calibration puts capture controls on the left and the preview on the right. Back restores the camera workspace, and closing the main window closes the calibration page. |
 | `ScaleFactorSetsTheDevicePixelRatio` | The device-pixel ratio matches `QT_SCALE_FACTOR` (exactly on offscreen) and the layout remains in logical pixels. |
 
@@ -152,8 +152,8 @@ the log is visible.
    that the right pane, Stop, and E-stop remain in place.
 3. Open the camera drop-down with the mouse and choose a camera. The popup opens
    next to the drop-down and closes after the choice; Active camera source names it.
-4. Click Start camera and Stop camera. Open the robot submenu, click Connect
-   and Disconnect, then use Back to restore the camera controls.
+4. Click Start camera and Stop camera. Select a robot in the bottom bar, click Connect
+   and Disconnect, and check that the camera controls remain visible.
 5. Press Tab and Shift+Tab. Focus traverses the visible, enabled controls.
    Space activates the focused button and arrow keys change the camera.
 6. Open calibration, visual control, obstacles, and the world and top views.

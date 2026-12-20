@@ -927,7 +927,7 @@ TEST(WorkspaceBoardAcquisitionUiTest, CapacityRejectionIsAtomicAndCheckRoleRemai
     EXPECT_EQ(f.controller.fitPoints().size(),4096); EXPECT_EQ(f.controller.checkPoints().size(),54);
     EXPECT_EQ(f.controller.references().size(),4150);
 }
-TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths)
+TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultWidthAndKeepsActionsReachableAtLargeFont)
 {
     Fixture f;
     WorkspaceCalibrationDialog dialog{f.controller};
@@ -949,13 +949,21 @@ TEST(WorkspaceBoardAcquisitionUiTest, CaptureTabFitsDefaultAndNarrowWindowWidths
     dialog.setFont(font);
     dialog.resize(760, 640);
     QApplication::processEvents();
-    auto* horizontal = scroll->horizontalScrollBar();
-    if (horizontal->maximum() > 0) {
-        EXPECT_TRUE(horizontal->isVisible());
-        horizontal->setValue(horizontal->maximum());
+    for (const char* name : {"workspaceBoardDetect", "workspaceBoardImport"}) {
+        SCOPED_TRACE(name);
+        auto* button = scroll->widget()->findChild<QPushButton*>(name);
+        ASSERT_NE(button, nullptr);
+        ASSERT_TRUE(button->isVisible());
+        scroll->ensureWidgetVisible(button, 0, 0);
+        // Layouts may stretch a button wider than the viewport. Its centered
+        // label and click target must still fit together at the selected font.
+        QRect clickTarget{QPoint{}, button->minimumSizeHint()};
+        clickTarget.moveCenter(button->mapTo(scroll->viewport(), button->rect().center()));
+        EXPECT_TRUE(scroll->viewport()->rect().contains(clickTarget));
+        EXPECT_EQ(scroll->viewport()->childAt(clickTarget.center()), button);
+        EXPECT_GE(button->width(), button->minimumSizeHint().width());
+        EXPECT_GE(button->height(), button->minimumSizeHint().height());
     }
-    const auto edge = scroll->widget()->rect().topRight();
-    EXPECT_LT(scroll->widget()->mapTo(scroll->viewport(), edge).x(), scroll->viewport()->width());
 }
 
 TEST(WorkspaceBoardAcquisitionUiTest, PanelRequiresOrientationReviewAndPhysicalIdentityConfirmation)
