@@ -53,6 +53,7 @@ if(MICRO_ROBOT_BUILD_BLE)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Core Bluetooth)
 endif()
 
+include(CTest)
 add_subdirectory(src)
 if(MICRO_ROBOT_BUILD_MARKER_TOOLS)
     add_subdirectory(tools/markers)
@@ -61,7 +62,6 @@ endif()
 # concrete backend.
 micro_robot_check_platform_boundaries("${PROJECT_SOURCE_DIR}/src")
 
-include(CTest)
 if(BUILD_TESTING)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MicroRobotGoogleTest.cmake")
     add_subdirectory(tests)
