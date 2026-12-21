@@ -53,6 +53,8 @@ if(MICRO_ROBOT_BUILD_BLE)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Core Bluetooth)
 endif()
 
+# Initialize BUILD_TESTING before targets use it and suppress unused CDash targets.
+set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
 include(CTest)
 add_subdirectory(src)
 if(MICRO_ROBOT_BUILD_MARKER_TOOLS)

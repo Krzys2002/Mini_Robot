@@ -72,8 +72,29 @@ needs the Qt 6.2+ Bluetooth module next to Qt Widgets/Multimedia (Ubuntu:
 Start the application with `--ble` to use it; without the flag it runs the simulated robot.
 
 In CLion, enable the **desktop** preset and select **micro_robot_desktop** to
-run/debug. CTest dashboard targets such as `Continuous` are not the application.
-This preset deliberately disables tests; use a host preset below for validation.
+run/debug. This preset deliberately disables tests; use a host preset below for validation.
+
+### Production build
+
+`tools/build-production.sh` builds everything needed to run the project: the
+`production` preset (Release desktop with BLE, vision and calibration, the
+`micro_robot_print_markers` tool and the `micro_robot_camera_replay` library; no tests)
+and the CodeCell C6 firmware image with battery telemetry (`pio run -e battery-bench`: the
+production runtime plus the GPIO4 battery reading, published under provisional evidence,
+chosen by operator decision). It only builds; nothing is flashed.
+The replay adapter is compiled but the app cannot open a recording yet
+([capabilities](Mini_Robot/docs/overview/capabilities.md)).
+Pass `--no-firmware` without PlatformIO Core, `--no-desktop` for firmware only (not both),
+or `--standard-firmware` for the default `esp32-c6-devkitc-1` image, which reports the
+battery as unknown. The desktop part alone is:
+
+```sh
+cmake --preset production
+cmake --build --preset production --parallel
+```
+
+A successful build is not hardware validation; see
+[hardware tests](Mini_Robot/docs/development/hardware-tests.md).
 
 When PlatformIO Core (`pio` or `platformio`) is on the configure environment's
 PATH, the same root project also exposes the **firmware_ble_lifecycle** build

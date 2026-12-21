@@ -11,7 +11,9 @@ Enable the imported `desktop` preset under Settings → Build, Execution,
 Deployment → CMake. It uses the native host toolchain and explicitly enables the
 GUI and replay while disabling tests. Select `micro_robot_desktop` as the run
 configuration/target. It creates MainWindow through the production composition
-root; `Continuous`, `Nightly` and `Experimental` are CTest dashboard targets.
+root. The CTest dashboard targets (`Continuous`, `Nightly`, `Experimental`) are
+suppressed; reload CMake if CLion still lists them. For a Release build of the app
+and marker tool use the `production` preset (see the root README).
 
 ```sh
 # From the Git root:
