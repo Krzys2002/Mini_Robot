@@ -498,8 +498,8 @@ reruns). It passes under the whole-pause rule on a native Linux host (2026-12-15
   would also have failed them. These images do not report the retained robot-side
   evidence.
   - C13 failed on both because the host received one pair of frames 0.446 s and 0.650 s
-    apart, above the 0.3 s silence threshold. The threshold is unchanged: the desktop would
-    report the same gaps as silence.
+    apart, above the 0.3 s threshold used by the conformance script. The desktop BLE
+    adapter currently relies on native link-loss reporting.
   - #310 run, C12: the host received 494 of 500 flood Results, and the flood took 28 s. The
     robot reported `result_failures=0` and `overloads=0`, so the loss was on the host side.
   - #314 run, C5: this is the serial byte loss below. The `RUNTIME` line that should carry

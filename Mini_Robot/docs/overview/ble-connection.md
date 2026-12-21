@@ -137,7 +137,15 @@ native text. Loss drops queued work and resets both sequence
 counters. Reconnect scans again, revalidates Robot Info identity and rewrites both
 CCCDs. Old-session frames are discarded. Fault still releases native resources, clears the token and
 allows an explicit new connection attempt; no automatic reconnect occurs.
-Disconnect ends in `Disconnected`, or `Fault` on error/timeout.
+Disconnect ends in `Disconnected`, or `Fault` on error/timeout. During abrupt
+radio loss the UI can continue to show Connected until the native stack reports
+link loss. The desktop has no separate telemetry-silence disconnect timer.
+
+For a controlled idle recovery test after radio loss, allow more than the
+negotiated supervision timeout on the robot side before retrying. Wait more than
+6 s if 6 s was negotiated, confirm the robot is advertising, then explicitly
+select Connect. Follow [O7](../protocol/security-profile.md#4-operating-restrictions)
+for unexpected loss while powered or ambiguous identity.
 
 All public calls and callbacks belong to the owning Qt event-loop thread.
 Requests queue their work; native events are queued across the internal

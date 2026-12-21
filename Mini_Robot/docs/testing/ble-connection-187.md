@@ -231,8 +231,12 @@ because its serial setting changed.
    Expect unexpected link loss, error and terminal Fault. Record detection time;
    do not substitute a serial reboot for the complete power-loss test.
 2. Power it on, confirm it advertises, click Connect and require a fresh successful
-   session with correct ID and both CCCDs. There is no automatic recovery policy
-   in this acceptance test.
+   session with correct ID and both CCCDs. Recovery requires an explicit Connect.
+   In a separate controlled idle production-firmware test with motor power
+   isolated, keep the robot running during radio loss. Record the negotiated
+   timeout and the time until the app reports loss and the robot advertises
+   again. Wait beyond that timeout before retrying (more than 6 s if negotiated).
+   The app shows Connected until its native BLE backend reports loss.
 3. Quit while Scanning; repeat while `slow-info` is in ReadingIdentity. Require
    bounded window/process exit with no hang/crash. Record wall time, process
    disappearance and final logs. Use five seconds as an observation threshold;

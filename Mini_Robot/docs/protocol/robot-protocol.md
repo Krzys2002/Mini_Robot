@@ -333,7 +333,7 @@ changes no v1 rule.
 | `telemetryPeriodMs` | Robot (advertised) | 100 ms |
 | Velocity `validFor` | Desktop | 250 ms |
 | Velocity resend period while moving | Desktop | 100 ms |
-| Telemetry-silence threshold | Desktop | 3 × `telemetryPeriodMs` |
+| Telemetry-silence threshold | Desktop (proposed in #70) | 3 × `telemetryPeriodMs` |
 | E-stop retry period | Desktop | 100 ms |
 
 ## Emergency stop
