@@ -177,7 +177,11 @@ operator and the person responsible for the bench must.
 - **O7** Treat an unexplained disconnect, a failed reconnect while the robot is
   still powered, an ambiguous identity, or unexpected telemetry/state as a
   possible hijack: cut robot power, then investigate. Do not clear E-stop to
-  "see what happens".
+  "see what happens". In a controlled idle test with motor power isolated and a
+  known interruption, a retry before the negotiated supervision timeout can fail
+  because the robot still owns the old connection. Wait longer than the
+  negotiated timeout (more than 6 s for a 6 s link), then confirm advertising
+  before retrying.
 - **O8** Keep robots, USB cables and the flashing machine under laboratory
   custody. Flash only images built from reviewed commits with pinned
   dependencies, and record the image hash.

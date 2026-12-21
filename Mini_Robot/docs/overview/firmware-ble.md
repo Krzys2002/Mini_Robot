@@ -133,12 +133,39 @@ notification channel yet (v1):
 
 ## Link parameters
 
-After each owner connection the robot requests 7.5–30 ms, latency 0 and 400 ms supervision
+After each owner connection the robot requests 15–30 ms, latency 0 and a 6 s supervision
 timeout (`kLinkParameterRequest`). These are hints only. The request outcome
 (`link_request=requested|refused`) and the values the stack reports for the owner
 (`negotiated=interval_us=… latency=… timeout_ms=… in_request=…`) are printed on the `BLE`
-status line, and so is the ATT MTU. Nothing depends on them. The command validity window and
-the stop on disconnect bound motion whatever is negotiated.
+status line along with the ATT MTU. `requested` means the local stack accepted the
+request for submission. Compare the negotiated fields to confirm the result.
+
+The previous request was 7.5–30 ms with zero latency and a 400 ms timeout. The
+new request meets Apple’s published accessory parameter ranges. The measured
+720 ms timeout is below Apple’s recommended accessory request range. The
+central controls the negotiated parameters. See
+[Apple’s accessory parameter guidance](https://developer.apple.com/forums/thread/784671).
+
+### Robot 9 macOS observation (2026-12-20)
+
+Before the change, Robot 9 disconnected roughly 9.5 seconds after the app
+connected. macOS reported a connection timeout, followed by Qt reporting an
+invalid Robot Control service. The robot reported a supervision timeout.
+
+```text
+Before: negotiated=interval_us=30000 latency=0 timeout_ms=720 in_request=0
+After:  negotiated=interval_us=30000 latency=0 timeout_ms=720 in_request=0
+```
+
+The app stayed connected for the five-minute observation after the change.
+Both sides still reported 720 ms, so the run establishes stability for that
+window at 720 ms. A controlled radio-loss and reconnect test at a negotiated
+6 s remains pending.
+
+A robot can retain the connection and remain unavailable for discovery until
+its negotiated supervision timeout expires. The
+[command-expiry bound (B5)](../protocol/timing-budgets.md#budget-table) applies
+even before the disconnect callback.
 
 ## One accepted application connection per robot (F1)
 

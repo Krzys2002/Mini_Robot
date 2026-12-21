@@ -33,6 +33,12 @@ removing or powering off the desktop adapter faults instead of passing as link l
 4. After each reconnect, the firmware's periodic `RUNTIME`, `BLE` and
    `TELEMETRY` status lines were read while the session was active.
 
+For a controlled idle test where the robot stays powered during radio loss,
+record the negotiated supervision timeout first. After inducing loss, wait
+longer than that timeout (more than 6 s for a 6 s link) and confirm advertising
+before retrying Connect. The reset and power-loss cycles below are historical
+measurements and do not exercise that case.
+
 ## Results
 
 | Cycle | Loss induced | App on loss | Panel (operator) | Reconnect requested → Connected | Robot after reconnect |

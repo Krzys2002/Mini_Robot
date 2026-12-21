@@ -167,8 +167,8 @@ lost link.
 
 ## Link parameters
 
-- After connecting, the robot should request: connection interval 7.5–30 ms,
-  peripheral latency 0, and supervision timeout 400 ms. The central may refuse,
+- After connecting, the robot should request: connection interval 15–30 ms,
+  peripheral latency 0, and supervision timeout 6000 ms. The central may refuse,
   and macOS manages its own parameters. Safety must not depend on these values.
 - All version 1 payloads fit the default 23-byte ATT MTU. A larger negotiated MTU
   is allowed, but it must not be used to send concatenated or longer frames.
