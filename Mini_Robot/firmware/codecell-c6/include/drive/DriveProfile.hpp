@@ -46,6 +46,17 @@ static_assert(kStopFullScaleRampTime <= timing::kStopRampMax, "B6: the stop ramp
 static_assert(kNormalFullScaleRampTime >= kStopFullScaleRampTime,
               "normal deceleration must never be faster than the stop ramp");
 
+// What a channel does while its duty is zero during normal rest: idle, the end of a stop
+// ramp, or a wheel commanded to zero while the other moves. The immediate disable (E-stop,
+// faults, maintenance, shutdown, boot) always coasts, whatever this says (IMotorDriver::coast).
+enum class ZeroOutput : std::uint8_t {
+    Coast,  // Both inputs low: outputs high-impedance, the wheel turns freely.
+    Brake,  // Both inputs high: the bridge shorts the motor through its low side.
+};
+
+// Longest start kick the drive accepts: never longer than the stop-ramp budget (#156 B6).
+inline constexpr milliseconds kMaxKickDuration = timing::kStopRampMax;
+
 // Relative tolerance for the reachability checks. The record (#159) checks the same
 // rules exactly in integers; its SI conversion may differ from them by rounding only.
 inline constexpr double kLimitRelativeTolerance = 1e-9;
@@ -54,6 +65,15 @@ struct DriveProfile {
     double trackWidthMetres{0.0};              // Wheel-centre distance.
     double maxWheelSpeedMetresPerSecond{0.0};  // Wheel surface speed intent mapped to maxOutputFraction.
     double maxOutputFraction{0.0};             // Approved per-motor |output| bound at the write, (0, 1].
+    // Deadband compensation: |output| of the smallest nonzero wheel command, [0, maxOutputFraction).
+    // Zero keeps the plain linear map.
+    double minOutputFraction{0.0};
+    ZeroOutput zeroOutput{ZeroOutput::Coast};  // Zero duty at normal rest.
+    // Start kick: when a wheel's intent leaves zero (from rest or through a reversal), its
+    // |output| is at least kickOutputFraction for kickDuration, to overcome static friction.
+    // 0 = no kick; never above maxOutputFraction.
+    double kickOutputFraction{0.0};
+    milliseconds kickDuration{0};
     double maxLinearMetresPerSecond{0.0};      // Body command acceptance bound (advertised maxLinear).
     double maxAngularRadiansPerSecond{0.0};    // Body command acceptance bound (advertised maxAngular).
     bool leftReversed{false};                  // Wiring correction: positive wheel intent drives M- high.
@@ -66,8 +86,12 @@ enum class DriveProfileError : std::uint8_t {
     TrackWidthNotPositive,
     WheelSpeedNotPositive,
     OutputBoundOutOfRange,       // Must be within (0, 1] and at least one duty count.
+    MinOutputOutOfRange,         // Must be within [0, maxOutputFraction).
     LinearLimitOutOfRange,       // Must be within (0, maxWheelSpeed]: straight motion.
     AngularLimitOutOfRange,      // Must be within (0, 2 maxWheelSpeed / track]: rotation on the spot.
+    ZeroOutputUnknown,           // Not a ZeroOutput value.
+    KickOutputOutOfRange,        // Must be within [0, maxOutputFraction].
+    KickDurationOutOfRange,      // (0, kMaxKickDuration] with a kick, 0 without.
 };
 
 [[nodiscard]] constexpr const char* toString(DriveProfileError error) noexcept
@@ -78,8 +102,12 @@ enum class DriveProfileError : std::uint8_t {
     case DriveProfileError::TrackWidthNotPositive: return "TrackWidthNotPositive";
     case DriveProfileError::WheelSpeedNotPositive: return "WheelSpeedNotPositive";
     case DriveProfileError::OutputBoundOutOfRange: return "OutputBoundOutOfRange";
+    case DriveProfileError::MinOutputOutOfRange: return "MinOutputOutOfRange";
     case DriveProfileError::LinearLimitOutOfRange: return "LinearLimitOutOfRange";
     case DriveProfileError::AngularLimitOutOfRange: return "AngularLimitOutOfRange";
+    case DriveProfileError::ZeroOutputUnknown: return "ZeroOutputUnknown";
+    case DriveProfileError::KickOutputOutOfRange: return "KickOutputOutOfRange";
+    case DriveProfileError::KickDurationOutOfRange: return "KickDurationOutOfRange";
     }
     return "Unknown";
 }
@@ -100,14 +128,23 @@ enum class DriveProfileError : std::uint8_t {
 [[nodiscard]] constexpr DriveProfileError validate(const DriveProfile& profile) noexcept
 {
     for (const double value : {profile.trackWidthMetres, profile.maxWheelSpeedMetresPerSecond,
-                               profile.maxOutputFraction, profile.maxLinearMetresPerSecond,
-                               profile.maxAngularRadiansPerSecond}) {
+                               profile.maxOutputFraction, profile.minOutputFraction, profile.kickOutputFraction,
+                               profile.maxLinearMetresPerSecond, profile.maxAngularRadiansPerSecond}) {
         if (!isFiniteValue(value)) return DriveProfileError::NonFinite;
     }
     if (profile.trackWidthMetres <= 0.0) return DriveProfileError::TrackWidthNotPositive;
     if (profile.maxWheelSpeedMetresPerSecond <= 0.0) return DriveProfileError::WheelSpeedNotPositive;
     if (profile.maxOutputFraction <= 0.0 || profile.maxOutputFraction > 1.0 || dutyBoundCounts(profile) < 1)
         return DriveProfileError::OutputBoundOutOfRange;
+    if (profile.minOutputFraction < 0.0 || profile.minOutputFraction >= profile.maxOutputFraction)
+        return DriveProfileError::MinOutputOutOfRange;
+    if (profile.zeroOutput != ZeroOutput::Coast && profile.zeroOutput != ZeroOutput::Brake)
+        return DriveProfileError::ZeroOutputUnknown;
+    if (profile.kickOutputFraction < 0.0 || profile.kickOutputFraction > profile.maxOutputFraction)
+        return DriveProfileError::KickOutputOutOfRange;
+    if ((profile.kickOutputFraction > 0.0) != (profile.kickDuration > milliseconds::zero())
+        || profile.kickDuration < milliseconds::zero() || profile.kickDuration > kMaxKickDuration)
+        return DriveProfileError::KickDurationOutOfRange;
     const double wheelLimit = profile.maxWheelSpeedMetresPerSecond * (1.0 + kLimitRelativeTolerance);
     if (profile.maxLinearMetresPerSecond <= 0.0 || profile.maxLinearMetresPerSecond > wheelLimit)
         return DriveProfileError::LinearLimitOutOfRange;

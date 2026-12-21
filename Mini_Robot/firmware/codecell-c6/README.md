@@ -370,6 +370,7 @@ firmware state must keep one serial session open. Upload rebuilds if needed, the
 application images to their regions; it does not erase the whole flash, so a stored
 identity survives an upload. On a provisioned board the monitor should show
 `RUNTIME uptime_ms=... start=running ready=1 state=Idle output=disabled fault=None maintenance=0 provisioning=Provisioned robot_id=<id> ...`
+(`output=braked` with `stop_mode` 1, see [braking at rest](../../docs/overview/firmware-drive.md#braking-at-rest))
 in every report round, every 5 s, with `IDENTITY`, `BLE`, `TELEMETRY`, `TASK` and `RESOURCES`
 lines ([local diagnostics](../../docs/overview/firmware-telemetry.md#local-diagnostics)). Lines
 wait in a bounded ring until a host reads the port, but the first ~256 B of the boot output are

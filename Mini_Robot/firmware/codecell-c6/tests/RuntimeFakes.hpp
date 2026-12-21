@@ -53,7 +53,7 @@ using drive::fixtures::kTestDriveProfile;
 }
 
 struct DriveEvent {
-    enum class Kind { Disable, Command, RampToStop, PowerDown } kind;
+    enum class Kind { Disable, Command, RampToStop, PowerDown, BrakeAtRest } kind;
     BodyVelocity velocity{};
     Instant at{};
 };
@@ -98,6 +98,16 @@ public:
         enabled = true;
         return true;
     }
+    bool brakeAtRest() noexcept override
+    {
+        checkSection();
+        events.push_back({DriveEvent::Kind::BrakeAtRest, {}, {}});
+        rampLeft_.reset();
+        if (failBrake) return false;
+        enabled = false;
+        return true;
+    }
+    bool failBrake{false};
     void powerDown() noexcept override
     {
         checkSection();

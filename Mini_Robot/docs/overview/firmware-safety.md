@@ -125,6 +125,10 @@ desktop still has to discard its own queue (v1 session rules).
   cannot delay it.
 - While latched, Velocity is `EmergencyStopLatched`. Stop is accepted with no effect,
   and EmergencyStop is accepted again.
+- The E-stop always coasts, whatever the record's `stop_mode` says. With `stop_mode` 1
+  the drive brakes at normal rest, but never while the E-stop is latched: every control
+  step during the latch keeps coasting ([braking at rest](firmware-drive.md#braking-at-rest)).
+  Faults likewise coast and then sleep the bridges.
 - ClearEmergencyStop from the current session releases the latch to `Idle` with the
   drive disabled. The mailbox is already empty, and the old generation is dead, so
   motion resumes only with a new Velocity. A Clear while not latched is a no-op and

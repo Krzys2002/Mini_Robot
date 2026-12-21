@@ -473,8 +473,8 @@ bool changed(const ble::LinkStatus& a, const ble::LinkStatus& b)
 bool changed(const runtime::RuntimeStatus& a, const runtime::RuntimeStatus& b)
 {
     return a.state != b.state || a.fault != b.fault || a.ready != b.ready || a.outputEnabled != b.outputEnabled
-        || a.maintenance != b.maintenance || a.stopRamp != b.stopRamp || a.sessionReady != b.sessionReady
-        || a.commandExpired != b.commandExpired;
+        || a.maintenance != b.maintenance || a.stopRamp != b.stopRamp || a.braking != b.braking
+        || a.sessionReady != b.sessionReady || a.commandExpired != b.commandExpired;
 }
 
 // Fixed-size, non-blocking line reader; an overlong line is discarded whole.
@@ -548,9 +548,9 @@ void setup()
 #endif
     if (!motorsAttached) logLine("DRIVE attach=failed");
     const auto& boot = configuration.bootState();
-    logf("PROVISIONING state=%s reason=%s generation=%lu pending=%s", provisioning::toString(boot.state),
+    logf("PROVISIONING state=%s reason=%s generation=%lu schema=%u pending=%s", provisioning::toString(boot.state),
          provisioning::toString(boot.reason), static_cast<unsigned long>(boot.generation.value_or(0)),
-         provisioning::toString(boot.pending));
+         static_cast<unsigned>(boot.schemaVersion), provisioning::toString(boot.pending));
     if (const auto error = firmwareRuntime.configError())
         logf("RUNTIME config_error=%u", static_cast<unsigned>(*error));
 }

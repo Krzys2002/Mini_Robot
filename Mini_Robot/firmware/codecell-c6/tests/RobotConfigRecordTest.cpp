@@ -53,18 +53,26 @@ TEST(RobotConfigRecordTest, ZeroAndExtremeRobotIdsRoundTrip)
 TEST(RobotConfigRecordTest, EncodedLayoutIsLittleEndianWithFrozenHeader)
 {
     auto c = validConfig(0x04030201U);
+    c.minDriveOutputPercent = 25;
+    c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    c.kickOutputPercent = 40;
+    c.kickDurationMilliseconds = 50;
     const auto bytes = encode(c, 0xA1B2C3D4U);
-    ASSERT_EQ(bytes.size(), 42U);
+    ASSERT_EQ(bytes.size(), 46U);
     EXPECT_EQ(std::string(bytes.begin(), bytes.begin() + 4), "MRCF");
-    EXPECT_EQ(bytes[4], 1);  // schemaVersion
+    EXPECT_EQ(bytes[4], 2);  // schemaVersion
     EXPECT_EQ(bytes[5], 0);
-    EXPECT_EQ(bytes[6], 42);  // recordLength
+    EXPECT_EQ(bytes[6], 46);  // recordLength
     EXPECT_EQ(bytes[8], 0xD4);
     EXPECT_EQ(bytes[11], 0xA1);
     EXPECT_EQ(bytes[12], 0x01);
     EXPECT_EQ(bytes[15], 0x04);
     EXPECT_EQ(bytes[16], 1);   // board profile
     EXPECT_EQ(bytes[36], 100); // telemetry period low byte
+    EXPECT_EQ(bytes[38], 25);  // min output percent (schema 2)
+    EXPECT_EQ(bytes[39], 1);   // stop mode (schema 2)
+    EXPECT_EQ(bytes[40], 40);  // kick output percent (schema 2)
+    EXPECT_EQ(bytes[41], 50);  // kick duration ms (schema 2)
 }
 
 TEST(RobotConfigRecordTest, EveryRangeRuleIsEnforced)
@@ -111,6 +119,26 @@ TEST(RobotConfigRecordTest, EveryRangeRuleIsEnforced)
          RecordError::ValidityOutOfRange},
         {"telemetry 0", [](RobotConfig& c) { c.telemetryPeriodMilliseconds = 0; }, RecordError::TelemetryPeriodMismatch},
         {"telemetry 99", [](RobotConfig& c) { c.telemetryPeriodMilliseconds = 99; }, RecordError::TelemetryPeriodMismatch},
+        {"min output at the bound", [](RobotConfig& c) { c.minDriveOutputPercent = c.maxDriveOutputPercent; },
+         RecordError::MinOutputOutOfRange},
+        {"min output above the bound", [](RobotConfig& c) { c.minDriveOutputPercent = 255; },
+         RecordError::MinOutputOutOfRange},
+        {"stop mode 2", [](RobotConfig& c) { c.stopMode = 2; }, RecordError::UnsupportedStopMode},
+        {"kick above the bound",
+         [](RobotConfig& c) {
+             c.kickOutputPercent = static_cast<std::uint8_t>(c.maxDriveOutputPercent + 1);
+             c.kickDurationMilliseconds = 50;
+         },
+         RecordError::KickOutputOutOfRange},
+        {"kick without a duration", [](RobotConfig& c) { c.kickOutputPercent = 30; }, RecordError::KickDurationOutOfRange},
+        {"duration without a kick", [](RobotConfig& c) { c.kickDurationMilliseconds = 50; },
+         RecordError::KickDurationOutOfRange},
+        {"kick too long",
+         [](RobotConfig& c) {
+             c.kickOutputPercent = 30;
+             c.kickDurationMilliseconds = static_cast<std::uint8_t>(kMaxKickDuration.count() + 1);
+         },
+         RecordError::KickDurationOutOfRange},
     };
     for (const auto& test : cases) {
         auto c = validConfig();
@@ -132,6 +160,14 @@ TEST(RobotConfigRecordTest, BoundaryValuesAreAccepted)
     c.maxCommandValidityMilliseconds = static_cast<std::uint16_t>(timing::kCommandValidityCeiling.count());
     EXPECT_EQ(validate(c), RecordError::None);
     c.maxCommandValidityMilliseconds = 1;
+    EXPECT_EQ(validate(c), RecordError::None);
+    c.minDriveOutputPercent = static_cast<std::uint8_t>(c.maxDriveOutputPercent - 1);
+    c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    EXPECT_EQ(validate(c), RecordError::None);
+    c.kickOutputPercent = c.maxDriveOutputPercent;
+    c.kickDurationMilliseconds = static_cast<std::uint8_t>(kMaxKickDuration.count());
+    EXPECT_EQ(validate(c), RecordError::None);
+    c.kickDurationMilliseconds = 1;
     EXPECT_EQ(validate(c), RecordError::None);
     c.maxWheelSpeedMillimetresPerSecond = 0xFFFF;
     c.maxLinearMillimetresPerSecond = kMaxAdvertisedVelocityRaw;
@@ -165,7 +201,7 @@ TEST(RobotConfigRecordTest, EveryTruncationIsRejectedWithoutAGeneration)
 
 TEST(RobotConfigRecordTest, OtherSchemaVersionsAreIntactButNeverReinterpreted)
 {
-    for (const std::uint8_t version : {std::uint8_t{0}, std::uint8_t{2}, std::uint8_t{0xFF}}) {
+    for (const std::uint8_t version : {std::uint8_t{0}, fakes::kUnsupportedSchemaVersion, std::uint8_t{0xFF}}) {
         auto bytes = bytesOf(encode(validConfig(), 11));
         bytes[4] = version;
         resealChecksum(bytes);
@@ -176,7 +212,7 @@ TEST(RobotConfigRecordTest, OtherSchemaVersionsAreIntactButNeverReinterpreted)
     // A longer future record with its own length and CRC is intact but unsupported.
     auto longer = bytesOf(encode(validConfig(), 12));
     longer.insert(longer.end() - kChecksumBytes, {0xAA, 0xBB});
-    longer[4] = 2;
+    longer[4] = fakes::kUnsupportedSchemaVersion;
     longer[6] = static_cast<std::uint8_t>(longer.size());
     resealChecksum(longer);
     EXPECT_EQ(decode(longer).error, RecordError::UnsupportedVersion);
@@ -239,4 +275,67 @@ TEST(RobotIdentityTest, RobotInfoAndAdvertisedNameComeFromTheSameRecord)
     }
     EXPECT_EQ(std::string{advertisedName(0).data()}, "MR-0");
     EXPECT_EQ(std::string{advertisedName(std::numeric_limits<RobotId>::max()).data()}, "MR-4294967295");
+}
+
+TEST(RobotConfigRecordTest, SchemaTwoFieldsRoundTripAndReadInTheirUnits)
+{
+    auto c = validConfig(8);
+    c.minDriveOutputPercent = 39;
+    c.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    c.kickOutputPercent = 40;
+    c.kickDurationMilliseconds = 60;
+    const auto decoded = decode(encode(c, 2));
+    ASSERT_EQ(decoded.error, RecordError::None);
+    EXPECT_EQ(decoded.schemaVersion, kSchemaVersion);
+    EXPECT_EQ(decoded.config, c);
+    const auto view = ValidatedRobotConfig::validated(decoded.config);
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view->minDriveOutputPercent(), 39);
+    EXPECT_EQ(view->stopMode(), StopMode::Brake);
+    EXPECT_EQ(view->kickOutputPercent(), 40);
+    EXPECT_EQ(view->kickDuration(), std::chrono::milliseconds{60});
+}
+
+TEST(RobotConfigRecordTest, SchemaOneRecordsMigrateWithoutAMinimumAndCoasting)
+{
+    // validConfig() has no minimum and coasts, which is all a schema 1 record can mean.
+    const auto c = validConfig(9);
+    const auto v1 = fakes::encodeV1(c, 4);
+    ASSERT_EQ(v1.size(), kRecordV1Bytes);
+    const auto decoded = decode(v1);
+    ASSERT_EQ(decoded.error, RecordError::None);
+    EXPECT_EQ(decoded.schemaVersion, kSchemaVersionV1);
+    EXPECT_EQ(decoded.generation, 4U);
+    EXPECT_EQ(decoded.config, c);
+    EXPECT_EQ(decoded.config.minDriveOutputPercent, 0);
+    EXPECT_EQ(decoded.config.stopMode, static_cast<std::uint8_t>(StopMode::Coast));
+    EXPECT_EQ(decoded.config.kickOutputPercent, 0);
+    EXPECT_EQ(decoded.config.kickDurationMilliseconds, 0);
+
+    // Migrated content is validated like any other record.
+    auto invalid = c;
+    invalid.maxCommandValidityMilliseconds = 0;
+    EXPECT_EQ(decode(fakes::encodeV1(invalid, 1)).error, RecordError::ValidityOutOfRange);
+
+    // A version and a length of different schemas never decode.
+    auto v1Version = v1;
+    v1Version[4] = static_cast<std::uint8_t>(kSchemaVersion);
+    resealChecksum(v1Version);
+    EXPECT_EQ(decode(v1Version).error, RecordError::LengthMismatch);
+    auto v2Length = bytesOf(encode(c, 4));
+    v2Length[4] = static_cast<std::uint8_t>(kSchemaVersionV1);
+    resealChecksum(v2Length);
+    EXPECT_EQ(decode(v2Length).error, RecordError::LengthMismatch);
+}
+
+TEST(RobotConfigRecordTest, EverySingleBitFlipOfASchemaOneRecordIsDetected)
+{
+    const auto good = fakes::encodeV1(validConfig(), 9);
+    for (std::size_t i = 0; i < good.size(); ++i) {
+        for (int bit = 0; bit < 8; ++bit) {
+            auto bad = good;
+            bad[i] = static_cast<std::uint8_t>(bad[i] ^ (1U << bit));
+            EXPECT_NE(decode(bad).error, RecordError::None) << "byte " << i << " bit " << bit;
+        }
+    }
 }

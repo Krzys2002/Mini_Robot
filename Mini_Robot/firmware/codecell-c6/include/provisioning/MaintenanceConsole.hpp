@@ -64,6 +64,10 @@ enum class ConfigField : std::uint8_t {
     MaxAngularMradS,
     MaxValidityMs,
     TelemetryPeriodMs,
+    MinOutputPercent,  // Schema 2.
+    StopMode,          // Schema 2.
+    KickOutputPercent, // Schema 2.
+    KickDurationMs,    // Schema 2.
     Count_,
 };
 
@@ -92,6 +96,10 @@ inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
     {ConfigField::MaxAngularMradS, "max_angular_mrad_s", kU16Max},
     {ConfigField::MaxValidityMs, "max_validity_ms", kU16Max},
     {ConfigField::TelemetryPeriodMs, "telemetry_period_ms", kU16Max},
+    {ConfigField::MinOutputPercent, "min_output_percent", kU8Max},
+    {ConfigField::StopMode, "stop_mode", kU8Max},
+    {ConfigField::KickOutputPercent, "kick_output_percent", kU8Max},
+    {ConfigField::KickDurationMs, "kick_duration_ms", kU8Max},
 }};
 
 [[nodiscard]] constexpr std::uint32_t fieldValue(const RobotConfig& c, ConfigField field) noexcept
@@ -109,6 +117,10 @@ inline constexpr std::array<ConfigFieldInfo, kConfigFieldCount> kConfigFields{{
     case ConfigField::MaxAngularMradS: return c.maxAngularMilliradiansPerSecond;
     case ConfigField::MaxValidityMs: return c.maxCommandValidityMilliseconds;
     case ConfigField::TelemetryPeriodMs: return c.telemetryPeriodMilliseconds;
+    case ConfigField::MinOutputPercent: return c.minDriveOutputPercent;
+    case ConfigField::StopMode: return c.stopMode;
+    case ConfigField::KickOutputPercent: return c.kickOutputPercent;
+    case ConfigField::KickDurationMs: return c.kickDurationMilliseconds;
     case ConfigField::Count_: break;
     }
     return 0;
@@ -132,6 +144,10 @@ constexpr void setFieldValue(RobotConfig& c, ConfigField field, std::uint32_t va
     case ConfigField::MaxAngularMradS: c.maxAngularMilliradiansPerSecond = u16; break;
     case ConfigField::MaxValidityMs: c.maxCommandValidityMilliseconds = u16; break;
     case ConfigField::TelemetryPeriodMs: c.telemetryPeriodMilliseconds = u16; break;
+    case ConfigField::MinOutputPercent: c.minDriveOutputPercent = u8; break;
+    case ConfigField::StopMode: c.stopMode = u8; break;
+    case ConfigField::KickOutputPercent: c.kickOutputPercent = u8; break;
+    case ConfigField::KickDurationMs: c.kickDurationMilliseconds = u8; break;
     case ConfigField::Count_: break;
     }
 }
@@ -192,6 +208,8 @@ public:
 private:
     static constexpr std::size_t kMaxTokens = 3;
     static constexpr std::size_t kLineBuffer = 192;
+    static constexpr std::size_t kHelpFieldLineWidth = 80;  // Characters per help line of field names.
+    static_assert(kHelpFieldLineWidth < kLineBuffer, "a help line and its terminator fit the buffer");
     static constexpr std::uint16_t kAllFields = (1U << kConfigFieldCount) - 1U;
     static_assert(kConfigFieldCount <= 16, "assigned-field mask is 16 bits");
 
@@ -214,15 +232,33 @@ private:
         print("  commit <robot_id>      validate, store atomically and restart (maintenance only)");
         print("  factory-reset ERASE    erase identity, configuration and BLE bonds, then restart");
         print("  restart");
-        for (const auto& info : kConfigFields) printLine("  field %.*s", static_cast<int>(info.name.size()), info.name.data());
+        // Field names, several per line, so the whole reply fits the log ring (#164) beside
+        // the reporter's lines however many fields the schema has.
+        std::array<char, kLineBuffer> buffer{};
+        std::size_t used = 0;
+        for (const auto& info : kConfigFields) {
+            if (used != 0 && used + 1 + info.name.size() > kHelpFieldLineWidth) {
+                buffer[used] = '\0';
+                print(buffer.data());
+                used = 0;
+            }
+            const std::string_view prefix = used == 0 ? std::string_view{"  fields:"} : std::string_view{};
+            for (const char c : prefix) buffer[used++] = c;
+            buffer[used++] = ' ';
+            for (const char c : info.name) buffer[used++] = c;
+        }
+        buffer[used] = '\0';
+        print(buffer.data());
     }
 
     void status() noexcept
     {
         const auto stored = store_.load();
-        printLine("PROV state=%s reason=%s generation=%lu slot=%s pending=%s maintenance=%d", toString(stored.state),
-               toString(stored.reason), static_cast<unsigned long>(stored.generation.value_or(0)),
-               stored.newestSlot ? toString(*stored.newestSlot) : "-", toString(stored.pending), maintenance_ ? 1 : 0);
+        printLine("PROV state=%s reason=%s generation=%lu slot=%s schema=%u pending=%s maintenance=%d",
+               toString(stored.state), toString(stored.reason),
+               static_cast<unsigned long>(stored.generation.value_or(0)),
+               stored.newestSlot ? toString(*stored.newestSlot) : "-", static_cast<unsigned>(stored.schemaVersion),
+               toString(stored.pending), maintenance_ ? 1 : 0);
         if (stored.config) {
             const auto name = advertisedName(stored.config->robotId());
             printLine("PROV robot_id=%lu name=%s", static_cast<unsigned long>(stored.config->robotId()), name.data());

@@ -248,7 +248,7 @@ TEST(StatusReportTest, EveryLineFitsWithWorstCaseValuesAndCarriesOnlyItsKeys)
     runtime::DiagnosticsSnapshot runtimeCounters;
     runtimeCounters.counts.fill(kMax32);
     runtime::RuntimeStatus status{runtime::MotionState::EmergencyStop, runtime::FaultCode::DriveConfigurationRejected,
-                                  true, true, true, true, true, true};
+                                  true, true, true, true, true, true, true};
     const auto runtime = runtimeLine({kMax32, true, status, -255, -255, "interrupt_watchdog", "ReadUnavailable",
                                       kMax32, runtimeCounters});
     expectBoundedWithKeys(runtime, "RUNTIME",
@@ -326,6 +326,12 @@ TEST(StatusReportTest, UnknownValuesAreSpelledOutNotInvented)
         EXPECT_NE(t.view().find(field), std::string::npos) << field;
     EXPECT_NE(identityLine({}).view().find("robot_id=none"), std::string::npos);
     EXPECT_NE(runtimeLine({}).view().find("robot_id=none"), std::string::npos);
+    RuntimeReport braked{};
+    braked.status.braking = true;
+    EXPECT_NE(runtimeLine(braked).view().find("output=braked "), std::string::npos);
+    EXPECT_NE(runtimeLine({}).view().find("output=disabled "), std::string::npos);
+    braked.status.stopRamp = true;
+    EXPECT_NE(runtimeLine(braked).view().find("output=stop_ramp "), std::string::npos) << "a running ramp wins";
     EXPECT_NE(taskLine({}).view().find("stack_free=unknown"), std::string::npos);
 }
 

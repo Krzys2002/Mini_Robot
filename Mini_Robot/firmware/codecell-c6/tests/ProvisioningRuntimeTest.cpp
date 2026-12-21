@@ -99,7 +99,7 @@ TEST(ProvisioningRuntimeTest, MissingOrBadConfigurationNeverArmsOutputs)
          [](FakeRecordStorage& s) {
              const auto record = encode(validConfig(), 1);
              auto bytes = std::vector<std::uint8_t>(record.begin(), record.end());
-             bytes[4] = 2;
+             bytes[4] = codecell::provisioning::fakes::kUnsupportedSchemaVersion;
              const auto crc = crc32(std::span<const std::uint8_t>{bytes}.first(bytes.size() - 4));
              for (std::size_t i = 0; i < 4; ++i) bytes[bytes.size() - 4 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
              s.put(Slot::A, bytes);
@@ -296,6 +296,8 @@ TEST(ProvisioningRuntimeTest, ProvisionedRecordConfiguresTheDriveProfile)
     EXPECT_DOUBLE_EQ(profile.maxAngularRadiansPerSecond, 3.0);
     EXPECT_FALSE(profile.leftReversed);
     EXPECT_TRUE(profile.rightReversed);
+    EXPECT_EQ(profile.minOutputFraction, 0.0);
+    EXPECT_EQ(profile.zeroOutput, drive::ZeroOutput::Coast);
     EXPECT_EQ(drive::validate(profile), drive::DriveProfileError::None);
     EXPECT_EQ(boot.runtime.commands().velocity(boot.currentSession(), {0.151, 0.0}, 100ms, boot.clock.nowMicroseconds()),
               CommandOutcome::RejectedOutOfRange);
@@ -317,3 +319,31 @@ TEST(ProvisioningRuntimeTest, RecordLimitsAtTheirExactBoundariesStayValidDrivePr
         EXPECT_EQ(drive::validate(driveProfileFor(*validated)), drive::DriveProfileError::None) << int{percent};
     }
 }
+
+TEST(ProvisioningRuntimeTest, SchemaTwoFieldsReachTheDriveProfile)
+{
+    RobotConfig config = validConfig();
+    config.minDriveOutputPercent = 25;
+    config.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    config.kickOutputPercent = 35;
+    config.kickDurationMilliseconds = 50;
+    FakeRecordStorage storage;
+    storage.put(Slot::A, encode(config, 1));
+    Boot boot{storage};
+    ASSERT_EQ(boot.start(), StartResult::Running);
+    ASSERT_TRUE(boot.drive.configured);
+    EXPECT_DOUBLE_EQ(boot.drive.configured->minOutputFraction, 0.25) << "25 DriveCell percent";
+    EXPECT_EQ(boot.drive.configured->zeroOutput, drive::ZeroOutput::Brake);
+    EXPECT_DOUBLE_EQ(boot.drive.configured->kickOutputFraction, 0.35) << "35 DriveCell percent";
+    EXPECT_EQ(boot.drive.configured->kickDuration, std::chrono::milliseconds{50});
+    // The largest minimum the record accepts still gives a valid profile at every bound.
+    for (const std::uint8_t percent : {std::uint8_t{1}, std::uint8_t{40}, std::uint8_t{100}}) {
+        config.maxDriveOutputPercent = percent;
+        config.minDriveOutputPercent = static_cast<std::uint8_t>(percent - 1);
+        config.kickOutputPercent = percent;  // A kick may reach the bound.
+        const auto validated = ValidatedRobotConfig::validated(config);
+        ASSERT_TRUE(validated) << toString(validate(config));
+        EXPECT_EQ(drive::validate(driveProfileFor(*validated)), drive::DriveProfileError::None) << int{percent};
+    }
+}
+

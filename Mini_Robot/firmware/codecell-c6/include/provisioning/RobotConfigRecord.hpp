@@ -14,6 +14,9 @@
 //   8  generation u32       12 schema payload         end-4 CRC-32 of all preceding bytes
 // The header and the trailing CRC keep these positions in every schema version, so the
 // integrity and age of a record can be checked even when its payload is not understood.
+// Schema 2 appends the deadband minimum, the stop mode and the start kick to the schema 1
+// payload. A schema 1 record is still read: it migrates with no minimum, coasting at rest and
+// no kick, which is exactly the behaviour it was provisioned under, and is re-validated.
 #include "TimingBudget.hpp"
 #include "WireEncoding.hpp"
 #include <array>
@@ -41,6 +44,18 @@ inline constexpr std::uint8_t kDefined = kDifferentialDrive | kInertialSensor;
 // What this image can serve. The IMU is not wired (#158), so a record requiring it is refused.
 inline constexpr std::uint8_t kSupportedByFirmware = kDifferentialDrive;
 } // namespace capability
+
+// Zero output of the drive at normal rest (idle, the end of a stop ramp, a wheel commanded to
+// zero while moving). E-stop, faults, maintenance, shutdown and boot always coast or sleep.
+enum class StopMode : std::uint8_t {
+    Coast = 0,  // Both bridge inputs low: outputs high-impedance, the wheels turn freely.
+    Brake = 1,  // Both bridge inputs high: the motor terminals are shorted (low-side brake).
+};
+inline constexpr std::uint8_t kMaxStopModeRaw = static_cast<std::uint8_t>(StopMode::Brake);
+
+// Longest start kick. A kick never outlasts the stop-ramp budget (#156 B6), so a kick is
+// always shorter than the bounded stop that may follow it.
+inline constexpr std::chrono::milliseconds kMaxKickDuration = timing::kStopRampMax;
 
 // Per-wheel direction correction for the drive adapter (#160).
 namespace polarity {
@@ -74,6 +89,12 @@ struct RobotConfig {
     std::uint16_t maxAngularMilliradiansPerSecond{0};    // Advertised Robot Info maxAngular.
     std::uint16_t maxCommandValidityMilliseconds{0};     // Advertised and enforced validity ceiling.
     std::uint16_t telemetryPeriodMilliseconds{0};        // Advertised nominal telemetry period.
+    // Schema 2. Both zero values reproduce the schema 1 behaviour, so a migrated record and
+    // a default draft field mean "no deadband compensation, coast at rest".
+    std::uint8_t minDriveOutputPercent{0};  // Output of the smallest nonzero wheel command; 0 = off.
+    std::uint8_t stopMode{0};               // StopMode value.
+    std::uint8_t kickOutputPercent{0};      // Output while a wheel starts from rest; 0 = no kick.
+    std::uint8_t kickDurationMilliseconds{0};  // Length of that kick; 0 when there is no kick.
 
     friend bool operator==(const RobotConfig&, const RobotConfig&) = default;
 };
@@ -107,6 +128,11 @@ enum class RecordError : std::uint8_t {
     CommittedRecordDamaged,     // A slot is damaged and no interrupted provisioning write explains it.
     FactoryResetIncomplete,     // A factory reset started and has not finished erasing both slots.
     ProvisioningIncomplete,     // A provisioning write was cut and no armable record preceded it.
+    // Schema 2 content. Appended so the earlier values keep their numbers.
+    MinOutputOutOfRange,        // Must be below max_output_percent.
+    UnsupportedStopMode,        // StopMode value 0 or 1.
+    KickOutputOutOfRange,       // Must not exceed max_output_percent.
+    KickDurationOutOfRange,     // 1..kMaxKickDuration ms with a kick, 0 without.
 };
 
 [[nodiscard]] constexpr const char* toString(RecordError error) noexcept
@@ -137,6 +163,10 @@ enum class RecordError : std::uint8_t {
     case RecordError::CommittedRecordDamaged: return "CommittedRecordDamaged";
     case RecordError::FactoryResetIncomplete: return "FactoryResetIncomplete";
     case RecordError::ProvisioningIncomplete: return "ProvisioningIncomplete";
+    case RecordError::MinOutputOutOfRange: return "MinOutputOutOfRange";
+    case RecordError::UnsupportedStopMode: return "UnsupportedStopMode";
+    case RecordError::KickOutputOutOfRange: return "KickOutputOutOfRange";
+    case RecordError::KickDurationOutOfRange: return "KickDurationOutOfRange";
     }
     return "Unknown";
 }
@@ -176,6 +206,18 @@ enum class RecordError : std::uint8_t {
         return RecordError::ValidityOutOfRange;
     if (std::chrono::milliseconds{config.telemetryPeriodMilliseconds} != timing::kTelemetryPeriod)
         return RecordError::TelemetryPeriodMismatch;
+    // The minimum is a share of the same supply as the bound and must stay below it, so the
+    // compensated map still rises with the command and never exceeds the approved bound.
+    if (config.minDriveOutputPercent >= config.maxDriveOutputPercent) return RecordError::MinOutputOutOfRange;
+    if (config.stopMode > kMaxStopModeRaw) return RecordError::UnsupportedStopMode;
+    // The kick is a share of the same supply and never exceeds the approved bound. Its
+    // duration is set exactly when a kick is: a stray duration without a kick is refused, so
+    // the stored record says plainly whether the robot kicks.
+    if (config.kickOutputPercent > config.maxDriveOutputPercent) return RecordError::KickOutputOutOfRange;
+    const bool kicks = config.kickOutputPercent != 0;
+    if (kicks != (config.kickDurationMilliseconds != 0)
+        || std::chrono::milliseconds{config.kickDurationMilliseconds} > kMaxKickDuration)
+        return RecordError::KickDurationOutOfRange;
     return RecordError::None;
 }
 
@@ -201,6 +243,13 @@ public:
         return (config_.drivePolarity & polarity::kRightReversed) != 0;
     }
     [[nodiscard]] constexpr std::uint8_t maxDriveOutputPercent() const noexcept { return config_.maxDriveOutputPercent; }
+    [[nodiscard]] constexpr std::uint8_t minDriveOutputPercent() const noexcept { return config_.minDriveOutputPercent; }
+    [[nodiscard]] constexpr StopMode stopMode() const noexcept { return static_cast<StopMode>(config_.stopMode); }
+    [[nodiscard]] constexpr std::uint8_t kickOutputPercent() const noexcept { return config_.kickOutputPercent; }
+    [[nodiscard]] constexpr std::chrono::milliseconds kickDuration() const noexcept
+    {
+        return std::chrono::milliseconds{config_.kickDurationMilliseconds};
+    }
     [[nodiscard]] constexpr double wheelDiameterMetres() const noexcept
     {
         return config_.wheelDiameterMicrometres / kMicrometresPerMetre;
@@ -237,16 +286,20 @@ private:
 
 // ---- Stored layout ----
 inline constexpr std::array<std::uint8_t, 4> kRecordMagic{'M', 'R', 'C', 'F'};
-inline constexpr std::uint16_t kSchemaVersion = 1;
+inline constexpr std::uint16_t kSchemaVersionV1 = 1;
+inline constexpr std::uint16_t kSchemaVersion = 2;  // Written by encode(); v1 is still read.
 inline constexpr std::size_t kHeaderBytes = 12;
 inline constexpr std::size_t kChecksumBytes = 4;
 inline constexpr std::size_t kSchemaV1PayloadBytes = 26;
+inline constexpr std::size_t kSchemaV2PayloadBytes = kSchemaV1PayloadBytes + 4;
 inline constexpr std::size_t kRecordV1Bytes = kHeaderBytes + kSchemaV1PayloadBytes + kChecksumBytes;
+inline constexpr std::size_t kRecordV2Bytes = kHeaderBytes + kSchemaV2PayloadBytes + kChecksumBytes;
+inline constexpr std::size_t kRecordBytes = kRecordV2Bytes;  // Size of the current schema.
 // Read buffer for any version; a larger stored value is reported as LengthMismatch.
 inline constexpr std::size_t kMaxRecordBytes = 64;
-static_assert(kRecordV1Bytes <= kMaxRecordBytes);
+static_assert(kRecordBytes <= kMaxRecordBytes);
 
-using RecordBytes = std::array<std::uint8_t, kRecordV1Bytes>;
+using RecordBytes = std::array<std::uint8_t, kRecordBytes>;
 
 // CRC-32 (IEEE 802.3, reflected 0xEDB88320, as used by zlib).
 [[nodiscard]] constexpr std::uint32_t crc32(std::span<const std::uint8_t> bytes) noexcept
@@ -284,6 +337,13 @@ inline constexpr std::size_t kValidityAt = 34;
 inline constexpr std::size_t kTelemetryAt = 36;
 inline constexpr std::size_t kChecksumV1At = 38;
 static_assert(kChecksumV1At + kChecksumBytes == kRecordV1Bytes);
+// Schema 2: the schema 1 fields at the same offsets, then the new fields before the CRC.
+inline constexpr std::size_t kMinOutputAt = 38;
+inline constexpr std::size_t kStopModeAt = 39;
+inline constexpr std::size_t kKickOutputAt = 40;
+inline constexpr std::size_t kKickDurationAt = 41;
+inline constexpr std::size_t kChecksumV2At = 42;
+static_assert(kChecksumV2At + kChecksumBytes == kRecordV2Bytes);
 } // namespace detail
 
 // Encodes the current schema. Callers validate first; encoding never alters values.
@@ -293,7 +353,7 @@ static_assert(kChecksumV1At + kChecksumBytes == kRecordV1Bytes);
     RecordBytes out{};
     for (std::size_t i = 0; i < kRecordMagic.size(); ++i) out[i] = kRecordMagic[i];
     writeU16(out, kVersionAt, kSchemaVersion);
-    writeU16(out, kLengthAt, static_cast<std::uint16_t>(kRecordV1Bytes));
+    writeU16(out, kLengthAt, static_cast<std::uint16_t>(kRecordBytes));
     writeU32(out, kGenerationAt, generation);
     writeU32(out, kRobotIdAt, config.robotId);
     out[kBoardAt] = config.boardProfile;
@@ -307,7 +367,11 @@ static_assert(kChecksumV1At + kChecksumBytes == kRecordV1Bytes);
     writeU16(out, kMaxAngularAt, config.maxAngularMilliradiansPerSecond);
     writeU16(out, kValidityAt, config.maxCommandValidityMilliseconds);
     writeU16(out, kTelemetryAt, config.telemetryPeriodMilliseconds);
-    writeU32(out, kChecksumV1At, crc32(std::span<const std::uint8_t>{out}.first(kChecksumV1At)));
+    out[kMinOutputAt] = config.minDriveOutputPercent;
+    out[kStopModeAt] = config.stopMode;
+    out[kKickOutputAt] = config.kickOutputPercent;
+    out[kKickDurationAt] = config.kickDurationMilliseconds;
+    writeU32(out, kChecksumV2At, crc32(std::span<const std::uint8_t>{out}.first(kChecksumV2At)));
     return out;
 }
 
@@ -316,12 +380,14 @@ struct DecodedRecord {
     // Set once the header, length and CRC are intact, even if the version or content
     // is unusable: the generation then still orders it against the other slot.
     std::optional<std::uint32_t> generation{};
-    RobotConfig config{};  // Meaningful only when error == None.
+    std::uint16_t schemaVersion{0};  // Stored schema version, once the record is intact.
+    RobotConfig config{};            // Meaningful only when error == None.
 };
 
-// Integrity first (magic, length, CRC), then version, then content. A version other
-// than kSchemaVersion is never reinterpreted: a future schema adds its own decoder here
-// and migrates by re-validating into the current RobotConfig.
+// Integrity first (magic, length, CRC), then version, then content. Only the known
+// versions are interpreted: schema 1 migrates into the current RobotConfig with the
+// schema 2 fields at their behaviour-preserving zero values, and is re-validated. Any other
+// version is never reinterpreted.
 [[nodiscard]] constexpr DecodedRecord decode(std::span<const std::uint8_t> bytes) noexcept
 {
     using namespace detail;
@@ -343,11 +409,13 @@ struct DecodedRecord {
         return result;
     }
     result.generation = readU32(bytes, kGenerationAt);
-    if (readU16(bytes, kVersionAt) != kSchemaVersion) {
+    result.schemaVersion = readU16(bytes, kVersionAt);
+    const bool v1 = result.schemaVersion == kSchemaVersionV1;
+    if (!v1 && result.schemaVersion != kSchemaVersion) {
         result.error = RecordError::UnsupportedVersion;
         return result;
     }
-    if (bytes.size() != kRecordV1Bytes) {
+    if (bytes.size() != (v1 ? kRecordV1Bytes : kRecordV2Bytes)) {
         result.error = RecordError::LengthMismatch;
         return result;
     }
@@ -364,6 +432,12 @@ struct DecodedRecord {
     c.maxAngularMilliradiansPerSecond = readU16(bytes, kMaxAngularAt);
     c.maxCommandValidityMilliseconds = readU16(bytes, kValidityAt);
     c.telemetryPeriodMilliseconds = readU16(bytes, kTelemetryAt);
+    if (!v1) {
+        c.minDriveOutputPercent = bytes[kMinOutputAt];
+        c.stopMode = bytes[kStopModeAt];
+        c.kickOutputPercent = bytes[kKickOutputAt];
+        c.kickDurationMilliseconds = bytes[kKickDurationAt];
+    }
     result.error = validate(c);
     return result;
 }

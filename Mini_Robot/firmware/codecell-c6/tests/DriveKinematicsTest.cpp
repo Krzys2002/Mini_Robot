@@ -27,6 +27,16 @@ DriveProfile unreversed()
 std::int16_t leftDuty(const MotorDuty& duty) { return kLeftWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
 std::int16_t rightDuty(const MotorDuty& duty) { return kRightWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2; }
 
+// Deadband compensation test value only, not a measured motor threshold.
+constexpr double kTestMinimum = 0.25;
+
+DriveProfile withMinimum(double minimum)
+{
+    DriveProfile profile = kProfile;
+    profile.minOutputFraction = minimum;
+    return profile;
+}
+
 MotorDuty dutyFor(const BodyVelocity& body, const DriveProfile& profile)
 {
     return motorDutyFor(saturate(wheelSpeedsFor(body, profile.trackWidthMetres), profile.maxWheelSpeedMetresPerSecond),
@@ -70,6 +80,35 @@ TEST(DriveProfileTest, EachRuleRejectsItsViolation)
               DriveProfileError::None);
     EXPECT_EQ(with([](auto& p) { p.maxOutputFraction = 1.0; }), DriveProfileError::None);
     EXPECT_EQ(with([](auto& p) { p.maxOutputFraction = 0.01; }), DriveProfileError::None) << "1 % is 2 counts";
+    EXPECT_EQ(with([&](auto& p) { p.minOutputFraction = nan; }), DriveProfileError::NonFinite);
+    EXPECT_EQ(with([](auto& p) { p.minOutputFraction = -0.01; }), DriveProfileError::MinOutputOutOfRange);
+    EXPECT_EQ(with([](auto& p) { p.minOutputFraction = p.maxOutputFraction; }), DriveProfileError::MinOutputOutOfRange)
+        << "the minimum must stay below the bound";
+    EXPECT_EQ(with([](auto& p) { p.minOutputFraction = p.maxOutputFraction - 0.01; }), DriveProfileError::None);
+    EXPECT_EQ(with([](auto& p) { p.zeroOutput = static_cast<ZeroOutput>(2); }), DriveProfileError::ZeroOutputUnknown);
+    EXPECT_EQ(with([](auto& p) { p.zeroOutput = ZeroOutput::Brake; }), DriveProfileError::None);
+    using std::chrono::milliseconds;
+    EXPECT_EQ(with([&](auto& p) { p.kickOutputFraction = nan; }), DriveProfileError::NonFinite);
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = p.maxOutputFraction + 0.01;
+                  p.kickDuration = milliseconds{50};
+              }),
+              DriveProfileError::KickOutputOutOfRange);
+    EXPECT_EQ(with([](auto& p) { p.kickOutputFraction = 0.3; }), DriveProfileError::KickDurationOutOfRange)
+        << "a kick needs a duration";
+    EXPECT_EQ(with([](auto& p) { p.kickDuration = milliseconds{50}; }), DriveProfileError::KickDurationOutOfRange)
+        << "a duration needs a kick";
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = 0.3;
+                  p.kickDuration = kMaxKickDuration + milliseconds{1};
+              }),
+              DriveProfileError::KickDurationOutOfRange);
+    EXPECT_EQ(with([](auto& p) {
+                  p.kickOutputFraction = p.maxOutputFraction;
+                  p.kickDuration = kMaxKickDuration;
+              }),
+              DriveProfileError::None)
+        << "the kick may reach the bound for the longest duration";
 }
 
 // Forward, reverse, both rotations and zero: documented signs (robot-protocol.md,
@@ -192,4 +231,76 @@ TEST(DriveKinematicsTest, CounterClockwiseDrivesM2BackAndM1ForwardWithoutPolarit
     const auto cw = dutyFor({0.0, -1.0}, profile);
     EXPECT_LT(cw.m1, 0);
     EXPECT_GT(cw.m2, 0);
+}
+
+TEST(DriveKinematicsTest, WithoutAMinimumTheMapIsThePlainLinearMap)
+{
+    for (const double speed : {-1.0, -0.2, -0.05, -1e-6, 0.0, 1e-6, 0.05, 0.2, 1.0}) {
+        EXPECT_NEAR(outputFractionFor(speed, kProfile), std::clamp(speed / 0.2, -1.0, 1.0) * 0.4, kTolerance) << speed;
+    }
+}
+
+TEST(DriveKinematicsTest, DeadbandCompensationStartsEveryNonzeroCommandAtTheMinimum)
+{
+    const auto profile = withMinimum(kTestMinimum);  // Bound 0.4, wheel speed 0.2 m/s.
+    EXPECT_EQ(outputFractionFor(0.0, profile), 0.0);
+    EXPECT_EQ(outputFractionFor(0.2 * kZeroIntentShare, profile), 0.0) << "float residue is zero intent";
+    EXPECT_NEAR(outputFractionFor(1e-6, profile), kTestMinimum, 1e-5);
+    EXPECT_NEAR(outputFractionFor(-1e-6, profile), -kTestMinimum, 1e-5);
+    EXPECT_NEAR(outputFractionFor(0.1, profile), kTestMinimum + (0.4 - kTestMinimum) * 0.5, kTolerance);
+    EXPECT_NEAR(outputFractionFor(0.2, profile), 0.4, kTolerance);
+    EXPECT_NEAR(outputFractionFor(5.0, profile), 0.4, kTolerance) << "saturates at the bound";
+    EXPECT_NEAR(outputFractionFor(-5.0, profile), -0.4, kTolerance);
+    double previous = 0.0;
+    for (int i = 1; i <= 1000; ++i) {
+        const double output = outputFractionFor(0.2 * i / 1000.0, profile);
+        EXPECT_GE(output, previous) << "monotonic in the command";
+        EXPECT_GE(output, kTestMinimum);
+        EXPECT_LE(output, 0.4);
+        EXPECT_EQ(outputFractionFor(-0.2 * i / 1000.0, profile), -output) << "odd symmetric";
+        previous = output;
+    }
+}
+
+TEST(DriveKinematicsTest, CompensatedDutyKeepsSignsPolarityAndTheBound)
+{
+    const auto profile = withMinimum(kTestMinimum);  // Right wheel reversed.
+    const int minimumCounts = static_cast<int>(std::lround(kTestMinimum * kDutyFullScale));
+    const auto slow = motorDutyFor({1e-4, 1e-4}, profile);
+    EXPECT_EQ(leftDuty(slow), minimumCounts);
+    EXPECT_EQ(rightDuty(slow), -minimumCounts) << "polarity still applies after the compensation";
+    const auto slowBack = motorDutyFor({-1e-4, -1e-4}, profile);
+    EXPECT_EQ(leftDuty(slowBack), -minimumCounts);
+    EXPECT_EQ(rightDuty(slowBack), minimumCounts);
+    // A pivot about the left wheel: v = omega b / 2 leaves the left wheel at zero intent
+    // (up to float residue), so only the right wheel moves.
+    const auto pivot = dutyFor({0.09, 3.0}, profile);
+    EXPECT_EQ(leftDuty(pivot), 0);
+    EXPECT_NE(rightDuty(pivot), 0);
+    for (double speed = -1.0; speed <= 1.0; speed += 0.001) {
+        const auto duty = motorDutyFor({speed, -speed}, profile);
+        EXPECT_LE(std::abs(duty.m1), dutyBoundCounts(profile)) << speed;
+        EXPECT_LE(std::abs(duty.m2), dutyBoundCounts(profile)) << speed;
+    }
+}
+
+TEST(DriveKinematicsTest, ZeroChannelsCarryTheProfileZeroOutput)
+{
+    EXPECT_EQ(motorDutyFor({}, kProfile).zero, ZeroOutput::Coast);
+    auto braking = kProfile;
+    braking.zeroOutput = ZeroOutput::Brake;
+    EXPECT_EQ(motorDutyFor({}, braking), (MotorDuty{0, 0, ZeroOutput::Brake}));
+    EXPECT_EQ(motorDutyFor({0.1, 0.1}, braking).zero, ZeroOutput::Brake) << "ignored by a nonzero channel";
+}
+
+TEST(DriveKinematicsTest, KickedOutputRaisesNonzeroOutputsOnlyAndKeepsTheirSign)
+{
+    auto profile = kProfile;
+    profile.kickOutputFraction = 0.3;
+    profile.kickDuration = std::chrono::milliseconds{50};
+    EXPECT_EQ(kickedOutput(0.0, profile), 0.0);
+    EXPECT_EQ(kickedOutput(0.1, profile), 0.3);
+    EXPECT_EQ(kickedOutput(-0.1, profile), -0.3);
+    EXPECT_EQ(kickedOutput(0.35, profile), 0.35) << "never lowers an output above the kick";
+    EXPECT_EQ(kickedOutput(-0.4, profile), -0.4);
 }

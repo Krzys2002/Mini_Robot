@@ -252,7 +252,7 @@ TEST(ConfigStoreTest, NewerUnsupportedVersionIsNotReplacedByTheOlderRecord)
     // A downgrade must not silently resurrect the configuration that a newer image replaced.
     FakeRecordStorage storage;
     storage.put(Slot::A, encode(validConfig(1), 5));
-    storage.put(Slot::B, withVersion(encode(validConfig(2), 6), 2));
+    storage.put(Slot::B, withVersion(encode(validConfig(2), 6), kUnsupportedSchemaVersion));
     ConfigStore store{storage};
     const auto state = store.load();
     EXPECT_EQ(state.state, ProvisioningState::Invalid);
@@ -289,7 +289,7 @@ TEST(ConfigStoreTest, ReprovisioningRecoversFromAnInvalidNewestRecord)
 {
     FakeRecordStorage storage;
     storage.put(Slot::A, encode(validConfig(1), 5));
-    storage.put(Slot::B, withVersion(encode(validConfig(2), 6), 2));
+    storage.put(Slot::B, withVersion(encode(validConfig(2), 6), kUnsupportedSchemaVersion));
     ConfigStore store{storage};
     const auto result = store.provision(validConfig(3));
     ASSERT_EQ(result.outcome, WriteOutcome::Written);
@@ -695,4 +695,28 @@ TEST(ConfigStoreTest, IdenticalMarkerIsNotRewritten)
     ConfigStore store{storage};
     ASSERT_EQ(store.factoryReset().outcome, ResetOutcome::Reset);
     EXPECT_EQ(storage.markerWrites, 0);
+}
+
+TEST(ConfigStoreTest, SchemaOneRecordStaysArmableAndReprovisioningWritesSchemaTwo)
+{
+    FakeRecordStorage storage;
+    storage.put(Slot::A, encodeV1(validConfig(8), 6));
+    ConfigStore store{storage};
+    const auto before = store.load();
+    ASSERT_TRUE(before.armable());
+    EXPECT_EQ(before.schemaVersion, kSchemaVersionV1);
+    EXPECT_EQ(before.config->minDriveOutputPercent(), 0);
+    EXPECT_EQ(before.config->stopMode(), StopMode::Coast);
+
+    auto next = validConfig(8);
+    next.minDriveOutputPercent = 30;
+    next.stopMode = static_cast<std::uint8_t>(StopMode::Brake);
+    const auto result = store.provision(next);
+    ASSERT_EQ(result.outcome, WriteOutcome::Written);
+    EXPECT_EQ(result.after.schemaVersion, kSchemaVersion);
+    EXPECT_EQ(result.after.generation, 7U);
+    EXPECT_EQ(result.after.newestSlot, Slot::B);
+    EXPECT_EQ(result.after.config->raw(), next);
+    ASSERT_TRUE(storage.slots[1]);
+    EXPECT_EQ(storage.slots[1]->size(), kRecordV2Bytes);
 }

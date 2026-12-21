@@ -15,8 +15,8 @@
 using namespace codecell;
 
 namespace {
-template <std::size_t N>
-std::string hex(const std::array<std::uint8_t, N>& bytes)
+template <typename Bytes>
+std::string hex(const Bytes& bytes)
 {
     static constexpr char kDigits[] = "0123456789ABCDEF";
     std::string out;
@@ -66,8 +66,13 @@ TEST(WireEncodingTest, StoredRecordAndMarkerBytesAreUnchanged)
 {
     // Captured from the implementation before #297; the stored format must not move.
     using namespace provisioning;
-    EXPECT_EQ(hex(encode(fakes::validConfig(0x04030201U), 0xA1B2C3D4U)),
+    // Schema 1, still read by the schema 2 decoder (fakes::encodeV1 rebuilds it from encode()).
+    EXPECT_EQ(hex(fakes::encodeV1(fakes::validConfig(0x04030201U), 0xA1B2C3D4U)),
               "4D52434601002A00D4C3B2A101020304010102286842000060EA0000C8009600B80BC8006400E6D5D1AF");
+    // Schema 2: the schema 1 payload at the same offsets, then min_output_percent, stop_mode,
+    // kick_output_percent and kick_duration_ms.
+    EXPECT_EQ(hex(encode(fakes::validConfig(0x04030201U), 0xA1B2C3D4U)),
+              "4D52434602002E00D4C3B2A101020304010102286842000060EA0000C8009600B80BC800640000000000F424E0F2");
     EXPECT_EQ(hex(encodeMarker({MarkerKind::Provisioning, Slot::A, false})), "4D525458010100007233F245");
     EXPECT_EQ(hex(encodeMarker({MarkerKind::Provisioning, Slot::B, true})), "4D52545801010101A532EE2B");
     EXPECT_EQ(hex(encodeMarker({MarkerKind::FactoryReset, Slot::A, false})), "4D525458010200002B8DB447");

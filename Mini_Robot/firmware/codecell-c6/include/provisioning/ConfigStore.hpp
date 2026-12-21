@@ -171,6 +171,7 @@ struct LoadResult {
     std::optional<ValidatedRobotConfig> config{};   // Set only when Provisioned.
     std::optional<std::uint32_t> generation{};      // Of the newest intact record.
     std::optional<Slot> newestSlot{};               // Slot of that record.
+    std::uint16_t schemaVersion{0};                 // Stored schema of that record; 0 when none.
     PendingChange pending{PendingChange::None};     // An unfinished change (diagnostics).
 
     // The only condition under which the runtime may become ready.
@@ -271,6 +272,7 @@ public:
         if (newest) {
             result.generation = newest->decoded.generation;
             result.newestSlot = newest->slot;
+            result.schemaVersion = newest->decoded.schemaVersion;
         }
         const auto invalid = [&result](RecordError reason) {
             result.state = ProvisioningState::Invalid;

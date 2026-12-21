@@ -23,7 +23,16 @@ constexpr BodyVelocity kFullForward{kTestDriveProfile.maxLinearMetresPerSecond, 
 constexpr milliseconds kValid = 200ms;
 constexpr int kFullScaleSteps = static_cast<int>(drive::kNormalFullScaleRampTime / timing::kControlPeriod);
 
+constexpr MotorDuty kBraked{0, 0, drive::ZeroOutput::Brake};
+
 int magnitude(const MotorDuty& duty) { return std::max(std::abs(duty.m1), std::abs(duty.m2)); }
+
+drive::DriveProfile brakingProfile()
+{
+    drive::DriveProfile profile = kTestDriveProfile;
+    profile.zeroOutput = drive::ZeroOutput::Brake;
+    return profile;
+}
 
 struct Rig {
     FakeClock clock;
@@ -33,9 +42,10 @@ struct Rig {
     FakeConfiguration configuration;
     std::optional<FirmwareRuntime> runtime;
 
-    Rig()
+    explicit Rig(const drive::DriveProfile& profile = kTestDriveProfile)
     {
         clock.time = 1s;
+        configuration.value->driveProfile = profile;
         runtime.emplace(RuntimeDependencies{clock, platform, drive, configuration, nullptr});
         EXPECT_EQ(runtime->start(), StartResult::Running);
         motors.section = &platform.section;
@@ -348,4 +358,109 @@ TEST(ActuatorRuntimeTest, RejectedDriveProfileFaultsBeforeAnyTaskStarts)
     EXPECT_EQ(other.start(), StartResult::Faulted);
     EXPECT_EQ(other.configError(), ConfigError::DriveProfileInvalid);
     EXPECT_FALSE(second.configured);
+}
+
+// Brake at rest: a braking profile brakes once the runtime is ready and at the end of every
+// normal stop, while the immediate paths (E-stop, maintenance, faults, boot) keep coasting.
+TEST(ActuatorRuntimeTest, BrakingProfileCoastsThroughBootThenBrakesAtIdle)
+{
+    Rig rig{brakingProfile()};
+    const auto& events = rig.motors.events;
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events.front().kind, MotorEvent::Kind::Coast) << "the boot disable coasts";
+    EXPECT_EQ(rig.motors.count(MotorEvent::Kind::Write), 0) << "nothing brakes before the tasks run";
+    rig.run(20ms);
+    EXPECT_EQ(rig.motors.lastWrite(), kBraked);
+    EXPECT_TRUE(rig.status().braking);
+    EXPECT_FALSE(rig.status().outputEnabled);
+}
+
+TEST(ActuatorRuntimeTest, BrakingProfileBrakesAfterStopExpiryAndSessionEnd)
+{
+    enum class End { Stop, Expiry, SessionEnd };
+    for (const auto end : {End::Stop, End::Expiry, End::SessionEnd}) {
+        SCOPED_TRACE(static_cast<int>(end));
+        Rig rig{brakingProfile()};
+        rig.accelerateFully();
+        EXPECT_FALSE(rig.status().braking);
+        const int coasts = rig.motors.count(MotorEvent::Kind::Coast);
+        switch (end) {
+        case End::Stop: ASSERT_EQ(rig.commands().stop(), CommandOutcome::Accepted); break;
+        case End::Expiry: break;  // The 200 ms validity runs out during the wait below.
+        case End::SessionEnd: rig.endSession(SessionEndReason::Disconnected); break;
+        }
+        rig.run(300ms);
+        EXPECT_EQ(rig.motors.lastWrite(), kBraked);
+        EXPECT_TRUE(rig.status().braking);
+        EXPECT_FALSE(rig.status().stopRamp);
+        EXPECT_FALSE(rig.status().outputEnabled);
+        EXPECT_EQ(rig.motors.count(MotorEvent::Kind::Coast), coasts) << "a normal stop never coasts here";
+        EXPECT_EQ(rig.status().fault, FaultCode::None);
+    }
+}
+
+TEST(ActuatorRuntimeTest, LatchedEmergencyStopCoastsWithABrakingProfileUntilCleared)
+{
+    Rig rig{brakingProfile()};
+    rig.run(20ms);
+    ASSERT_TRUE(rig.status().braking);
+    ASSERT_EQ(rig.commands().emergencyStop(), CommandOutcome::Accepted);
+    EXPECT_TRUE(rig.motors.lastIsCoast()) << "coasting before emergencyStop() returns";
+    EXPECT_FALSE(rig.status().braking);
+    const int writes = rig.motors.count(MotorEvent::Kind::Write);
+    rig.run(200ms);
+    EXPECT_EQ(rig.motors.count(MotorEvent::Kind::Write), writes) << "every control step keeps coasting";
+    EXPECT_TRUE(rig.motors.lastIsCoast());
+    ASSERT_EQ(rig.clear(), CommandOutcome::Accepted);
+    EXPECT_TRUE(rig.motors.lastIsCoast()) << "the clear itself coasts";
+    rig.run(20ms);
+    EXPECT_EQ(rig.motors.lastWrite(), kBraked) << "normal rest brakes again once cleared";
+    EXPECT_TRUE(rig.status().braking);
+}
+
+TEST(ActuatorRuntimeTest, MaintenanceAndFaultsCoastWithABrakingProfile)
+{
+    {
+        SCOPED_TRACE("maintenance");
+        Rig rig{brakingProfile()};
+        rig.run(20ms);
+        ASSERT_TRUE(rig.status().braking);
+        ASSERT_TRUE(rig.runtime->enterMaintenance());
+        EXPECT_TRUE(rig.motors.lastIsCoast());
+        const int writes = rig.motors.count(MotorEvent::Kind::Write);
+        rig.run(200ms);
+        EXPECT_EQ(rig.motors.count(MotorEvent::Kind::Write), writes);
+        EXPECT_FALSE(rig.status().braking);
+    }
+    {
+        SCOPED_TRACE("refused brake write");
+        Rig rig{brakingProfile()};
+        rig.motors.failWrite = true;
+        rig.run(20ms);
+        EXPECT_EQ(rig.status().fault, FaultCode::DriveWriteFailed);
+        // The refused brake write faults: coast, then the bridges sleep; later control steps
+        // only coast again and never retry the brake.
+        const auto& events = rig.motors.events;
+        int writeAt = -1;
+        for (std::size_t i = 0; i < events.size(); ++i)
+            if (events[i].kind == MotorEvent::Kind::Write) writeAt = static_cast<int>(i);
+        ASSERT_GE(writeAt, 0);
+        ASSERT_GT(events.size(), static_cast<std::size_t>(writeAt + 2));
+        EXPECT_EQ(events[static_cast<std::size_t>(writeAt + 1)].kind, MotorEvent::Kind::Coast);
+        EXPECT_EQ(events[static_cast<std::size_t>(writeAt + 2)].kind, MotorEvent::Kind::Sleep);
+        EXPECT_EQ(rig.motors.count(MotorEvent::Kind::Write), 1) << "the brake is never retried";
+        EXPECT_TRUE(rig.motors.asleep);
+        EXPECT_FALSE(rig.status().braking);
+    }
+}
+
+TEST(ActuatorRuntimeTest, CoastingProfileNeverBrakes)
+{
+    Rig rig;
+    rig.accelerateFully();
+    ASSERT_EQ(rig.commands().stop(), CommandOutcome::Accepted);
+    rig.run(300ms);
+    for (const auto& write : rig.motors.writes()) EXPECT_EQ(write.zero, drive::ZeroOutput::Coast);
+    EXPECT_TRUE(rig.motors.lastIsCoast());
+    EXPECT_FALSE(rig.status().braking);
 }

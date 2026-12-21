@@ -21,10 +21,12 @@ struct WheelSpeeds {
 };
 
 // Signed PWM duty per H-bridge channel in counts of kDutyFullScale. Positive drives the
-// channel's OUT1 (M+) high, negative drives OUT2 (M-) high, zero coasts the channel.
+// channel's OUT1 (M+) high, negative drives OUT2 (M-) high. A channel at zero coasts or
+// brakes as `zero` says; a nonzero channel ignores it (its PWM off-phase always coasts).
 struct MotorDuty {
     std::int16_t m1{0};
     std::int16_t m2{0};
+    ZeroOutput zero{ZeroOutput::Coast};
 
     friend constexpr bool operator==(const MotorDuty&, const MotorDuty&) = default;
 };
@@ -48,13 +50,34 @@ struct MotorDuty {
     return {wheels.leftMetresPerSecond * scale, wheels.rightMetresPerSecond * scale};
 }
 
-// Initial bounded actuator map (PROVISIONAL, #167 calibrates it): linear and open loop,
-// the provisioned wheel speed maps to the approved output bound and zero maps to zero.
-// The result never exceeds the bound in magnitude, whatever the input.
+// A wheel share at or below this magnitude is zero intent. It absorbs floating-point residue
+// (for example the stationary wheel of a pivot, v - omega b / 2 that should be exactly 0),
+// which deadband compensation would otherwise raise to the minimum output.
+inline constexpr double kZeroIntentShare = 1e-9;
+
+// Bounded actuator map (PROVISIONAL, #167 calibrates it): open loop and linear in the share
+// of the provisioned wheel speed, with deadband compensation. Zero intent maps to zero; any
+// other share s maps to sign(s) * (min + (max - min) * |s|), so the smallest nonzero command
+// starts at the provisioned minimum and the provisioned wheel speed reaches the approved
+// bound. With min = 0 this is the plain linear map. The result never exceeds the bound in
+// magnitude, whatever the input.
 [[nodiscard]] inline double outputFractionFor(double wheelSpeedMetresPerSecond, const DriveProfile& profile) noexcept
 {
     const double share = std::clamp(wheelSpeedMetresPerSecond / profile.maxWheelSpeedMetresPerSecond, -1.0, 1.0);
-    return share * profile.maxOutputFraction;
+    const double magnitude = std::abs(share);
+    if (magnitude <= kZeroIntentShare) return 0.0;
+    const double output =
+        profile.minOutputFraction + (profile.maxOutputFraction - profile.minOutputFraction) * magnitude;
+    return std::copysign(output, share);
+}
+
+// Start kick (#167 provisional): a nonzero output is raised to at least the kick output,
+// keeping its sign; zero stays zero. The caller decides when a kick is active. The result
+// never exceeds the bound, because the profile keeps the kick at or below it.
+[[nodiscard]] inline double kickedOutput(double outputFraction, const DriveProfile& profile) noexcept
+{
+    if (outputFraction == 0.0) return 0.0;
+    return std::copysign(std::max(std::abs(outputFraction), profile.kickOutputFraction), outputFraction);
 }
 
 // Quantization with exact final enforcement: the result is within the profile's duty
@@ -67,16 +90,25 @@ struct MotorDuty {
     return static_cast<std::int16_t>(std::clamp(counts, -bound, bound));
 }
 
-// Final write for both wheels, channel-assigned. Callers check that the wheel values are
-// finite first: a non-finite value must never reach this point.
-[[nodiscard]] inline MotorDuty motorDutyFor(const WheelSpeeds& wheels, const DriveProfile& profile) noexcept
+// Final write for both wheels from their output fractions, channel-assigned, with polarity
+// and exact bound enforcement.
+[[nodiscard]] inline MotorDuty motorDutyForOutputs(double leftOutput, double rightOutput,
+                                                   const DriveProfile& profile) noexcept
 {
-    const auto left = dutyCountsFor(outputFractionFor(wheels.leftMetresPerSecond, profile), profile.leftReversed, profile);
-    const auto right =
-        dutyCountsFor(outputFractionFor(wheels.rightMetresPerSecond, profile), profile.rightReversed, profile);
+    const auto left = dutyCountsFor(leftOutput, profile.leftReversed, profile);
+    const auto right = dutyCountsFor(rightOutput, profile.rightReversed, profile);
     MotorDuty duty;
+    duty.zero = profile.zeroOutput;
     (kLeftWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2) = left;
     (kRightWheelChannel == MotorChannel::M1 ? duty.m1 : duty.m2) = right;
     return duty;
+}
+
+// Final write for both wheels without a kick. Callers check that the wheel values are
+// finite first: a non-finite value must never reach this point.
+[[nodiscard]] inline MotorDuty motorDutyFor(const WheelSpeeds& wheels, const DriveProfile& profile) noexcept
+{
+    return motorDutyForOutputs(outputFractionFor(wheels.leftMetresPerSecond, profile),
+                               outputFractionFor(wheels.rightMetresPerSecond, profile), profile);
 }
 } // namespace codecell::drive
