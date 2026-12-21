@@ -276,7 +276,9 @@ reports `unknown` there too, and the full conformance run applies to it unchange
 battery-present check is BLE-only, on the LiPo with USB unplugged:
 `scripts/gatt_conformance_host.py --battery-present --robot-id <id> --duration-s 30`.
 Details: [telemetry](../../docs/overview/firmware-telemetry.md#battery). Default builds and the
-CMake `firmware_codecell_c6` target never use it.
+CMake `firmware_codecell_c6` target never use it. By operator decision the repository's
+`tools/build-production.sh` builds this image (`--standard-firmware` selects the default one);
+the evidence stays provisional ([#309 record](../../docs/testing/firmware-functions-309-record.md)).
 
 ## Troubleshooting
 
