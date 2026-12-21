@@ -53,6 +53,9 @@ if(MICRO_ROBOT_BUILD_BLE)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Core Bluetooth)
 endif()
 
+# Initialize BUILD_TESTING before targets use it and suppress unused CDash targets.
+set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
+include(CTest)
 add_subdirectory(src)
 if(MICRO_ROBOT_BUILD_MARKER_TOOLS)
     add_subdirectory(tools/markers)
@@ -61,9 +64,6 @@ endif()
 # concrete backend.
 micro_robot_check_platform_boundaries("${PROJECT_SOURCE_DIR}/src")
 
-# No CDash server: keep BUILD_TESTING but skip the Continuous/Nightly/Experimental targets.
-set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
-include(CTest)
 if(BUILD_TESTING)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MicroRobotGoogleTest.cmake")
     add_subdirectory(tests)

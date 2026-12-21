@@ -465,3 +465,10 @@ if(MICRO_ROBOT_BUILD_DESKTOP)
     )
     micro_robot_target_defaults(micro_robot_desktop)
 endif()
+
+add_executable(micro_robot_path_simulation simulation/PathSimulationMain.cpp)
+set_target_properties(micro_robot_path_simulation PROPERTIES
+    OUTPUT_NAME path_simulation EXCLUDE_FROM_ALL "$<NOT:$<BOOL:${BUILD_TESTING}>>")
+target_link_libraries(micro_robot_path_simulation PRIVATE micro_robot_control_loop micro_robot_control)
+micro_robot_target_defaults(micro_robot_path_simulation)
+micro_robot_platform_boundary(micro_robot_path_simulation)

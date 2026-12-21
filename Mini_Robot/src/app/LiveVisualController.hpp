@@ -34,12 +34,16 @@ struct LiveVisualSettings {
     static LiveVisualSettings fromApplication(const ApplicationConfig& config);
 };
 
+enum class VisualControlMode { Target, Path };
+
 struct VisualControllerTuning {
     double positionGainPerSecond;
     double bearingGainPerSecond;
     double finalHeadingGainPerSecond;
     double turnInPlaceRadians;
     double pathLookaheadMeters;
+    double distanceToleranceMeters;
+    double angleToleranceRadians;
     std::optional<double> maximumLinearMetersPerSecond;
     std::optional<double> maximumAngularRadiansPerSecond;
     // Available for the bench options enabled at launch. Zero disables a minimum.
@@ -80,9 +84,10 @@ public:
     [[nodiscard]] bool canAcknowledgeControllerFault() const;
     [[nodiscard]] QString description() const { return description_; }
     [[nodiscard]] QString commandDescription() const;
-    [[nodiscard]] const VisualControllerTuning& tuning() const { return tuning_; }
+    [[nodiscard]] const VisualControllerTuning& tuning(VisualControlMode mode) const
+    { return mode == VisualControlMode::Target ? targetTuning_ : pathTuning_; }
     // Apply for the next explicit run. A nonempty error leaves the settings unchanged.
-    [[nodiscard]] QString applyTuning(const VisualControllerTuning& tuning);
+    [[nodiscard]] QString applyTuning(const VisualControllerTuning& tuning, VisualControlMode mode);
     [[nodiscard]] std::optional<ControlCycle> lastCycle() const;
     [[nodiscard]] QString workspaceCalibrationRevision() const;
     [[nodiscard]] QString imageSource() const { return source_; }
@@ -135,13 +140,14 @@ private:
     void publish();
     [[nodiscard]] bool motionEnabledForSelection() const;
     bool ready() const;
-    void prepareControllerForRun();
+    void prepareControllerForRun(const VisualControllerTuning& tuning);
     DesktopController& desktop_;
     WorldModel& world_;
     RobotManager& robots_;
     LiveVisualSettings settings_;
     VelocityLimits baseLimits_; // Caps from the settings, before any robot bound.
-    VisualControllerTuning tuning_;
+    VisualControllerTuning targetTuning_;
+    VisualControllerTuning pathTuning_;
     GoalPointController policy_;
     std::optional<PathTrackingController> pathController_;
     std::optional<VisualPathScope> pathScope_;

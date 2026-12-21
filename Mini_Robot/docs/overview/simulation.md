@@ -173,3 +173,30 @@ int main()
     assert(transport.connectionState(id) == ConnectionState::Disconnected);
 }
 ```
+
+## Headless path-following simulation
+
+From the repository root, build and run the simulator with the core preset.
+
+```sh
+cmake --preset core
+cmake --build --preset core --target micro_robot_path_simulation
+build/core/Mini_Robot/src/path_simulation --robots 5 > trajectories.csv
+```
+
+The default run has one robot. Select 1–256 robots with `--robots`. Each lane uses one of five distinct eight-waypoint routes, cycling for larger fleets.
+Each tracker receives its simulated pose every 20 ms. The plant converts the
+body command to wheel speeds using a 12 mm wheel radius and 55 mm track. It
+assigns each wheel a fixed radius mismatch of up to ±5% for the run, then scales its speed by a uniform random factor from 0.90 to 1.10
+each tick before integrating the resulting body velocity. Each robot has a
+repeatable random stream seeded with 2026 plus its zero-based lane index.
+The CSV records each pose and the
+command for the following interval, keyed by simulation time and robot ID.
+
+The plant and tracker run directly, independently in each lane. This executable bypasses ControlLoop, RobotManager and SimulationTransport. Test-enabled builds include it by default; other builds can select the target explicitly.
+
+After crossing the first waypoint’s x coordinate, each pose must stay within 25 mm of the planned polyline. A successful run ends when every robot arrives within 5 mm of its endpoint
+with zero commanded linear and angular velocity. A stall or 120-second timeout
+returns a failure status. This scenario exercises controller behavior with ideal
+feedback. Transport, sensing errors, robot interactions and collision avoidance
+are outside its scope.

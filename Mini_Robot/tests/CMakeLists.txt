@@ -343,3 +343,7 @@ gtest_discover_tests(micro_robot_camera_identity_tests DISCOVERY_MODE PRE_TEST P
 # Pure firmware host tests only; no embedded production source in desktop targets.
 add_subdirectory("${PROJECT_SOURCE_DIR}/firmware/codecell-c6/tests"
     "${CMAKE_CURRENT_BINARY_DIR}/firmware-host")
+
+add_test(NAME PathSimulation.SingleRobot COMMAND micro_robot_path_simulation)
+add_test(NAME PathSimulation.MultipleRobots COMMAND micro_robot_path_simulation --robots 5)
+set_tests_properties(PathSimulation.SingleRobot PathSimulation.MultipleRobots PROPERTIES LABELS "core")

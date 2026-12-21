@@ -13,6 +13,20 @@
 
 namespace micro_robot {
 namespace {
+// Operator edits cover the near-goal region of a tabletop robot. Retain larger
+// launch settings as the upper bound when a deployment explicitly supplies one.
+constexpr double MaximumPanelToleranceMeters = .1;
+
+GoalPointControllerConfig withDistanceTolerance(GoalPointControllerConfig goal, double meters)
+{
+    if (meters == goal.positionTolerance.value) return goal;
+    // A zero exit radius selects the controller's default ratio. Otherwise
+    // retain the hysteresis ratio established by the launch configuration.
+    goal.positionExitTolerance.value *= meters / goal.positionTolerance.value;
+    goal.positionTolerance = Meters{meters};
+    return goal;
+}
+
 QString operationalStateLabel(ControlOperationalState state)
 {
     switch (state) {
@@ -132,12 +146,13 @@ LiveVisualController::LiveVisualController(DesktopController& desktop, WorldMode
     ControlTraceWriter* experimentWriter)
     : QObject(parent), desktop_(desktop), world_(world), robots_(robots), settings_(settings),
       baseLimits_{settings.loop.maximumLinearMetersPerSecond, settings.loop.maximumAngularRadiansPerSecond},
-      tuning_{settings.goal.positionGainPerSecond, settings.goal.bearingGainPerSecond, settings.goal.finalHeadingGainPerSecond,
-          settings.goal.turnInPlaceAngle.value, PathTrackingController::DefaultLookaheadMeters, {}, {},
+      targetTuning_{settings.goal.positionGainPerSecond, settings.goal.bearingGainPerSecond, settings.goal.finalHeadingGainPerSecond,
+          settings.goal.turnInPlaceAngle.value, PathTrackingController::DefaultLookaheadMeters,
+          settings.goal.positionTolerance.value, settings.goal.headingTolerance.value, {}, {},
           settings.loop.linearVelocityMinimum ? std::optional{settings.loop.linearVelocityMinimum->minimumMetersPerSecond}
                                               : std::nullopt,
           settings.loop.inPlaceAngularMinimumRadiansPerSecond},
-      policy_(settings.goal),
+      pathTuning_(targetTuning_), policy_(settings.goal),
       trace_(std::move(trace)), experimentWriter_(experimentWriter), clock_(std::move(clock)), selected_(desktop.selectedRobot())
 {
     if (!clock_) throw std::invalid_argument("Visual control requires a clock");
@@ -405,7 +420,7 @@ bool LiveVisualController::pathScopeMatches(const VisualPathScope& scope) const
         && world_.workspaceFrameId() == scope.frameId && !scope.calibrationRevision.isEmpty()
         && scope.calibrationRevision == workspaceCalibrationRevision();
 }
-QString LiveVisualController::applyTuning(const VisualControllerTuning& tuning)
+QString LiveVisualController::applyTuning(const VisualControllerTuning& tuning, VisualControlMode mode)
 {
     if (running()) return QStringLiteral("Pause visual control before applying tuning.");
     const auto positive = [](double value) { return std::isfinite(value) && value > 0.0; };
@@ -433,11 +448,22 @@ QString LiveVisualController::applyTuning(const VisualControllerTuning& tuning)
     if (const auto minimum = tuning.benchAngularMinimumRadiansPerSecond; minimum && *minimum != 0.0 && !positive(*minimum))
         return QStringLiteral("Enter zero or a positive, finite minimum in-place turn speed.");
 
-    tuning_ = tuning;
+    const double maximumTolerance = std::max(MaximumPanelToleranceMeters, settings_.goal.positionTolerance.value);
+    if (!positive(tuning.distanceToleranceMeters) || tuning.distanceToleranceMeters > maximumTolerance)
+        return QStringLiteral("Distance tolerance must be greater than zero and at most %1 mm.")
+            .arg(maximumTolerance * 1000.);
+    try {
+        (void)GoalPointController{withDistanceTolerance(settings_.goal, tuning.distanceToleranceMeters)};
+    } catch (const std::invalid_argument&) {
+        return QStringLiteral("Distance tolerance is incompatible with the configured exit radius.");
+    }
+    if (!positive(tuning.angleToleranceRadians) || tuning.angleToleranceRadians > std::numbers::pi)
+        return QStringLiteral("Angle tolerance must be greater than zero and at most 180°.");
+    (mode == VisualControlMode::Target ? targetTuning_ : pathTuning_) = tuning;
     return {};
 }
 
-void LiveVisualController::prepareControllerForRun()
+void LiveVisualController::prepareControllerForRun(const VisualControllerTuning& tuning)
 {
     const auto advertised = robots_.motionLimits(selected_);
     VelocityLimits limits = baseLimits_;
@@ -451,28 +477,30 @@ void LiveVisualController::prepareControllerForRun()
     // The operator's visual limits can lower the launch and advertised limits.
     auto loopConfig = settings_.loop;
     loopConfig.maximumLinearMetersPerSecond = std::min(limits.maximumLinearMetersPerSecond,
-        tuning_.maximumLinearMetersPerSecond.value_or(limits.maximumLinearMetersPerSecond));
+        tuning.maximumLinearMetersPerSecond.value_or(limits.maximumLinearMetersPerSecond));
     loopConfig.maximumAngularRadiansPerSecond = std::min(limits.maximumAngularRadiansPerSecond,
-        tuning_.maximumAngularRadiansPerSecond.value_or(limits.maximumAngularRadiansPerSecond));
-    if (const double value = tuning_.benchLinearMinimumMetersPerSecond.value_or(0.0); value > 0.0)
+        tuning.maximumAngularRadiansPerSecond.value_or(limits.maximumAngularRadiansPerSecond));
+    if (const double value = tuning.benchLinearMinimumMetersPerSecond.value_or(0.0); value > 0.0)
         loopConfig.linearVelocityMinimum->minimumMetersPerSecond = value;
     else
         loopConfig.linearVelocityMinimum.reset();
-    if (const auto value = tuning_.benchAngularMinimumRadiansPerSecond; value && *value > 0.0)
+    if (const auto value = tuning.benchAngularMinimumRadiansPerSecond; value && *value > 0.0)
         loopConfig.inPlaceAngularMinimumRadiansPerSecond = value;
     else
         loopConfig.inPlaceAngularMinimumRadiansPerSecond.reset();
 
-    settings_.goal.positionGainPerSecond = tuning_.positionGainPerSecond;
-    settings_.goal.bearingGainPerSecond = tuning_.bearingGainPerSecond;
-    settings_.goal.finalHeadingGainPerSecond = tuning_.finalHeadingGainPerSecond;
-    settings_.goal.turnInPlaceAngle = Radians{tuning_.turnInPlaceRadians};
-    settings_.goal.maximumLinearMetersPerSecond = loopConfig.maximumLinearMetersPerSecond;
-    settings_.goal.maximumAngularRadiansPerSecond = loopConfig.maximumAngularRadiansPerSecond;
-    settings_.goal.bench = {
+    auto goal = withDistanceTolerance(settings_.goal, tuning.distanceToleranceMeters);
+    goal.headingTolerance = Radians{tuning.angleToleranceRadians};
+    goal.positionGainPerSecond = tuning.positionGainPerSecond;
+    goal.bearingGainPerSecond = tuning.bearingGainPerSecond;
+    goal.finalHeadingGainPerSecond = tuning.finalHeadingGainPerSecond;
+    goal.turnInPlaceAngle = Radians{tuning.turnInPlaceRadians};
+    goal.maximumLinearMetersPerSecond = loopConfig.maximumLinearMetersPerSecond;
+    goal.maximumAngularRadiansPerSecond = loopConfig.maximumAngularRadiansPerSecond;
+    goal.bench = {
         loopConfig.linearVelocityMinimum ? loopConfig.linearVelocityMinimum->minimumMetersPerSecond : 0.,
         loopConfig.inPlaceAngularMinimumRadiansPerSecond.value_or(0.)};
-    policy_ = GoalPointController{settings_.goal};
+    policy_ = GoalPointController{goal};
     if (!loop_ || loop_->config() != loopConfig) {
         // Start checks for a latched fault before reaching this preparation.
         loop_ = std::make_unique<ControlLoop>(selected_, world_, robots_, static_cast<IController&>(*this),
@@ -504,7 +532,7 @@ bool LiveVisualController::start()
     if (running()) return !followingPath();
     if (!checkStart(ready())) return false;
     scheduler_.reset();
-    prepareControllerForRun();
+    prepareControllerForRun(targetTuning_);
     pathController_.reset();
     pathScope_.reset();
     return startRun(*target_);
@@ -515,8 +543,8 @@ bool LiveVisualController::startPath(std::span<const WorldPoint2D> points, const
     const auto bounds = world_.workspaceBounds();
     if (!checkStart(bounds && pathScopeMatches(scope) && readyForMotion())) return false;
     scheduler_.reset();
-    prepareControllerForRun();
-    PathTrackingController path{settings_.goal, Meters{tuning_.pathLookaheadMeters}};
+    prepareControllerForRun(pathTuning_);
+    PathTrackingController path{policy_.config(), Meters{pathTuning_.pathLookaheadMeters}};
     if (!path.setPath(points, *bounds)) {
         status_ = QStringLiteral("Draw a path longer than the position tolerance inside the active workspace");
         publish(); return false;
@@ -541,8 +569,8 @@ bool LiveVisualController::startRun(Pose2D target)
     scheduler_ = std::make_unique<QtControlLoopScheduler>(*loop_);
     connect(scheduler_.get(), &QtControlLoopScheduler::cycleCompleted, this, &LiveVisualController::afterCycle);
     status_ = pathController_ ? QStringLiteral("Following drawn path") : QStringLiteral("Running");
-    if (settings_.goal.bench.forwardMinimumMetersPerSecond > loop_->config().maximumLinearMetersPerSecond
-        || settings_.goal.bench.turnMinimumRadiansPerSecond > loop_->config().maximumAngularRadiansPerSecond)
+    if (loop_->config().linearVelocityMinimum.value_or(LinearVelocityMinimum{}).minimumMetersPerSecond > loop_->config().maximumLinearMetersPerSecond
+        || loop_->config().inPlaceAngularMinimumRadiansPerSecond.value_or(0.) > loop_->config().maximumAngularRadiansPerSecond)
         status_ += QStringLiteral(" — a bench minimum is limited by the active speed cap");
     if (!startExperimentRun(target)) status_ += QStringLiteral(" — experiment export unavailable");
     if (!scheduler_->start()) {
